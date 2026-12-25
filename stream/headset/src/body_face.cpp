@@ -1,6 +1,7 @@
 // See body_face.h.
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "body_face.h"
+#include "body_fb.h"
 
 #include <android/log.h>
 
@@ -38,12 +39,24 @@ void PutPose(float* out, const XrPosef& p) {
 
 void BodyFace::PickExtensions(const std::vector<XrExtensionProperties>& exts, std::vector<const char*>* enable) {
   bool eye_gaze = false;
+  hand_modes_.PickExtensions(exts, enable);
   for (auto& e : exts) {
     if (!std::strcmp(e.extensionName, XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME)) eye_gaze = true;
     if (!std::strcmp(e.extensionName, XR_BD_BODY_TRACKING_EXTENSION_NAME)) {
       enable->push_back(XR_BD_BODY_TRACKING_EXTENSION_NAME);
       has_body_ = true;          // confirmed in Init, from the system's properties
     }
+    // Meta's body tracking; the full body adds the legs, fidelity the inside-out tracking of Quest 3 and 3S.
+    // Confirmed in Init, from the system's properties.
+    auto take = [&](const char* name, bool* has) {
+      if (std::strcmp(e.extensionName, name)) return;
+      enable->push_back(name);
+      *has = true;
+    };
+    take(XR_FB_BODY_TRACKING_EXTENSION_NAME, &has_body_fb_);
+    take(XR_META_BODY_TRACKING_FULL_BODY_EXTENSION_NAME, &body_fb_legs_);
+    take(XR_META_BODY_TRACKING_FIDELITY_EXTENSION_NAME, &body_fb_fidelity_);
+    take(XR_META_BODY_TRACKING_CALIBRATION_EXTENSION_NAME, &body_fb_calibration_);
     // PICO's own body tracking extensions: they carry the Motion Trackers' connection state (as in PICO Connect).
     if (!std::strcmp(e.extensionName, "XR_PICO_body_tracking")) enable->push_back("XR_PICO_body_tracking");
     if (!std::strcmp(e.extensionName, "XR_BD_motion_tracking")) enable->push_back("XR_BD_motion_tracking");
@@ -110,6 +123,24 @@ void BodyFace::Init(XrInstance instance, XrSession session, PFN_xrGetInstancePro
     LOGI("tracking: tracker state %s, tracker connection %s", get_body_state_ ? "found" : "missing",
          get_connect_ ? "found" : "missing");
   }
+  if (has_body_fb_) {
+    XrSystemBodyTrackingPropertiesFB bp{XR_TYPE_SYSTEM_BODY_TRACKING_PROPERTIES_FB};
+    XrSystemPropertiesBodyTrackingFullBodyMETA lp{XR_TYPE_SYSTEM_PROPERTIES_BODY_TRACKING_FULL_BODY_META};
+    XrSystemPropertiesBodyTrackingFidelityMETA fp{XR_TYPE_SYSTEM_PROPERTIES_BODY_TRACKING_FIDELITY_META};
+    void* chain = &bp;
+    if (body_fb_legs_) { lp.next = chain; chain = &lp; }
+    if (body_fb_fidelity_) { fp.next = chain; chain = &fp; }
+    SystemProperties(chain);
+    create_body_fb_ = reinterpret_cast<PFN_xrCreateBodyTrackerFB>(Find("xrCreateBodyTrackerFB"));
+    destroy_body_fb_ = reinterpret_cast<PFN_xrDestroyBodyTrackerFB>(Find("xrDestroyBodyTrackerFB"));
+    locate_body_fb_ = reinterpret_cast<PFN_xrLocateBodyJointsFB>(Find("xrLocateBodyJointsFB"));
+    request_fidelity_ = reinterpret_cast<PFN_xrRequestBodyTrackingFidelityMETA>(Find("xrRequestBodyTrackingFidelityMETA"));
+    has_body_fb_ = !has_body_ && bp.supportsBodyTracking && create_body_fb_ && destroy_body_fb_ && locate_body_fb_;
+    body_fb_legs_ = body_fb_legs_ && lp.supportsFullBodyTracking;
+    body_fb_fidelity_ = body_fb_fidelity_ && fp.supportsBodyTrackingFidelity && request_fidelity_;
+    LOGI("tracking: Meta body tracking %s, generated legs %d, inside-out %d", has_body_fb_ ? "available" : "not available",
+         int(body_fb_legs_), int(body_fb_fidelity_));
+  }
   if (has_hands_) {
     XrSystemGetInfo gi{XR_TYPE_SYSTEM_GET_INFO};
     gi.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
@@ -121,6 +152,7 @@ void BodyFace::Init(XrInstance instance, XrSession session, PFN_xrGetInstancePro
     destroy_hand_ = reinterpret_cast<PFN_xrDestroyHandTrackerEXT>(Find("xrDestroyHandTrackerEXT"));
     locate_hand_ = reinterpret_cast<PFN_xrLocateHandJointsEXT>(Find("xrLocateHandJointsEXT"));
     has_hands_ = hp.supportsHandTracking && create_hand_ && destroy_hand_ && locate_hand_;
+    hand_modes_.Init(instance_);
   }
   if (has_face_) {
     set_mode_ = reinterpret_cast<SetTrackingMode>(Find("xrSetTrackingModePICO"));
@@ -169,7 +201,7 @@ void BodyFace::Init(XrInstance instance, XrSession session, PFN_xrGetInstancePro
     LOGI("tracking: HTC facial tracking: eyes %d, lips %d", int(hp.supportEyeFacialTracking),
          int(hp.supportLipFacialTracking));
   }
-  LOGI("tracking: body %s, face %s, hands %s, eyes %s", has_body_ ? "available" : "not available",
+  LOGI("tracking: body %s, face %s, hands %s, eyes %s", has_body_ ? "available" : has_body_fb_ ? "available (Meta)" : "not available",
        has_face_ ? "available (PICO)" : has_face_fb_ ? (face_fb_audio_ ? "available (Meta, audio only)" : "available (Meta)")
                                        : htc_face_available() ? "available (HTC)" : "not available",
        has_hands_ ? "available" : "not available", has_eyes_fb_ ? "available (Meta)" : "not separate");
@@ -198,7 +230,7 @@ void BodyFace::CheckTrackers() {
 
 void BodyFace::Configure(uint32_t flags) {
   if (!face_available()) flags &= ~(nlp::kTrackFace | nlp::kTrackEyes);
-  if (!has_body_) flags &= ~nlp::kTrackBody;
+  if (!has_body_ && !has_body_fb_) flags &= ~nlp::kTrackBody;
   if (!has_hands_) flags &= ~nlp::kTrackHands;
   // The eyes and the lower face are asked apart; one face sample carries both, and the PC sends on the parts asked.
   // The foveated encoder's gaze (kTrackGaze) is read from PICO's face data (ReadEyeLook): eye and face modes on.
@@ -227,7 +259,10 @@ void BodyFace::Configure(uint32_t flags) {
     fb_retry_ = 0;
     StartFb((flags & (nlp::kTrackFace | nlp::kTrackEyes)) != 0, (flags & (nlp::kTrackEyes | nlp::kTrackGaze)) != 0);
   }
-  if ((flags & nlp::kTrackBody) && body_ == XR_NULL_HANDLE) {
+  if (has_body_fb_) {
+    body_fb_retry_ = 0;
+    StartBodyFb((flags & nlp::kTrackBody) != 0);
+  } else if ((flags & nlp::kTrackBody) && body_ == XR_NULL_HANDLE) {
     XrBodyTrackerCreateInfoBD ci{XR_TYPE_BODY_TRACKER_CREATE_INFO_BD};
     ci.jointSet = XR_BODY_JOINT_SET_FULL_BODY_JOINTS_BD;
     const XrResult r = create_body_(session_, &ci, &body_);
@@ -239,22 +274,34 @@ void BodyFace::Configure(uint32_t flags) {
     body_ = XR_NULL_HANDLE;
     LOGI("tracking: body tracker off");
   }
-  if ((flags & nlp::kTrackHands) && hand_[0] == XR_NULL_HANDLE) {
-    for (int h = 0; h < 2; h++) {
-      XrHandTrackerCreateInfoEXT ci{XR_TYPE_HAND_TRACKER_CREATE_INFO_EXT};
-      ci.hand = h == 0 ? XR_HAND_LEFT_EXT : XR_HAND_RIGHT_EXT;
-      ci.handJointSet = XR_HAND_JOINT_SET_DEFAULT_EXT;
-      const XrResult r = create_hand_(session_, &ci, &hand_[h]);
-      if (XR_FAILED(r)) hand_[h] = XR_NULL_HANDLE;
-      LOGI("tracking: %s hand tracker %s (%d)", h == 0 ? "left" : "right", hand_[h] ? "on" : "could not start", int(r));
-    }
-    hands_state_ = 99;
-  } else if (!(flags & nlp::kTrackHands) && hand_[0] != XR_NULL_HANDLE) {
+  const bool hands = (flags & nlp::kTrackHands) != 0;
+  hand_modes_.SetFast(session_, hands && (flags & nlp::kTrackFastMotion));
+  const bool wide = hands && hand_modes_.wide_available() &&
+                    ((flags & nlp::kTrackWideMotion) || (has_body_fb_ && (flags & nlp::kTrackBody)));   // the body tracks them anyway
+  if (hand_[0] != XR_NULL_HANDLE && (!hands || wide != wide_hands_)) {   // off, or made again in the other mode
     for (auto& h : hand_)
       if (h != XR_NULL_HANDLE) { destroy_hand_(h); h = XR_NULL_HANDLE; }
     LOGI("tracking: hand trackers off");
   }
+  wide_hands_ = wide;
+  if (hands && hand_[0] == XR_NULL_HANDLE) {
+    for (int h = 0; h < 2; h++) {
+      XrHandTrackerCreateInfoEXT ci{XR_TYPE_HAND_TRACKER_CREATE_INFO_EXT};
+      ci.hand = h == 0 ? XR_HAND_LEFT_EXT : XR_HAND_RIGHT_EXT;
+      ci.handJointSet = XR_HAND_JOINT_SET_DEFAULT_EXT;
+      const XrResult r = hand_modes_.Create(create_hand_, session_, ci, wide, &hand_[h]);
+      if (XR_FAILED(r)) hand_[h] = XR_NULL_HANDLE;
+      LOGI("tracking: %s hand tracker %s (%d)", h == 0 ? "left" : "right", hand_[h] ? "on" : "could not start", int(r));
+    }
+    hands_state_ = 99;
+  }
   flags_ = flags;
+}
+
+void BodyFace::RemakeHands() {
+  const uint32_t flags = flags_;
+  Configure(flags & ~nlp::kTrackHands);
+  Configure(flags);
 }
 
 bool BodyFace::ReadHands(XrSpace base, XrTime time, nlp::Hands* out) {
@@ -573,7 +620,61 @@ void BodyFace::ReportFace(const float* w) {
   face_report_ns_ = now;
 }
 
+void BodyFace::StartBodyFb(bool on) {
+  if (on && body_fb_ == XR_NULL_HANDLE) {
+    XrBodyTrackerCreateInfoFB ci{XR_TYPE_BODY_TRACKER_CREATE_INFO_FB};
+    ci.bodyJointSet = body_fb_legs_ ? XR_BODY_JOINT_SET_FULL_BODY_META : XR_BODY_JOINT_SET_DEFAULT_FB;
+    const XrResult r = create_body_fb_(session_, &ci, &body_fb_);
+    if (XR_FAILED(r)) body_fb_ = XR_NULL_HANDLE;
+    if (body_fb_retry_ == 0 || body_fb_) LOGI("tracking: Meta body tracker %s (%d)", body_fb_ ? "on" : "could not start (permission?)", int(r));
+    // High: the cameras follow the torso and the arms (Quest 3, 3S). A wish: the runtime may stay on low when busy.
+    if (body_fb_ && body_fb_fidelity_)
+      LOGI("tracking: inside-out body tracking asked (%d)", int(request_fidelity_(body_fb_, XR_BODY_TRACKING_FIDELITY_HIGH_META)));
+    body_state_ = -1;
+  } else if (!on && body_fb_ != XR_NULL_HANDLE) {
+    destroy_body_fb_(body_fb_);
+    body_fb_ = XR_NULL_HANDLE;
+    LOGI("tracking: Meta body tracker off");
+  }
+}
+
+bool BodyFace::ReadBodyFb(XrSpace base, XrTime time, nlp::Body* b) {
+  if (body_fb_ == XR_NULL_HANDLE) {
+    if (++body_fb_retry_ % 300) return false;   // refused (permission not granted yet): tried again every few seconds
+    StartBodyFb(true);
+    if (body_fb_ == XR_NULL_HANDLE) return false;
+  }
+  XrBodyJointLocationFB joints[XR_FULL_BODY_JOINT_COUNT_META] = {};
+  XrBodyTrackingFidelityStatusMETA fidelity{XR_TYPE_BODY_TRACKING_FIDELITY_STATUS_META};
+  XrBodyTrackingCalibrationStatusMETA calibration{XR_TYPE_BODY_TRACKING_CALIBRATION_STATUS_META};
+  XrBodyJointLocationsFB locs{XR_TYPE_BODY_JOINT_LOCATIONS_FB};
+  if (body_fb_fidelity_) { fidelity.next = locs.next; locs.next = &fidelity; }
+  if (body_fb_calibration_) { calibration.next = locs.next; locs.next = &calibration; }
+  locs.jointCount = body_fb_legs_ ? uint32_t(XR_FULL_BODY_JOINT_COUNT_META) : uint32_t(XR_BODY_JOINT_COUNT_FB);
+  locs.jointLocations = joints;
+  XrBodyJointsLocateInfoFB li{XR_TYPE_BODY_JOINTS_LOCATE_INFO_FB};
+  li.baseSpace = base;
+  li.time = time;
+  const XrResult r = locate_body_fb_(body_fb_, &li, &locs);
+  *b = nlp::Body{};
+  b->time = time;
+  b->joint_count = nlp::kBodyJoints;
+  // Sent as not valid (flags 0) while Meta has no body to give, so that the trackers show as such instead of freezing.
+  // An invalid calibration means the poses must not be used (Khronos, XrBodyTrackingCalibrationStateMETA).
+  const bool usable = XR_SUCCEEDED(r) && locs.isActive && calibration.status != XR_BODY_TRACKING_CALIBRATION_STATE_INVALID_META;
+  const int valid = usable ? BodyFromFb(joints, locs.jointCount, b) : 0;
+  b->flags = valid ? 1u : 0u;
+  const int state = XR_FAILED(r) ? -2 : valid * 100 + int(calibration.status) * 10 + int(fidelity.fidelity);
+  if (state != body_state_) {
+    body_state_ = state;
+    LOGI("tracking: Meta body now %d joints valid (result %d, active %d, fidelity %d, calibration %d)", valid, int(r),
+         int(locs.isActive), int(fidelity.fidelity), int(calibration.status));
+  }
+  return true;
+}
+
 bool BodyFace::ReadBody(XrSpace base, XrTime time, nlp::Body* b) {
+  if (wants_meta_body()) return ReadBodyFb(base, time, b);
   if (body_ == XR_NULL_HANDLE) return false;
   XrBodyJointLocationBD joints[XR_BODY_JOINT_COUNT_BD] = {};
   XrBodyJointLocationsBD locs{XR_TYPE_BODY_JOINT_LOCATIONS_BD};
@@ -621,6 +722,8 @@ void BodyFace::Shutdown() {
     if (h != XR_NULL_HANDLE && destroy_hand_) { destroy_hand_(h); h = XR_NULL_HANDLE; }
   if (body_ != XR_NULL_HANDLE && destroy_body_) destroy_body_(body_);
   body_ = XR_NULL_HANDLE;
+  if (body_fb_ != XR_NULL_HANDLE) destroy_body_fb_(body_fb_);
+  body_fb_ = XR_NULL_HANDLE;
   if (has_face_ && (flags_ & (nlp::kTrackFace | nlp::kTrackEyes)) && set_mode_) set_mode_(session_, kModeRotation | kModePosition);
   if (face_fb_ != XR_NULL_HANDLE && destroy_face_fb_) destroy_face_fb_(face_fb_);
   face_fb_ = XR_NULL_HANDLE;

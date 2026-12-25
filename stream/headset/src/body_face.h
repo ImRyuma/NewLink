@@ -1,5 +1,7 @@
 // Face and body tracking for the PC (nl_protocol.h Face and Body messages), read from the headset's OpenXR runtime.
 //   Body: XR_BD_body_tracking (Khronos registry), the 24-joint skeleton PICO computes from its motion trackers.
+//         Or Meta's XR_FB_body_tracking (Quest): the torso and arms from the headset, the hands or controllers and, on
+//         Quest 3 and 3S, the cameras; Meta generates the legs. Sent as the same joints (body_fb.h).
 //   Face: PICO's own face data (XR_PICO_eye_tracking runtimes, PICO 4 Pro / Enterprise): the 72 expression weights.
 //         Its functions are not in the Khronos registry; they are looked up by
 //         name, and the app goes on without them on other runtimes.
@@ -20,6 +22,7 @@
 #include <openxr/openxr.h>
 
 #include "../../src/nl_protocol.h"
+#include "hand_modes.h"
 
 class BodyFace {
  public:
@@ -45,6 +48,11 @@ class BodyFace {
   bool ReadHands(XrSpace base, XrTime time, nlp::Hands* h);
   void Shutdown();
   bool body_available() const { return has_body_; }
+  bool meta_body_available() const { return has_body_fb_; }
+  bool meta_body_inside_out() const { return has_body_fb_ && body_fb_fidelity_; }
+  // The PC asks for the body and it comes from Meta's body tracking. Its permission is asked in main.cpp, and
+  // the hands then run in wide motion too (Configure).
+  bool wants_meta_body() const { return has_body_fb_ && (flags_ & nlp::kTrackBody); }
   bool face_available() const { return has_face_ || has_face_fb_ || htc_face_available(); }
   bool htc_face_available() const { return htc_eye_ != XR_NULL_HANDLE || htc_lip_ != XR_NULL_HANDLE; }
   bool htc_eye_available() const { return htc_eye_ != XR_NULL_HANDLE; }
@@ -52,6 +60,12 @@ class BodyFace {
   bool fb_face_available() const { return has_face_fb_; }
   bool fb_eyes_available() const { return has_eyes_fb_; }
   bool hands_available() const { return has_hands_; }
+  bool fast_hands_available() const { return has_hands_ && hand_modes_.fast_available(); }
+  bool wide_hands_available() const { return has_hands_ && hand_modes_.wide_available(); }
+  // The hands run in wide motion (hand_modes.h), which needs kMetaBodyPermission. Granted since the trackers were made:
+  // RemakeHands.
+  bool wide_hands() const { return wide_hands_; }
+  void RemakeHands();
 
  private:
   PFN_xrVoidFunction Find(const char* name);
@@ -66,11 +80,23 @@ class BodyFace {
   PFN_xrCreateBodyTrackerBD create_body_ = nullptr;
   PFN_xrDestroyBodyTrackerBD destroy_body_ = nullptr;
   PFN_xrLocateBodyJointsBD locate_body_ = nullptr;
+  // Body (Meta)
+  bool has_body_fb_ = false, body_fb_legs_ = false, body_fb_fidelity_ = false, body_fb_calibration_ = false;
+  XrBodyTrackerFB body_fb_ = XR_NULL_HANDLE;
+  PFN_xrCreateBodyTrackerFB create_body_fb_ = nullptr;
+  PFN_xrDestroyBodyTrackerFB destroy_body_fb_ = nullptr;
+  PFN_xrLocateBodyJointsFB locate_body_fb_ = nullptr;
+  PFN_xrRequestBodyTrackingFidelityMETA request_fidelity_ = nullptr;
+  int body_fb_retry_ = 0;
+  void StartBodyFb(bool on);
+  bool ReadBodyFb(XrSpace base, XrTime time, nlp::Body* b);
   // Hands
   XrHandTrackerEXT hand_[2] = {XR_NULL_HANDLE, XR_NULL_HANDLE};
   PFN_xrCreateHandTrackerEXT create_hand_ = nullptr;
   PFN_xrDestroyHandTrackerEXT destroy_hand_ = nullptr;
   PFN_xrLocateHandJointsEXT locate_hand_ = nullptr;
+  HandModes hand_modes_;
+  bool wide_hands_ = false;     // the hand trackers were asked in wide motion
   uint32_t hands_state_ = 99;   // last logged: bit 0 left tracked, bit 1 right tracked
   // Face and eyes (Meta). The trackers fail to start until the user grants the face and eye tracking permissions:
   // tried again every few seconds while wanted.

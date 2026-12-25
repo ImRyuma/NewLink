@@ -166,9 +166,11 @@ enum TrackingFlags : uint32_t {
   kTrackFace = 1u << 0,         // the lower face: mouth, jaw, cheeks, tongue
   kTrackEyes = 1u << 1,         // the eyes from the eye tracker: gaze, blinks, lids, brows (older headset apps: only
                                 // with kTrackFace)
-  kTrackBody = 1u << 2,         // body joints computed from the motion trackers
+  kTrackBody = 1u << 2,         // body joints computed from the motion trackers (PICO) or by Meta's body tracking
   kTrackHands = 1u << 3,        // hand joints (XR_EXT_hand_tracking), used while a controller is put down
   kTrackGaze = 1u << 4,         // where the eyes look (XR_EXT_eye_gaze_interaction), for the foveated encoding
+  kTrackFastMotion = 1u << 7,   // with kTrackHands: hands tracked at a higher rate (Quest, nlc::kFeatFastMotion)
+  kTrackWideMotion = 1u << 8,   // with kTrackHands: hands followed outside the cameras' view (Quest, nlc::kFeatWideMotion)
 };
 
 // kModeVr: a picture per eye, rendered for the head pose (SteamVR). kModeDesktop: one picture (eye 0) of the PC's
@@ -368,7 +370,8 @@ constexpr uint32_t kFaceFlagHasFace = 1u << 4, kFaceFlagHasEyes = 1u << 5;
 constexpr uint32_t kFaceSizeV1 = 8 + 4 + 4 + kFaceWeights * 4 + 4;
 
 // Body joints: the 24 joints of XR_BD_body_tracking (XrBodyJointBD order: pelvis, left hip, right hip, spine 1, left
-// knee, ... left hand, right hand), in the same space as Tracking.
+// knee, ... left hand, right hand), in the same space as Tracking. A Quest sends the joints of the driver's trackers only
+// (headset/src/body_fb.h), the others not valid.
 constexpr uint32_t kBodyJoints = 24;
 struct BodyJoint {
   uint32_t flags;               // bit 0: orientation valid, bit 1: position valid, bit 2: orientation tracked,

@@ -36,6 +36,10 @@
   <uses-permission android:name="com.oculus.permission.FACE_TRACKING" />
   <uses-feature android:name="oculus.software.face_tracking" android:required="false" />
   <uses-feature android:name="oculus.software.handtracking" android:required="false" />
+  <!-- Body tracking on Quest (XR_FB_body_tracking), and the wide motion hands that come from it (hand_modes.h): used only
+       when turned on in the PC app. -->
+  <uses-permission android:name="com.oculus.permission.BODY_TRACKING" />
+  <uses-feature android:name="com.oculus.software.body_tracking" android:required="false" />
   <!-- HTC VIVE (Wave runtime): starts its hand, eye and lip tracking services for the app. Not required, so stores
        do not hide the app from headsets without them (HTC's own samples mark hand tracking required: check on a
        VIVE that hands still work with required="false"). -->

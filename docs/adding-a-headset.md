@@ -71,7 +71,7 @@ headset touches. Most steps are a table entry, not new code.
 |---|---|---|---|---|
 | PICO 4, 4 Pro, 4 Ultra, Neo3 | yes | NewLink models | yes | PICO 4 Pro |
 | Meta Quest Pro | controllers (Touch Pro), hands, face (`XR_FB_face_tracking2`), eyes (`XR_FB_eye_tracking_social`), manifest | SteamVR's Touch Pro models | yes | runs immersive, trackers start (not yet worn) |
-| Meta Quest, Quest 2, 3, 3S | controller profiles (Touch, Touch Plus), hands, audio face tracking, manifest | SteamVR's Touch models | yes | no |
+| Meta Quest, Quest 2, 3, 3S | controller profiles (Touch, Touch Plus), hands, body (`XR_FB_body_tracking`, inside-out on Quest 3 and 3S), audio face tracking, manifest | SteamVR's Touch models | yes | no |
 | HTC VIVE Focus 3, XR Elite, Focus Vision | controller profile (Focus 3), face and eyes (`XR_HTC_facial_tracking`), velocities from poses, manifest | Touch bindings, SteamVR's Focus 3 models, ALVR's grip offset | yes | no |
 | Samsung Galaxy XR (Android XR) | standard OpenXR only | not yet | yes | no |
 

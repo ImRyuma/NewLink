@@ -573,6 +573,8 @@ class App {
   float display_hz_ = 0;
   Panel panel_;
   Scene scene_;
+  bool body_permission_asked_ = false;   // kMetaBodyPermission, for the body and the hands' wide motion: asked once
+  bool remake_hands_ = false;            // once its dialog is closed
   BodyFace body_face_;   // face and body tracking for the PC (StreamConfig.tracking)
   std::atomic<int64_t> tracking_request_{-1};   // kTrackingRequest not applied yet (-1: none)
   bool panel_ok_ = false, panel_shown_ = false, menu_open_ = false;
@@ -832,6 +834,8 @@ bool App::InitXr() {
   SetColorSpace();
   body_face_.Init(instance_, session_, nlv::PicoRuntimeGetProcAddr());
   if (body_face_.body_available()) caps_.features |= nlc::kFeatBodyTrackingBd;
+  if (body_face_.meta_body_available()) caps_.features |= nlc::kFeatBodyTrackingMeta;
+  if (body_face_.meta_body_inside_out()) caps_.features |= nlc::kFeatBodyTrackingInsideOut;
   if (body_face_.pico_face_available()) caps_.features |= nlc::kFeatFaceTrackingPico;
   if (!body_face_.fb_face_available()) caps_.features &= ~nlc::kFeatFaceTrackingFb;   // listed but not usable
   if (body_face_.fb_eyes_available()) caps_.features |= nlc::kFeatEyeGaze;
@@ -839,6 +843,8 @@ bool App::InitXr() {
   if (!body_face_.htc_face_available()) caps_.features &= ~nlc::kFeatFaceTrackingHtc;   // listed but no tracker
   if (body_face_.htc_eye_available()) caps_.features |= nlc::kFeatEyeGaze;
   if (!body_face_.hands_available()) caps_.features &= ~nlc::kFeatHandTracking;   // listed but not usable
+  if (body_face_.fast_hands_available()) caps_.features |= nlc::kFeatFastMotion;
+  if (body_face_.wide_hands_available()) caps_.features |= nlc::kFeatWideMotion;
   FillCapabilities();
 
   uint32_t sn = 0;
@@ -2241,6 +2247,10 @@ void App::PollXrEvents() {
     if (ev.type == XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED) {
       auto* sc = reinterpret_cast<XrEventDataSessionStateChanged*>(&ev);
       state_ = sc->state;
+      if (state_ == XR_SESSION_STATE_FOCUSED && remake_hands_) {   // back from the permission's dialog
+        remake_hands_ = false;
+        body_face_.RemakeHands();
+      }
       LOGI("session state %d", int(state_));
       if (state_ == XR_SESSION_STATE_READY) {
         XrSessionBeginInfo bi{XR_TYPE_SESSION_BEGIN_INFO};
@@ -2287,6 +2297,11 @@ void App::Frame() {
     menu_settings_.volume = std::clamp(pc_audio_volume_.load(), 0, 100);
     menu_settings_.mic = pc_audio_mic_;
     SaveMenuSettings();   // the menu shows it the next time it is drawn
+  }
+  if ((body_face_.wants_meta_body() || body_face_.wide_hands()) && !body_permission_asked_) {
+    body_permission_asked_ = true;
+    remake_hands_ = !HasPermission(env_, app_->activity->clazz, kMetaBodyPermission);
+    RequestPermissions(env_, app_->activity->clazz, {kMetaBodyPermission});
   }
   XrFrameState fs{XR_TYPE_FRAME_STATE};
   if (!XR_SUCCEEDED(xrWaitFrame(session_, nullptr, &fs))) return;
