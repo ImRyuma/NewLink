@@ -6,6 +6,7 @@ const call = (channel) => (arg) => ipcRenderer.invoke("newlink:" + channel, arg)
 contextBridge.exposeInMainWorld("newlink", {
   demo: false,
   getState: call("get-state"),
+  allowFirewall: call("allow-firewall"),
   setSettings: call("set-settings"),
   checkUpdate: call("check-update"),
   openViewer: call("open-viewer"),

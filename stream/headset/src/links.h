@@ -21,6 +21,7 @@ void StartCall(const std::string& host, uint16_t port, const uint8_t id[16], con
 std::string CallState();
 // The nlc::Link of a peer: a wired network of the headset (USB sharing, Ethernet adapter), the PC's own Wi-Fi, another
 // Wi-Fi, or this headset itself (a remote connection).
+bool IsLocal(const std::string& host);
 int LinkOf(in_addr peer);
 
 }  // namespace links

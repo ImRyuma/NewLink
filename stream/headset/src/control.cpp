@@ -126,10 +126,17 @@ bool Control::LinkAllowed(int link) const {
   // Windows gives 192.168.137.x to its hotspot and to any connection it shares (ICS), such as an access point plugged
   // into the PC: for the headset both are Wi-Fi.
   if (link_mode_ == int(nlc::kLinkWifi) && link == int(nlc::kLinkHotspot)) return true;
+  if (link == int(nlc::kLinkInternet) && Near(wanted_)) return link_mode_ != int(nlc::kLinkUsb);   // called at an address of this network
   // The PC gives its Internet address over a local connection only: without one, or with one that no longer answers,
   // the Internet mode would wait forever next to the PC.
   return link_mode_ == int(nlc::kLinkInternet) &&
          (!remotes_.count(wanted_) || (remote_on_ && client_ < 0 && NowNs() - calling_ns_ > kCallNs));
+}
+
+// Whether this PC is known at an address of the local network, typed by the user. mu_ held.
+bool Control::Near(const Id& id) const {
+  const auto it = remotes_.find(id);
+  return it != remotes_.end() && links::IsLocal(FixedString(it->second.host, sizeof it->second.host));
 }
 
 void Control::SetLinkMode(int mode) {
@@ -163,7 +170,7 @@ void Control::FollowRemote() {
     const auto it = remotes_.find(wanted_);
     // A connection that works stays, even back home: the next one is made over the local network.
     const bool only = link_mode_ == int(nlc::kLinkInternet);
-    const bool away = only || (!link_mode_ && now - wanting_ns_ > kForgetNs && (!heard || (remote_on_ && client_ >= 0)));
+    const bool away = only || ((!link_mode_ || (Near(wanted_) && link_mode_ != int(nlc::kLinkUsb))) && now - wanting_ns_ > kForgetNs && (!heard || (remote_on_ && client_ >= 0)));
     const bool here = client_ >= 0 && client_link_ != int(nlc::kLinkInternet);   // the next call takes the address given here
     const bool want = wanting_ && it != remotes_.end() && away && !here && SharedPairing().Find(wanted_, &key);
     stop = remote_on_ && (!want || remote_id_ != wanted_);
@@ -178,7 +185,7 @@ void Control::FollowRemote() {
   }
   if (stop) links::StopRemote();
   if (start) {
-    LOGI("control: the PC is not on this network, calling it over the Internet");
+    LOGI("control: the PC is not heard on this network, calling its address");
     links::StartRemote(FixedString(r.host, sizeof r.host), r.port, headset_id_.data(), key.data(), r.fingerprint);
   }
 }
@@ -236,7 +243,8 @@ void Control::FollowCall() {
     wanting_ = true;
     wanted_ = id;
     wanting_ns_ = NowNs() - kForgetNs - 1;   // not heard here for long enough: called at once
-    if (link_mode_ && link_mode_ != int(nlc::kLinkInternet)) SetLinkModeLocked(nlc::kLinkAuto);
+    if (link_mode_ && link_mode_ != int(nlc::kLinkInternet) && !(Near(id) && link_mode_ != int(nlc::kLinkUsb)))
+      SetLinkModeLocked(nlc::kLinkAuto);
     LOGI("control: the address answers, %s", state.size() > 168 ? "paired" : "a PC paired already");
   }
 }
@@ -257,6 +265,7 @@ Control::Snapshot Control::Get() {
     c.id = id;
     c.name = SharedPairing().Name(id);
     c.away = true;
+    c.lan = Near(id);
     c.last_used = has_last_ && id == last_id_;
     if (!c.name.empty() && std::none_of(s.pcs.begin(), s.pcs.end(), [&](const Pc& p) { return p.id == c.id; })) s.pcs.push_back(c);
   }
@@ -269,6 +278,8 @@ Control::Snapshot Control::Get() {
   if (wanting_ && s.wanted.name.empty() && has_last_ && wanted_ == last_id_) s.wanted.name = last_name_;
   if (wanting_ && s.wanted.name.empty()) s.wanted.name = SharedPairing().Name(wanted_);
   s.link = client_ >= 0 && authed_ ? client_link_ : 0;
+  if (s.link == int(nlc::kLinkInternet) && Near(pc_id_)) s.link = int(nlc::kLinkWifi);
+  s.lan = call_ == Snapshot::kNoCall ? Near(wanted_) : links::IsLocal(call_host_);
   s.link_mode = link_mode_;
   s.remote = remote_on_;
   s.connected = client_ >= 0 && authed_;
@@ -558,6 +569,8 @@ void Control::Serve(int c) {
       nlc::Remote r;
       std::memcpy(&r, buf.data(), sizeof r);
       r.host[sizeof r.host - 1] = 0;
+      // The address of the local network the user typed, in use now, is not lost for the Internet one.
+      if (client_link_ == int(nlc::kLinkInternet) && Near(pc_id_)) continue;
       if (r.port && r.host[0]) remotes_[pc_id_] = r;
       else remotes_.erase(pc_id_);
       SaveRemote();

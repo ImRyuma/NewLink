@@ -18,6 +18,7 @@ const net = require("net");
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
+const os = require("os");
 const upnp = require("./upnp.js");
 const { RemotePairing } = require("./remote-pairing.js");
 
@@ -62,11 +63,23 @@ function loadCertificate(file) {
   return c;
 }
 
+/** Whether a caller is on a local network (not 100.64/10, an operator's or a VPN's, nor this PC itself). */
+function isNear(address) {
+  const ip = String(address).replace(/^::ffff:/, "");
+  return net.isIPv4(ip) && upnp.isPrivate(ip) && !/^(100|127)\./.test(ip);
+}
+/** This PC's address on a connection it shares (Windows' ICS always takes this one), or null. */
+function sharedAddress(ifaces = os.networkInterfaces()) {
+  const a = Object.values(ifaces).flat().find((x) => x && x.address === "192.168.137.1");
+  return a ? a.address : null;
+}
+
 class RemoteLink {
   /**
    * o.pairing: the paired headsets; o.control: HeadsetControl; o.certFile; o.host: the address headsets call (a name the
    * user gave; else the router's, found with UPnP); o.name: this PC's; o.log(entry); o.onChange(status);
-   * o.onPairing({name, headsetId, state, tries, internet}): as HeadsetControl's "pairing". Tests: o.port, o.localHost,
+   * o.onPairing({name, headsetId, state, tries, internet}): as HeadsetControl's "pairing"; o.lan: only for headsets of
+   * the local network, whose user types this address (a connection shared by Windows, see sharedAddress). Tests: o.port, o.localHost,
    * o.channelPorts, o.upnp.
    */
   constructor(o) {
@@ -103,7 +116,8 @@ class RemoteLink {
     }
     if (this.stopped) return this.stop();
     this.timer = setInterval(() => this.tick(), 1000);
-    await this.publish();
+    if (this.o.lan) this.setStatus("lan", this.o.lan);
+    else await this.publish();
   }
 
   /** The address headsets call, given to them over the control channel while they are at home. */
@@ -165,6 +179,8 @@ class RemoteLink {
 
   onHeadset(s) {
     this.track(s);
+    const near = isNear(s.remoteAddress);
+    if (this.o.lan && !near) { s.destroy(); return; }
     if (this.unproven >= MAX_UNPROVEN) { s.destroy(); return; }
     this.unproven++;
     const nonce = crypto.randomBytes(16);
@@ -195,7 +211,7 @@ class RemoteLink {
       if (channel === 2) { s.end(hmac(k, "pc", nonce, hsNonce)); return; }
       s.write(hmac(k, "pc", nonce, hsNonce));
       s.setKeepAlive(true, 15000);
-      const w = { s, id, lastSent: Date.now() };
+      const w = { s, id, near, lastSent: Date.now() };
       const list = this.waiting[channel];
       list.push(w);
       if (list.length > MAX_WAITING) list.shift().s.destroy();
@@ -224,9 +240,9 @@ class RemoteLink {
     const w = this.waiting[0][0];
     if (w && !this.o.control.peer) {
       const h = this.o.pairing.list().find((x) => x.id === w.id);
-      this.o.control.connect({ address: this.o.localHost, port: this.o.channelPorts[0], headsetId: w.id, name: h ? h.name : "Headset", link: "internet" });
+      this.o.control.connect({ address: this.o.localHost, port: this.o.channelPorts[0], headsetId: w.id, name: h ? h.name : "Headset", link: w.near ? null : "internet" });
     }
   }
 }
 
-module.exports = { RemoteLink, loadCertificate, hmac, REMOTE_PORT, LOCAL_HOST };
+module.exports = { RemoteLink, isNear, sharedAddress, loadCertificate, hmac, REMOTE_PORT, LOCAL_HOST };

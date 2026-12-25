@@ -103,6 +103,20 @@ module.exports = [
       { family: "IPv6", address: "fe80::1", netmask: "ffff::", internal: false }], lo: [{ family: "IPv4", address: "127.0.0.1", netmask: "255.0.0.0", internal: true }] });
     assert.deepStrictEqual(a.sort(), ["10.0.0.255", "255.255.255.255"]);
   }],
+  ["each neighbour is told when broadcasts are lost, as behind a shared connection", async () => {
+    const arp = "\r\nInterface\u00a0: 192.168.137.1 --- 0x7\r\n  Adresse Internet      Adresse physique      Type\r\n" +
+      "  192.168.137.52        a4-5e-60-01-02-03     dynamique \r\n  192.168.137.255       ff-ff-ff-ff-ff-ff     statique  \r\n" +
+      "  224.0.0.22            01-00-5e-00-00-16     statique  \r\n  8.8.8.8               a4-5e-60-01-02-04     dynamic   \r\n";
+    assert.deepStrictEqual(hc.neighbours(arp), ["192.168.137.52"]);
+    const h = fakeHeadset();
+    await h.ready;
+    const c = new hc.HeadsetControl({ pcId: Buffer.alloc(16, 9), pairing: paired(Buffer.alloc(16, 9)), name: "TEST-PC", port: h.port(),
+      addresses: () => [], neighbours: async () => ["127.0.0.1"], intervalMs: 50 });
+    try {
+      c.start();
+      await until(() => h.got.authed);
+    } finally { c.stop(); h.close(); }
+  }],
   ["announce carries the id, flags and a name cut on a character boundary", () => {
     const b = hc.encodeAnnounce(Buffer.alloc(16, 1), 3, "é".repeat(40));
     assert.strictEqual(b.length, hc.ANNOUNCE_SIZE);
