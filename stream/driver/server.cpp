@@ -655,6 +655,16 @@ void StreamServer::ApplyLive(const std::string& text) {
       if (app_ready_ && app_) app_->Send(nlp::kTrackingRequest, &tracking, sizeof tracking);
     }
   }
+  // The headset's fast and wide motion modes for the hands.
+  for (const auto& [key, flag] : {std::pair<const char*, uint32_t>{"handFastMotion", nlp::kTrackFastMotion},
+                                  std::pair<const char*, uint32_t>{"handWideMotion", nlp::kTrackWideMotion}}) {
+    const std::string v = LiveValue(text, key);
+    const uint32_t tracking = v.empty() ? s_.tracking : v != "0" ? (s_.tracking | flag) : (s_.tracking & ~flag);
+    if (tracking == s_.tracking) continue;
+    s_.tracking = tracking;
+    Log("live settings: " + std::string(key) + " " + v);
+    if (app_ready_ && app_) app_->Send(nlp::kTrackingRequest, &tracking, sizeof tracking);
+  }
   // Face tracking mode (0 off, 1 face, 2 eyes, 4 both): the headset starts or stops reading the face, and SendFace
   // passes on the parts asked.
   const std::string fm = LiveValue(text, "faceTracking");

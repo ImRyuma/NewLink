@@ -668,6 +668,7 @@
 
   function renderTrackingList(box) {
     box.innerHTML = "";
+    const reports = (f) => ((viewedCaps() || {}).features || []).includes(f);   // only on headsets known to have it
     const mdl = model();
     // The chosen mode is sent as is: the model comes from the name the headset reports, and a headset with face
     // sensors may report a plain "PICO 4", so a model without sensors only gets a note, never locked settings.
@@ -696,6 +697,8 @@
           r.querySelector("input").checked = get("game.handSeparateRing") !== false;   // on unless turned off
           return r;
         })() : null,
+        get("game.handTracking") && reports("fastMotion") ? toggle("game.handFastMotion", t("app.tracking.hands.fast"), t("app.tracking.hands.fast.desc")) : null,
+        get("game.handTracking") && reports("wideMotion") ? toggle("game.handWideMotion", t("app.tracking.hands.wide"), t("app.tracking.hands.wide.desc")) : null,
       ]),
     ].filter(Boolean));
     const note = el("p", "note", t("app.tracking.newlink.note"));

@@ -105,7 +105,6 @@ constexpr const char* kPicoEyePermission = "com.picovr.permission.EYE_TRACKING";
 // Meta's (Quest Pro face cameras and eye tracker), runtime permissions too.
 constexpr const char* kMetaFacePermission = "com.oculus.permission.FACE_TRACKING";
 constexpr const char* kMetaEyePermission = "com.oculus.permission.EYE_TRACKING";
-constexpr const char* kMetaBodyPermission = "com.oculus.permission.BODY_TRACKING";
 bool HasMicPermission(JNIEnv* env, jobject activity) { return HasPermission(env, activity, kMicPermission); }
 
 // Edge compression is undone per vertex of a grid (uniform grid = n, n x n quads) instead of per pixel: the picture
@@ -564,7 +563,7 @@ class App {
   Microphone mic_;
   std::atomic<uint32_t> want_audio_{0};   // nlp::AudioFlags asked by the PC (0 when disconnected)
   uint32_t audio_state_ = 0;              // flags currently applied
-  bool mic_permission_asked_ = false, body_permission_asked_ = false;
+  bool mic_permission_asked_ = false;
   uint32_t mic_seq_ = 0;
   int64_t last_audio_check_ns_ = 0;
   // Panel (PC list, home screen, menu over the game) and its surroundings
@@ -574,6 +573,8 @@ class App {
   float display_hz_ = 0;
   Panel panel_;
   Scene scene_;
+  bool body_permission_asked_ = false;   // kMetaBodyPermission, for the body and the hands' wide motion: asked once
+  bool remake_hands_ = false;            // once its dialog is closed
   BodyFace body_face_;   // face and body tracking for the PC (StreamConfig.tracking)
   std::atomic<int64_t> tracking_request_{-1};   // kTrackingRequest not applied yet (-1: none)
   bool panel_ok_ = false, panel_shown_ = false, menu_open_ = false;
@@ -842,6 +843,8 @@ bool App::InitXr() {
   if (!body_face_.htc_face_available()) caps_.features &= ~nlc::kFeatFaceTrackingHtc;   // listed but no tracker
   if (body_face_.htc_eye_available()) caps_.features |= nlc::kFeatEyeGaze;
   if (!body_face_.hands_available()) caps_.features &= ~nlc::kFeatHandTracking;   // listed but not usable
+  if (body_face_.fast_hands_available()) caps_.features |= nlc::kFeatFastMotion;
+  if (body_face_.wide_hands_available()) caps_.features |= nlc::kFeatWideMotion;
   FillCapabilities();
 
   uint32_t sn = 0;
@@ -2244,6 +2247,10 @@ void App::PollXrEvents() {
     if (ev.type == XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED) {
       auto* sc = reinterpret_cast<XrEventDataSessionStateChanged*>(&ev);
       state_ = sc->state;
+      if (state_ == XR_SESSION_STATE_FOCUSED && remake_hands_) {   // back from the permission's dialog
+        remake_hands_ = false;
+        body_face_.RemakeHands();
+      }
       LOGI("session state %d", int(state_));
       if (state_ == XR_SESSION_STATE_READY) {
         XrSessionBeginInfo bi{XR_TYPE_SESSION_BEGIN_INFO};
@@ -2290,6 +2297,11 @@ void App::Frame() {
     menu_settings_.volume = std::clamp(pc_audio_volume_.load(), 0, 100);
     menu_settings_.mic = pc_audio_mic_;
     SaveMenuSettings();   // the menu shows it the next time it is drawn
+  }
+  if ((body_face_.wants_meta_body() || body_face_.wide_hands()) && !body_permission_asked_) {
+    body_permission_asked_ = true;
+    remake_hands_ = !HasPermission(env_, app_->activity->clazz, kMetaBodyPermission);
+    RequestPermissions(env_, app_->activity->clazz, {kMetaBodyPermission});
   }
   XrFrameState fs{XR_TYPE_FRAME_STATE};
   if (!XR_SUCCEEDED(xrWaitFrame(session_, nullptr, &fs))) return;
@@ -2370,11 +2382,6 @@ void App::Frame() {
         if (cfg_.tracking & nlp::kTrackGaze) SendGaze(target);
         nlp::Face face;
         if (body_face_.ReadFace(view_space_, target, &face)) net_.Send(nlp::kFace, &face, sizeof face);
-        // Meta's documentation has it granted at installation: asked only where it is not, once body tracking is on.
-        if (body_face_.wants_meta_body() && !body_permission_asked_) {
-          body_permission_asked_ = true;
-          RequestPermissions(env_, app_->activity->clazz, {kMetaBodyPermission});
-        }
         nlp::Body body;
         if (body_face_.ReadBody(base_space_, target, &body)) net_.Send(nlp::kBody, &body, sizeof body);
         nlp::Hands hands;

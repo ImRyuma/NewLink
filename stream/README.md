@@ -79,7 +79,7 @@ headset microphone: empty finds by itself, in this order, Voicemeeter's spare in
 user routes it to a B bus), Steam Streaming Microphone, VB-Audio Virtual Cable, Virtual Audio Cable; `off`; or part of
 a device name), `micBoostCompensation` (1, the default, takes off the +30 dB that Steam
 Streaming Microphone's recording side adds; 0 leaves it), `micNoiseSuppression` (1 uses the headset's noise suppressor, 0 turns it off; the headset cancels the echo of
-its speakers either way), `handTracking`, `faceTracking`, `bodyTrackers`, `alwaysActivate`.
+its speakers either way), `handTracking`, `handFastMotion` and `handWideMotion` (Quest's hand tracking modes, 1: on, applied at once), `faceTracking`, `bodyTrackers`, `alwaysActivate`.
 
 The driver also checks that the encoder makes the bitrate it is given (`driver/bitrate_calibration.h`): an encoder
 that makes clearly more, over two 2 s windows in a row (AMD's HEVC encoder on a Radeon 610M made three times more), is

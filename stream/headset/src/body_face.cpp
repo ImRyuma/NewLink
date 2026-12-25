@@ -39,6 +39,7 @@ void PutPose(float* out, const XrPosef& p) {
 
 void BodyFace::PickExtensions(const std::vector<XrExtensionProperties>& exts, std::vector<const char*>* enable) {
   bool eye_gaze = false;
+  hand_modes_.PickExtensions(exts, enable);
   for (auto& e : exts) {
     if (!std::strcmp(e.extensionName, XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME)) eye_gaze = true;
     if (!std::strcmp(e.extensionName, XR_BD_BODY_TRACKING_EXTENSION_NAME)) {
@@ -151,6 +152,7 @@ void BodyFace::Init(XrInstance instance, XrSession session, PFN_xrGetInstancePro
     destroy_hand_ = reinterpret_cast<PFN_xrDestroyHandTrackerEXT>(Find("xrDestroyHandTrackerEXT"));
     locate_hand_ = reinterpret_cast<PFN_xrLocateHandJointsEXT>(Find("xrLocateHandJointsEXT"));
     has_hands_ = hp.supportsHandTracking && create_hand_ && destroy_hand_ && locate_hand_;
+    hand_modes_.Init(instance_);
   }
   if (has_face_) {
     set_mode_ = reinterpret_cast<SetTrackingMode>(Find("xrSetTrackingModePICO"));
@@ -272,22 +274,34 @@ void BodyFace::Configure(uint32_t flags) {
     body_ = XR_NULL_HANDLE;
     LOGI("tracking: body tracker off");
   }
-  if ((flags & nlp::kTrackHands) && hand_[0] == XR_NULL_HANDLE) {
-    for (int h = 0; h < 2; h++) {
-      XrHandTrackerCreateInfoEXT ci{XR_TYPE_HAND_TRACKER_CREATE_INFO_EXT};
-      ci.hand = h == 0 ? XR_HAND_LEFT_EXT : XR_HAND_RIGHT_EXT;
-      ci.handJointSet = XR_HAND_JOINT_SET_DEFAULT_EXT;
-      const XrResult r = create_hand_(session_, &ci, &hand_[h]);
-      if (XR_FAILED(r)) hand_[h] = XR_NULL_HANDLE;
-      LOGI("tracking: %s hand tracker %s (%d)", h == 0 ? "left" : "right", hand_[h] ? "on" : "could not start", int(r));
-    }
-    hands_state_ = 99;
-  } else if (!(flags & nlp::kTrackHands) && hand_[0] != XR_NULL_HANDLE) {
+  const bool hands = (flags & nlp::kTrackHands) != 0;
+  hand_modes_.SetFast(session_, hands && (flags & nlp::kTrackFastMotion));
+  const bool wide = hands && hand_modes_.wide_available() &&
+                    ((flags & nlp::kTrackWideMotion) || (has_body_fb_ && (flags & nlp::kTrackBody)));   // the body tracks them anyway
+  if (hand_[0] != XR_NULL_HANDLE && (!hands || wide != wide_hands_)) {   // off, or made again in the other mode
     for (auto& h : hand_)
       if (h != XR_NULL_HANDLE) { destroy_hand_(h); h = XR_NULL_HANDLE; }
     LOGI("tracking: hand trackers off");
   }
+  wide_hands_ = wide;
+  if (hands && hand_[0] == XR_NULL_HANDLE) {
+    for (int h = 0; h < 2; h++) {
+      XrHandTrackerCreateInfoEXT ci{XR_TYPE_HAND_TRACKER_CREATE_INFO_EXT};
+      ci.hand = h == 0 ? XR_HAND_LEFT_EXT : XR_HAND_RIGHT_EXT;
+      ci.handJointSet = XR_HAND_JOINT_SET_DEFAULT_EXT;
+      const XrResult r = hand_modes_.Create(create_hand_, session_, ci, wide, &hand_[h]);
+      if (XR_FAILED(r)) hand_[h] = XR_NULL_HANDLE;
+      LOGI("tracking: %s hand tracker %s (%d)", h == 0 ? "left" : "right", hand_[h] ? "on" : "could not start", int(r));
+    }
+    hands_state_ = 99;
+  }
   flags_ = flags;
+}
+
+void BodyFace::RemakeHands() {
+  const uint32_t flags = flags_;
+  Configure(flags & ~nlp::kTrackHands);
+  Configure(flags);
 }
 
 bool BodyFace::ReadHands(XrSpace base, XrTime time, nlp::Hands* out) {

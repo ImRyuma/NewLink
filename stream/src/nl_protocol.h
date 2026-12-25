@@ -169,6 +169,8 @@ enum TrackingFlags : uint32_t {
   kTrackBody = 1u << 2,         // body joints computed from the motion trackers (PICO) or by Meta's body tracking
   kTrackHands = 1u << 3,        // hand joints (XR_EXT_hand_tracking), used while a controller is put down
   kTrackGaze = 1u << 4,         // where the eyes look (XR_EXT_eye_gaze_interaction), for the foveated encoding
+  kTrackFastMotion = 1u << 7,   // with kTrackHands: hands tracked at a higher rate (Quest, nlc::kFeatFastMotion)
+  kTrackWideMotion = 1u << 8,   // with kTrackHands: hands followed outside the cameras' view (Quest, nlc::kFeatWideMotion)
 };
 
 // kModeVr: a picture per eye, rendered for the head pose (SteamVR). kModeDesktop: one picture (eye 0) of the PC's
