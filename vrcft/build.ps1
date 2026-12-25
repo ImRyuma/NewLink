@@ -1,9 +1,10 @@
 # Builds NewLink's VRCFaceTracking module (vrcft\NewLinkModule.cs) into build\vrcft\<module id>\:
 # NewLinkVRCFT.dll and module.json, the layout VRCFaceTracking expects in %APPDATA%\VRCFaceTracking\CustomLibs.
+#   -Test     runs vrcft\NewLinkModuleTest.cs, which reads made-up packets, first.
 #   -Install  also copies it there (close VRCFaceTracking first; it loads modules at start).
 # Needs VRCFaceTracking (Steam) for its SDK assemblies, which are referenced, never copied, and a .NET SDK for the C#
 # compiler with the .NET runtime VRCFaceTracking runs on.
-param([switch]$Install)
+param([switch]$Install, [switch]$Test)
 $ErrorActionPreference = "Stop"
 $repo = Split-Path $PSScriptRoot -Parent
 $moduleId = "0516bf5e-d33d-4b00-bb27-bbd3a9ea56ef"
@@ -37,6 +38,21 @@ $out = Join-Path $repo "build\vrcft\$moduleId"
 New-Item -ItemType Directory -Force $out | Out-Null
 $refs = @(Get-ChildItem $runtime.FullName -Filter *.dll | Where-Object { $_.Name -match '^(System|Microsoft|netstandard|mscorlib)' -and $_.Name -notmatch '\.Native(\.|$)' } | ForEach-Object { $_.FullName })
 $refs += "VRCFaceTracking.SDK.dll", "VRCFaceTracking.Core.dll", "Microsoft.Extensions.Logging.Abstractions.dll" | ForEach-Object { Join-Path $vrcft $_ }
+if ($Test) {
+    $dir = Join-Path $repo "build\obj\vrcft"
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    $exe = Join-Path $dir "NewLinkModuleTest.dll"
+    $testRsp = Join-Path $dir "csc.rsp"
+    [IO.File]::WriteAllLines($testRsp, @("/nologo", "/target:exe", "/nostdlib+", "/langversion:latest", "/nowarn:CS1701,CS1702", "/out:`"$exe`"") +
+        ($refs | ForEach-Object { "/reference:`"$_`"" }) + "`"$(Join-Path $PSScriptRoot 'NewLinkModule.cs')`"" + "`"$(Join-Path $PSScriptRoot 'NewLinkModuleTest.cs')`"")
+    & (Join-Path $dotnet "dotnet.exe") $csc /noconfig "@$testRsp"
+    if ($LASTEXITCODE -ne 0) { throw "module test build failed" }
+    Copy-Item (Join-Path $vrcft "VRCFaceTracking.*.dll"), (Join-Path $vrcft "Microsoft.Extensions.Logging.Abstractions.dll") $dir -Force
+    [IO.File]::WriteAllText((Join-Path $dir "NewLinkModuleTest.runtimeconfig.json"),
+        "{`"runtimeOptions`":{`"tfm`":`"$tfm`",`"framework`":{`"name`":`"Microsoft.NETCore.App`",`"version`":`"$($runtime.Name)`"}}}")
+    & (Join-Path $dotnet "dotnet.exe") $exe
+    if ($LASTEXITCODE -ne 0) { throw "module test failed" }
+}
 $rsp = Join-Path $out "csc.rsp"
 $lines = @("/nologo", "/target:library", "/optimize+", "/nostdlib+", "/langversion:latest", "/nowarn:CS1701,CS1702",
     "/out:`"$(Join-Path $out 'NewLinkVRCFT.dll')`"", "/resource:`"$(Join-Path $repo 'assets\icon-128.png')`",newlink.png")
