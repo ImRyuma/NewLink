@@ -1,6 +1,8 @@
 #include "net.h"
+#include "links.h"
 #include "pairing.h"
 #include "priority.h"
+#include "shared.h"
 #include "../../src/nl_auth.h"
 
 #include <android/log.h>
@@ -48,7 +50,11 @@ void Net::Stop() {
   run_ = false;
   int l = listen_.exchange(-1), c = client_.exchange(-1);
   if (l >= 0) { shutdown(l, SHUT_RDWR); close(l); }
-  if (c >= 0) { shutdown(c, SHUT_RDWR); close(c); }
+  if (c >= 0) {
+    shutdown(c, SHUT_RDWR);
+    std::lock_guard<std::mutex> g(send_mu_);   // a Send still writing to it ends first (its number may be reused)
+    close(c);
+  }
   if (announce_thread_.joinable()) announce_thread_.join();
   if (serve_thread_.joinable()) serve_thread_.join();
 }
@@ -111,6 +117,7 @@ void Net::ServeLoop() {
     client_ = c;
     if (on_connection_) on_connection_(true);
     uint32_t removals = SharedPairing().removals();
+    const int link = links::LinkOf(peer.sin_addr);
     for (;;) {
       if (SharedPairing().removals() != removals) {   // a key went (control.cpp): still this PC's?
         removals = SharedPairing().removals();
@@ -118,6 +125,10 @@ void Net::ServeLoop() {
           LOGI("stream: the PC forgot this headset, stream closed");
           break;
         }
+      }
+      if (const int now = SharedControl().driver_link(); now && now != link) {   // the driver comes back on the new way
+        LOGI("stream: the PC is now reached another way (%d, was %d), stream moved", now, link);
+        break;
       }
       uint8_t head[5];
       if (!RecvAll(c, head, 5)) break;
@@ -136,6 +147,7 @@ void Net::ServeLoop() {
     }
     if (on_connection_) on_connection_(false);
   }
+  if (listen_.exchange(-1) == l) close(l);   // Stop ran before the socket was published: closed here
 }
 
 // nl_protocol.h kAuthPc / kAuthHeadset / kAuthConfirm: the PC must know the key this headset shares with it.
@@ -180,6 +192,13 @@ bool Net::Authenticate(int c, const char* ip) {
   }
   tv = timeval{0, 0};
   setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+  // A PC that vanished without closing (crash, sleep, Wi-Fi lost) is noticed within about 3 s, not never.
+  int one = 1, three = 3, user_ms = 3000;
+  setsockopt(c, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof one);
+  setsockopt(c, IPPROTO_TCP, TCP_KEEPIDLE, &one, sizeof one);
+  setsockopt(c, IPPROTO_TCP, TCP_KEEPINTVL, &one, sizeof one);
+  setsockopt(c, IPPROTO_TCP, TCP_KEEPCNT, &three, sizeof three);
+  setsockopt(c, IPPROTO_TCP, TCP_USER_TIMEOUT, &user_ms, sizeof user_ms);
   pc_ = pc;
   return true;
 }

@@ -1,6 +1,6 @@
 "use strict";
 const assert = require("assert");
-const { identify } = require("../src/device/models");
+const { identify, bestName } = require("../src/device/models");
 
 module.exports = [
   ["recognises each PICO 4 model from the name it reports", () => {
@@ -30,6 +30,13 @@ module.exports = [
     const { MODELS } = require("../src/device/models");
     for (const m of MODELS) assert.ok(typeof m.art === "string" && m.art && m.front, m.id);
     assert.strictEqual(identify("PICO Swan").art, "generic");
+  }],
+  ["names a VIVE by its model when its runtime reports a code name", () => {
+    assert.strictEqual(bestName("WAVE:EYA", "VIVE XR Series"), "VIVE XR Series");
+    assert.strictEqual(identify(bestName("WAVE:EYA", "VIVE XR Series")).id, "vivexrelite");
+    assert.strictEqual(bestName("PICO 4 Pro HMD", "A8110"), "PICO 4 Pro HMD");
+    assert.strictEqual(bestName("PICO Swan", "X1"), "PICO Swan");   // none known: the runtime's name
+    assert.strictEqual(bestName(undefined, "", "Quest"), "Quest");
   }],
   ["keeps every option for an unknown headset", () => {
     const m = identify("PICO Swan");

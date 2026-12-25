@@ -16,8 +16,10 @@ contextBridge.exposeInMainWorld("newlink", {
   performanceRun: call("performance-run"),
   openExternal: call("open-external"),
   launchSteamVR: call("launch-steamvr"),
+  library: call("library"),
   installVrcft: call("install-vrcft"),
   viewProfile: call("view-profile"),
+  setLinkMode: call("set-link-mode"),
   renameHeadset: call("rename-headset"),
   mergeHeadsets: call("merge-headsets"),
   forgetHeadset: call("forget-headset"),
@@ -27,7 +29,7 @@ contextBridge.exposeInMainWorld("newlink", {
   setStartWithWindows: call("start-with-windows"),
   setTitleBar: call("title-bar"),
   on(event, cb) {
-    if (!["headset", "stats", "logger", "settings", "profiles", "pairing", "audio-sources", "close-request", "performance-progress"].includes(event)) return;
+    if (!["headset", "stats", "logger", "settings", "profiles", "pairing", "audio-sources", "close-request", "performance-progress", "library"].includes(event)) return;
     ipcRenderer.on("newlink:" + event, (_e, data) => cb(data));
   },
 });

@@ -4,6 +4,8 @@
 //         Its functions are not in the Khronos registry; they are looked up by
 //         name, and the app goes on without them on other runtimes.
 //         Or Meta's XR_FB_face_tracking2 (Khronos registry; Meta Quest Pro): 70 expression weights, sent as they are.
+//         Or HTC's XR_HTC_facial_tracking (Khronos registry; VIVE Focus 3, XR Elite, Focus Vision with HTC's face and
+//         eye trackers): 14 eye then 37 lip expression weights, sent as they are.
 //   Eyes: XR_FB_eye_tracking_social (Khronos registry; Meta Quest Pro), where each eye looks. Sent with the face, and
 //         used for the foveated encoder's gaze.
 //   Hands: XR_EXT_hand_tracking (Khronos registry), the 26 joints of each hand; the PC uses them while a controller
@@ -34,16 +36,18 @@ class BodyFace {
   // Where both eyes look at `time`, from Meta's per-eye tracker, while the PC asks for the gaze (kTrackGaze): a unit
   // direction in `view` (x right, y up, -z ahead). False without it or while the eyes are not tracked.
   bool ReadEyeGaze(XrSpace view, XrTime time, float dir[3]);
-  // Where the eyes look, from PICO's eye-look weights, while the PC asks for the gaze (kTrackGaze): x to the user's
-  // right and y up, about -1..1 (weight 1 = as far as the eyes turn). False without PICO's face data.
-  bool ReadEyeLook(float* x, float* y);
+  // Where the eyes look, from PICO's or HTC's eye-look weights, while the PC asks for the gaze (kTrackGaze): yaw to the
+  // user's right and pitch up, in radians from straight ahead. False without PICO's or HTC's eye data.
+  bool ReadEyeLook(float* yaw, float* pitch);
   // The body joints at `time` in `base`: true and *b filled (b->flags says whether they are valid).
   bool ReadBody(XrSpace base, XrTime time, nlp::Body* b);
   // Both hands' joints at `time` in `base`, while the PC asks for them: true and *h filled.
   bool ReadHands(XrSpace base, XrTime time, nlp::Hands* h);
   void Shutdown();
   bool body_available() const { return has_body_; }
-  bool face_available() const { return has_face_ || has_face_fb_; }
+  bool face_available() const { return has_face_ || has_face_fb_ || htc_face_available(); }
+  bool htc_face_available() const { return htc_eye_ != XR_NULL_HANDLE || htc_lip_ != XR_NULL_HANDLE; }
+  bool htc_eye_available() const { return htc_eye_ != XR_NULL_HANDLE; }
   bool pico_face_available() const { return has_face_; }
   bool fb_face_available() const { return has_face_fb_; }
   bool fb_eyes_available() const { return has_eyes_fb_; }
@@ -87,6 +91,14 @@ class BodyFace {
   bool ReadFacePico(nlp::Face* f);
   bool ReadFaceFb(XrSpace view, XrTime time, nlp::Face* f);
   bool ReadEyesFb(XrSpace view, XrTime time, float dir[2][3], bool valid[2]);
+  // Face and eyes (HTC). HTC's trackers only start before xrBeginSession, and destroying one makes the runtime crash
+  // (found by ALVR): both are made in Init when the headset has them and kept until the session ends.
+  bool has_face_htc_ = false;                        // extension enabled
+  XrFacialTrackerHTC htc_eye_ = XR_NULL_HANDLE, htc_lip_ = XR_NULL_HANDLE;
+  PFN_xrGetFacialExpressionsHTC get_htc_ = nullptr;
+  XrTime htc_last_time_ = 0;
+  bool ReadHtc(XrFacialTrackerHTC tracker, uint32_t count, float* weights, XrTime* time);
+  bool ReadFaceHtc(nlp::Face* f);
   // Face (PICO)
   using SetTrackingMode = XrResult (*)(XrSession, uint32_t);
   using GetFaceData = XrResult (*)(XrSession, int64_t, int32_t, void*);
@@ -104,7 +116,7 @@ class BodyFace {
   // ReadEyeLook statistics, logged every 10 s.
   int64_t look_last_time_ = 0, look_report_ns_ = 0;
   int look_new_ = 0;
-  float look_min_x_ = 1, look_max_x_ = -1, look_min_y_ = 1, look_max_y_ = -1;
+  float look_min_x_ = 90, look_max_x_ = -90, look_min_y_ = 90, look_max_y_ = -90;   // degrees
   void ReportFace(const float* weights);
   bool body_logged_ = false;
   int body_state_ = -1;   // last logged: result ok, joints valid, joints tracked, all tracked (see ReadBody)

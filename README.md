@@ -174,6 +174,10 @@ NewLink is free software under the [GNU General Public License v3.0 or later](LI
 ([third_party/openvr/LICENSE](third_party/openvr/LICENSE)). The controller models come from the WebXR Input Profiles
 (MIT, see `stream/driver/resources/rendermodels/`). `third_party/nvenc/nvEncodeAPI.h` is NVIDIA's NVENC API header
 (MIT, notice at the top of the file); the encoder itself comes with the NVIDIA display driver.
+The OpenXR runtime in `stream/runtime/` is forked from mbucchia's VirtualDesktop-OpenXR and PimaxXR (MIT,
+[stream/runtime/LICENSE-VDXR.md](stream/runtime/LICENSE-VDXR.md)); it uses the Khronos OpenXR headers (Apache 2.0,
+`third_party/openxr`), Microsoft's XrUtility headers (MIT, `third_party/xr-utility`) and Khronos' Vulkan and OpenGL
+headers (`third_party/vulkan`, Apache 2.0 or MIT; `third_party/opengl`, MIT).
 
 ## Trademarks
 

@@ -65,5 +65,11 @@
     return out;
   }
 
-  return { MODELS, identify };
+  /** The first of the names a headset reports that names a known model, else the first given: VIVE's OpenXR runtime
+   * reports a code name ("WAVE:EYA") where the Android model ("VIVE XR Series") is the one recognised. */
+  function bestName(...names) {
+    return names.find((n) => n && MODELS.some((x) => x.match.test(n))) || names.find(Boolean) || null;
+  }
+
+  return { MODELS, identify, bestName };
 });

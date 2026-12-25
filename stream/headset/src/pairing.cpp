@@ -75,6 +75,23 @@ bool Pairing::Find(const Id& pc, Key* key) {
   return false;
 }
 
+std::string Pairing::Name(const Id& pc) {
+  std::lock_guard<std::mutex> g(mu_);
+  for (auto& p : pcs_)
+    if (p.id == pc) return p.name.empty() ? "PC" : p.name;
+  return "";
+}
+
+std::vector<uint8_t> Pairing::Keys() {
+  std::lock_guard<std::mutex> g(mu_);
+  std::vector<uint8_t> out;
+  for (auto& p : pcs_) {
+    out.insert(out.end(), p.id.begin(), p.id.end());
+    out.insert(out.end(), p.key.begin(), p.key.end());
+  }
+  return out;
+}
+
 void Pairing::Store(const Id& pc, const Key& key, const std::string& name) {
   std::lock_guard<std::mutex> g(mu_);
   bool found = false;

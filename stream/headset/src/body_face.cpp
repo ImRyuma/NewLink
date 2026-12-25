@@ -60,6 +60,10 @@ void BodyFace::PickExtensions(const std::vector<XrExtensionProperties>& exts, st
       enable->push_back(XR_FB_EYE_TRACKING_SOCIAL_EXTENSION_NAME);
       has_eyes_fb_ = true;       // confirmed in Init, from the system's properties
     }
+    if (!std::strcmp(e.extensionName, XR_HTC_FACIAL_TRACKING_EXTENSION_NAME)) {
+      enable->push_back(XR_HTC_FACIAL_TRACKING_EXTENSION_NAME);
+      has_face_htc_ = true;      // trackers made in Init, when the system has them
+    }
     if (!std::strcmp(e.extensionName, kPicoEyeTrackingExtension)) {
       enable->push_back(kPicoEyeTrackingExtension);
       has_face_ = true;          // confirmed in Init, once its functions are found
@@ -146,9 +150,28 @@ void BodyFace::Init(XrInstance instance, XrSession session, PFN_xrGetInstancePro
     get_gazes_fb_ = reinterpret_cast<PFN_xrGetEyeGazesFB>(Find("xrGetEyeGazesFB"));
     has_eyes_fb_ = ep.supportsEyeTracking && create_eyes_fb_ && destroy_eyes_fb_ && get_gazes_fb_;
   }
+  if (has_face_htc_) {
+    XrSystemFacialTrackingPropertiesHTC hp{XR_TYPE_SYSTEM_FACIAL_TRACKING_PROPERTIES_HTC};
+    SystemProperties(&hp);
+    auto create = reinterpret_cast<PFN_xrCreateFacialTrackerHTC>(Find("xrCreateFacialTrackerHTC"));
+    get_htc_ = reinterpret_cast<PFN_xrGetFacialExpressionsHTC>(Find("xrGetFacialExpressionsHTC"));
+    auto make = [&](bool supported, XrFacialTrackingTypeHTC type, XrFacialTrackerHTC* out) {
+      if (!supported || !create || !get_htc_) return;
+      XrFacialTrackerCreateInfoHTC ci{XR_TYPE_FACIAL_TRACKER_CREATE_INFO_HTC};
+      ci.facialTrackingType = type;
+      const XrResult r = create(session_, &ci, out);
+      if (XR_FAILED(r)) *out = XR_NULL_HANDLE;
+      LOGI("tracking: HTC %s tracker %s (%d)", type == XR_FACIAL_TRACKING_TYPE_EYE_DEFAULT_HTC ? "eye" : "lip",
+           *out ? "on" : "could not start", int(r));
+    };
+    make(hp.supportEyeFacialTracking, XR_FACIAL_TRACKING_TYPE_EYE_DEFAULT_HTC, &htc_eye_);
+    make(hp.supportLipFacialTracking, XR_FACIAL_TRACKING_TYPE_LIP_DEFAULT_HTC, &htc_lip_);
+    LOGI("tracking: HTC facial tracking: eyes %d, lips %d", int(hp.supportEyeFacialTracking),
+         int(hp.supportLipFacialTracking));
+  }
   LOGI("tracking: body %s, face %s, hands %s, eyes %s", has_body_ ? "available" : "not available",
        has_face_ ? "available (PICO)" : has_face_fb_ ? (face_fb_audio_ ? "available (Meta, audio only)" : "available (Meta)")
-                                       : "not available",
+                                       : htc_face_available() ? "available (HTC)" : "not available",
        has_hands_ ? "available" : "not available", has_eyes_fb_ ? "available (Meta)" : "not separate");
 }
 
@@ -177,7 +200,7 @@ void BodyFace::Configure(uint32_t flags) {
   if (!face_available()) flags &= ~(nlp::kTrackFace | nlp::kTrackEyes);
   if (!has_body_) flags &= ~nlp::kTrackBody;
   if (!has_hands_) flags &= ~nlp::kTrackHands;
-  if (!(flags & nlp::kTrackFace)) flags &= ~nlp::kTrackEyes;
+  // The eyes and the lower face are asked apart; one face sample carries both, and the PC sends on the parts asked.
   // The foveated encoder's gaze (kTrackGaze) is read from PICO's face data (ReadEyeLook): eye and face modes on.
   auto mode_of = [&](uint32_t f) {
     uint32_t m = kModeRotation | kModePosition;
@@ -199,10 +222,10 @@ void BodyFace::Configure(uint32_t flags) {
     face_errors_ = 0;
   }
   if (has_face_fb_ || has_eyes_fb_) {
-    // Meta: the face tracker while the face is wanted; the eye tracker for the eyes (the face's eye weights, and the
-    // direction of each eye) and for the foveated encoder's gaze.
+    // Meta: the face tracker while the face or the eyes are wanted (the blinks and lids are face weights); the eye
+    // tracker for the eyes (the face's eye weights, and the direction of each eye) and for the foveated encoder's gaze.
     fb_retry_ = 0;
-    StartFb((flags & nlp::kTrackFace) != 0, (flags & (nlp::kTrackEyes | nlp::kTrackGaze)) != 0);
+    StartFb((flags & (nlp::kTrackFace | nlp::kTrackEyes)) != 0, (flags & (nlp::kTrackEyes | nlp::kTrackGaze)) != 0);
   }
   if ((flags & nlp::kTrackBody) && body_ == XR_NULL_HANDLE) {
     XrBodyTrackerCreateInfoBD ci{XR_TYPE_BODY_TRACKER_CREATE_INFO_BD};
@@ -392,9 +415,48 @@ bool BodyFace::ReadFaceFb(XrSpace view, XrTime time, nlp::Face* f) {
   return true;
 }
 
+// One HTC tracker's weights: true with an active sample (*time: the newest sample time seen).
+bool BodyFace::ReadHtc(XrFacialTrackerHTC tracker, uint32_t count, float* weights, XrTime* time) {
+  if (tracker == XR_NULL_HANDLE) return false;
+  XrFacialExpressionsHTC e{XR_TYPE_FACIAL_EXPRESSIONS_HTC};
+  e.expressionCount = count;
+  e.expressionWeightings = weights;
+  const XrResult r = get_htc_(tracker, &e);
+  if (XR_FAILED(r)) {
+    if (++face_errors_ == 1 || face_errors_ % 1000 == 0) LOGI("tracking: HTC face weights unavailable (%d)", int(r));
+    return false;
+  }
+  if (!e.isActive) return false;
+  *time = std::max(*time, e.sampleTime);
+  return true;
+}
+
+// HTC's weights, sent in their own order (nlp::kFaceHtc): the 14 eye expressions, then the 37 lip expressions.
+bool BodyFace::ReadFaceHtc(nlp::Face* f) {
+  static_assert(nlp::kFaceHtcLipOffset == XR_FACIAL_EXPRESSION_EYE_COUNT_HTC &&
+                nlp::kFaceHtcLipOffset + XR_FACIAL_EXPRESSION_LIP_COUNT_HTC <= nlp::kFaceWeights, "HTC face weights");
+  float w[nlp::kFaceWeights] = {};
+  XrTime time = 0;
+  face_calls_++;
+  const bool eyes = ReadHtc(htc_eye_, XR_FACIAL_EXPRESSION_EYE_COUNT_HTC, w, &time);
+  const bool lips = ReadHtc(htc_lip_, XR_FACIAL_EXPRESSION_LIP_COUNT_HTC, w + nlp::kFaceHtcLipOffset, &time);
+  if (!(eyes || lips) || time == htc_last_time_) { ReportFace(nullptr); return false; }
+  if (!htc_last_time_) LOGI("tracking: HTC face data flowing (eyes %s, lips %s)", eyes ? "yes" : "no", lips ? "yes" : "no");
+  htc_last_time_ = time;
+  face_new_++;
+  *f = nlp::Face{};
+  f->time = time;
+  f->source = nlp::kFaceHtc;
+  f->flags = nlp::kFaceFlagValid | (eyes ? nlp::kFaceFlagEyeWeights : 0u) | (lips ? nlp::kFaceFlagLipWeights : 0u);
+  std::memcpy(f->weights, w, sizeof w);
+  ReportFace(f->weights);
+  return true;
+}
+
 bool BodyFace::ReadFace(XrSpace view, XrTime time, nlp::Face* f) {
-  if (!(flags_ & nlp::kTrackFace)) return false;
+  if (!(flags_ & (nlp::kTrackFace | nlp::kTrackEyes))) return false;
   if (has_face_fb_) return ReadFaceFb(view, time, f);
+  if (htc_face_available()) return ReadFaceHtc(f);
   if (!has_face_) return false;
   return ReadFacePico(f);
 }
@@ -431,10 +493,23 @@ bool BodyFace::ReadFacePico(nlp::Face* f) {
   return true;
 }
 
-bool BodyFace::ReadEyeLook(float* x, float* y) {
+bool BodyFace::ReadEyeLook(float* yaw, float* pitch) {
+  if (htc_eye_ != XR_NULL_HANDLE && (flags_ & nlp::kTrackGaze)) {
+    // HTC's eye weights (XrEyeExpressionHTC). Looking right is out for the right eye, in for the left one.
+    // shortcut: weight x 55/50 degrees as before PICO's calibration (below), not fitted on a VIVE; fit when one is at hand.
+    float w[XR_FACIAL_EXPRESSION_EYE_COUNT_HTC] = {};
+    XrTime t = 0;
+    if (!ReadHtc(htc_eye_, XR_FACIAL_EXPRESSION_EYE_COUNT_HTC, w, &t)) return false;
+    constexpr float kDeg = 3.14159265f / 180;
+    *yaw = 55 * kDeg * 0.5f * ((w[XR_EYE_EXPRESSION_LEFT_IN_HTC] - w[XR_EYE_EXPRESSION_LEFT_OUT_HTC]) +
+                               (w[XR_EYE_EXPRESSION_RIGHT_OUT_HTC] - w[XR_EYE_EXPRESSION_RIGHT_IN_HTC]));
+    *pitch = 50 * kDeg * 0.5f * ((w[XR_EYE_EXPRESSION_LEFT_UP_HTC] - w[XR_EYE_EXPRESSION_LEFT_DOWN_HTC]) +
+                                 (w[XR_EYE_EXPRESSION_RIGHT_UP_HTC] - w[XR_EYE_EXPRESSION_RIGHT_DOWN_HTC]));
+    return true;
+  }
   if (!has_face_ || !get_face_ || !(flags_ & nlp::kTrackGaze)) return false;
   if (!face_mode_ok_) {
-    if (flags_ & nlp::kTrackFace) return false;   // ReadFace asks again for the mode
+    if (flags_ & (nlp::kTrackFace | nlp::kTrackEyes)) return false;   // ReadFace asks again for the mode
     if (++face_retry_ % 300) return false;
     face_mode_ok_ = XR_SUCCEEDED(set_mode_(session_, face_mode_));
     if (!face_mode_ok_) return false;
@@ -444,28 +519,34 @@ bool BodyFace::ReadEyeLook(float* x, float* y) {
   if (XR_FAILED(get_face_(session_, 0, kGetFace, &d)) || d.time == 0) return false;
   // Weights (vrcft/NewLinkModule.cs, P): EyeLookDown_L 0, EyeLookIn_L 2, EyeLookIn_R 11, EyeLookDown_R 12,
   // EyeLookUp_L 31, EyeLookUp_R 35, EyeLookOut_L 44, EyeLookOut_R 45. Looking right is in for the left eye, out for the
-  // right one.
+  // right one. The angles are a linear fit of the weights against PICO's own gaze vectors (pxr_eyepose_data, read as
+  // root by thoricelli's PicoFacialDataDaemon, MIT) on a PICO 4 Pro, 3,600 samples: 2.9 degrees off sideways and 2.5
+  // up or down (RMS, held-out data), against 4.1 and 5.0 for the former weight x 55/50 degrees. The weights are not
+  // centred (straight ahead reads about 0.09 up) and the eyes reach about 30 degrees either way.
   const float* w = d.weights;
-  *x = 0.5f * ((w[2] - w[44]) + (w[45] - w[11]));
-  *y = 0.5f * ((w[31] - w[0]) + (w[35] - w[12]));
+  const float right = w[2] + w[45], left = w[11] + w[44], up = w[31] + w[35], down = w[0] + w[12];
+  constexpr float kDeg = 3.14159265f / 180;
+  *yaw = (22.7f * right - 28.2f * left + 2.5f * up - 5.9f * down + 0.8f) * kDeg;
+  *pitch = (21.2f * up - 23.3f * down - 2.0f * right + 0.7f * left - 3.3f) * kDeg;
+  const float x = *yaw / kDeg, y = *pitch / kDeg;   // for the statistics below, in degrees
   // Every 10 s: how often PICO gives a new sample, and the range the weights covered (to tune the gaze's reach).
   if (d.time != look_last_time_) {
     look_last_time_ = d.time;
     look_new_++;
   }
-  look_min_x_ = std::min(look_min_x_, *x); look_max_x_ = std::max(look_max_x_, *x);
-  look_min_y_ = std::min(look_min_y_, *y); look_max_y_ = std::max(look_max_y_, *y);
+  look_min_x_ = std::min(look_min_x_, x); look_max_x_ = std::max(look_max_x_, x);
+  look_min_y_ = std::min(look_min_y_, y); look_max_y_ = std::max(look_max_y_, y);
   timespec ts;
   clock_gettime(CLOCK_MONOTONIC, &ts);
   const int64_t now = int64_t(ts.tv_sec) * 1000000000 + ts.tv_nsec;
   if (!look_report_ns_) look_report_ns_ = now;
   if (now - look_report_ns_ >= 10000000000LL) {
-    LOGI("eye look: %.1f new samples/s, x %.2f..%.2f, y %.2f..%.2f", look_new_ * 1e9 / double(now - look_report_ns_),
+    LOGI("eye look: %.1f new samples/s, yaw %.0f..%.0f, pitch %.0f..%.0f degrees", look_new_ * 1e9 / double(now - look_report_ns_),
          look_min_x_, look_max_x_, look_min_y_, look_max_y_);
     look_report_ns_ = now;
     look_new_ = 0;
-    look_min_x_ = look_min_y_ = 1;
-    look_max_x_ = look_max_y_ = -1;
+    look_min_x_ = look_min_y_ = 90;
+    look_max_x_ = look_max_y_ = -90;
   }
   return true;
 }
@@ -483,6 +564,9 @@ void BodyFace::ReportFace(const float* w) {
        w ? "" : " (no new sample at the last call)");
   // Meta: JAW_DROP 24, EYES_CLOSED_L 12, EYES_CLOSED_R 13.
   if (w && has_face_fb_) LOGI("tracking: face jaw open %.2f, eyes closed %.2f %.2f", w[24], w[12], w[13]);
+  else if (w && htc_face_available())
+    LOGI("tracking: face jaw open %.2f, blink %.2f %.2f", w[nlp::kFaceHtcLipOffset + XR_LIP_EXPRESSION_JAW_OPEN_HTC],
+         w[XR_EYE_EXPRESSION_LEFT_BLINK_HTC], w[XR_EYE_EXPRESSION_RIGHT_BLINK_HTC]);
   else if (w) LOGI("tracking: face jaw open %.2f, blink %.2f %.2f", w[7], w[28], w[38]);
   face_calls_ = face_new_ = 0;
   face_max_ = 0;
@@ -537,7 +621,7 @@ void BodyFace::Shutdown() {
     if (h != XR_NULL_HANDLE && destroy_hand_) { destroy_hand_(h); h = XR_NULL_HANDLE; }
   if (body_ != XR_NULL_HANDLE && destroy_body_) destroy_body_(body_);
   body_ = XR_NULL_HANDLE;
-  if (has_face_ && (flags_ & nlp::kTrackFace) && set_mode_) set_mode_(session_, kModeRotation | kModePosition);
+  if (has_face_ && (flags_ & (nlp::kTrackFace | nlp::kTrackEyes)) && set_mode_) set_mode_(session_, kModeRotation | kModePosition);
   if (face_fb_ != XR_NULL_HANDLE && destroy_face_fb_) destroy_face_fb_(face_fb_);
   face_fb_ = XR_NULL_HANDLE;
   if (eyes_fb_ != XR_NULL_HANDLE && destroy_eyes_fb_) destroy_eyes_fb_(eyes_fb_);

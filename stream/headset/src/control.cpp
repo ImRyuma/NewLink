@@ -1,4 +1,5 @@
 #include "control.h"
+#include "links.h"
 
 #include "../../src/nl_auth.h"
 
@@ -12,6 +13,8 @@
 
 #include <chrono>
 #include <cstdio>
+#include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 
@@ -39,6 +42,8 @@ bool RecvAll(int s, void* buf, size_t n) {
 std::string FixedString(const char* s, size_t n) { return std::string(s, strnlen(s, n)); }
 
 constexpr int64_t kForgetNs = 5000000000;   // a PC not heard for 5 s leaves the list
+constexpr int64_t kCableNs = 3000000000;    // a PC heard over a cable during the last 3 s is not joined over Wi-Fi
+constexpr int64_t kCallNs = 15000000000;    // an Internet call without an answer for 15 s: the PC heard here is joined here
 
 }  // namespace
 
@@ -63,6 +68,13 @@ void Control::Start(const std::string& files_dir, const std::string& headset_nam
     wanting_ = true;    // reconnect to it as soon as it is heard
     wanted_ = last_id_;
     LOGI("control: reconnecting to the last PC (%s)", last_name_.c_str());
+  }
+  wanting_ns_ = NowNs();
+  LoadRemote();
+  if ((f = std::fopen((dir_ + "/link_mode").c_str(), "rb"))) {
+    const int m = std::fgetc(f);
+    if (m > 0 && m <= int(nlc::kLinkInternet)) link_mode_ = m;
+    std::fclose(f);
   }
   run_ = true;
   udp_thread_ = std::thread(&Control::UdpLoop, this);
@@ -90,6 +102,142 @@ void Control::SaveLast() {  // under mu_
   std::fclose(f);
 }
 
+void Control::LoadRemote() {
+  FILE* f = std::fopen((dir_ + "/remote_pcs").c_str(), "rb");
+  if (!f) return;
+  Id id;
+  nlc::Remote r;
+  while (std::fread(id.data(), 1, 16, f) == 16 && std::fread(&r, sizeof r, 1, f) == 1) remotes_[id] = r;
+  std::fclose(f);
+}
+
+void Control::SaveRemote() {
+  FILE* f = std::fopen((dir_ + "/remote_pcs").c_str(), "wb");
+  if (!f) return;
+  for (auto& [id, r] : remotes_) {
+    std::fwrite(id.data(), 1, 16, f);
+    std::fwrite(&r, sizeof r, 1, f);
+  }
+  std::fclose(f);
+}
+
+bool Control::LinkAllowed(int link) const {
+  if (!link_mode_ || link == link_mode_) return true;
+  // The PC gives its Internet address over a local connection only: without one, or with one that no longer answers,
+  // the Internet mode would wait forever next to the PC.
+  return link_mode_ == int(nlc::kLinkInternet) &&
+         (!remotes_.count(wanted_) || (remote_on_ && client_ < 0 && NowNs() - calling_ns_ > kCallNs));
+}
+
+void Control::SetLinkMode(int mode) {
+  std::lock_guard<std::mutex> g(mu_);
+  SetLinkModeLocked(mode);
+}
+
+void Control::SetLinkModeLocked(int mode) {
+  if (mode < 0 || mode > int(nlc::kLinkInternet) || mode == link_mode_) return;
+  link_mode_ = mode;
+  if (FILE* f = std::fopen((dir_ + "/link_mode").c_str(), "wb")) {
+    std::fputc(mode, f);
+    std::fclose(f);
+  }
+  const uint32_t v = uint32_t(mode);
+  if (authed_) SendLocked(nlc::kLinkMode, &v, sizeof v);
+  LOGI("control: link mode %d, connected over %d", mode, client_ >= 0 ? client_link_ : 0);
+  if (client_ >= 0 && !LinkAllowed(client_link_)) shutdown(client_, SHUT_RDWR);
+}
+
+void Control::FollowRemote() {
+  bool start = false, stop = false;
+  Id id;
+  nlc::Remote r{};
+  Pairing::Key key;
+  {
+    std::lock_guard<std::mutex> g(mu_);
+    const int64_t now = NowNs();
+    bool heard = false;
+    for (auto& p : pcs_) heard |= p.id == wanted_ && now - p.last_seen_ns < kForgetNs;
+    const auto it = remotes_.find(wanted_);
+    // A connection that works stays, even back home: the next one is made over the local network.
+    const bool only = link_mode_ == int(nlc::kLinkInternet);
+    const bool away = only || (!link_mode_ && now - wanting_ns_ > kForgetNs && (!heard || (remote_on_ && client_ >= 0)));
+    const bool here = client_ >= 0 && client_link_ != int(nlc::kLinkInternet);   // the next call takes the address given here
+    const bool want = wanting_ && it != remotes_.end() && away && !here && SharedPairing().Find(wanted_, &key);
+    stop = remote_on_ && (!want || remote_id_ != wanted_);
+    start = want && !remote_on_ && client_ < 0;
+    if (stop) remote_on_ = false;
+    if (start) {
+      remote_on_ = true;
+      calling_ns_ = now;
+      remote_id_ = id = wanted_;
+      r = it->second;
+    }
+  }
+  if (stop) links::StopRemote();
+  if (start) {
+    LOGI("control: the PC is not on this network, calling it over the Internet");
+    links::StartRemote(FixedString(r.host, sizeof r.host), r.port, headset_id_.data(), key.data(), r.fingerprint);
+  }
+}
+
+void Control::CallAddress(const std::string& host) {
+  std::lock_guard<std::mutex> g(mu_);
+  wanting_ = false;
+  if (client_ >= 0) shutdown(client_, SHUT_RDWR);
+  call_host_ = host;
+  call_ = Snapshot::kCalling;
+  call_new_ = true;
+}
+
+void Control::FollowCall() {
+  bool start = false, stop = false;
+  std::string host;
+  {
+    std::lock_guard<std::mutex> g(mu_);
+    start = call_new_;
+    stop = call_open_ && call_ != Snapshot::kCalling && call_ != Snapshot::kCallCode;   // ended, or left by the user
+    if (!start && !stop && !call_open_) return;
+    call_new_ = false;
+    call_open_ = !stop;
+    host = call_host_;
+  }
+  if (start) links::StartCall(host, nlc::kRemotePort, headset_id_.data(), name_, SharedPairing().Keys());
+  else if (stop) links::StartCall("", 0, headset_id_.data(), "", {});
+  if (start || stop) return;
+
+  const std::string state = links::CallState();
+  std::lock_guard<std::mutex> g(mu_);
+  if (call_new_ || (call_ != Snapshot::kCalling && call_ != Snapshot::kCallCode)) return;   // the user moved on meanwhile
+  if (state == "unreachable") call_ = Snapshot::kUnreachable;
+  else if (state == "refused") call_ = Snapshot::kRefused;
+  else if (state.rfind("code ", 0) == 0 || state.rfind("wrong ", 0) == 0) {
+    call_ = Snapshot::kCallCode;
+    call_wrong_ = state[0] == 'w';
+    call_code_ = state.substr(state.size() - 6);
+  } else if (state.rfind("done ", 0) == 0 && state.size() >= 167) {   // "done " id " " key " " fingerprint " " name
+    auto bytes = [&](size_t at, uint8_t* out, size_t n) {
+      for (size_t i = 0; i < n; i++) out[i] = uint8_t(std::strtoul(state.substr(at + 2 * i, 2).c_str(), nullptr, 16));
+    };
+    Id id;
+    Pairing::Key key;
+    nlc::Remote r{};
+    bytes(5, id.data(), 16);
+    bytes(38, key.data(), 32);
+    bytes(103, r.fingerprint, 32);
+    r.port = nlc::kRemotePort;
+    std::strncpy(r.host, call_host_.c_str(), sizeof r.host - 1);
+    if (state.size() > 168) SharedPairing().Store(id, key, state.substr(168));
+    remotes_[id] = r;
+    SaveRemote();
+    call_ = Snapshot::kNoCall;
+    wanting_ = true;
+    wanted_ = id;
+    wanting_ns_ = NowNs() - kForgetNs - 1;   // not heard here for long enough: called at once
+    if (link_mode_ && link_mode_ != int(nlc::kLinkInternet)) SetLinkModeLocked(nlc::kLinkAuto);
+    LOGI("control: the address answers, %s", state.size() > 168 ? "paired" : "a PC paired already");
+  }
+}
+
 Control::Snapshot Control::Get() {
   std::lock_guard<std::mutex> g(mu_);
   Snapshot s;
@@ -101,6 +249,14 @@ Control::Snapshot Control::Get() {
     if (c.last_used) s.pcs.insert(s.pcs.begin(), c);
     else s.pcs.push_back(c);
   }
+  for (auto& [id, r] : remotes_) {
+    Pc c;
+    c.id = id;
+    c.name = SharedPairing().Name(id);
+    c.away = true;
+    c.last_used = has_last_ && id == last_id_;
+    if (!c.name.empty() && std::none_of(s.pcs.begin(), s.pcs.end(), [&](const Pc& p) { return p.id == c.id; })) s.pcs.push_back(c);
+  }
   s.has_last = has_last_;
   s.last_name = last_name_;
   s.wanting = wanting_;
@@ -108,6 +264,10 @@ Control::Snapshot Control::Get() {
   for (auto& p : pcs_)
     if (p.id == wanted_) s.wanted = p;
   if (wanting_ && s.wanted.name.empty() && has_last_ && wanted_ == last_id_) s.wanted.name = last_name_;
+  if (wanting_ && s.wanted.name.empty()) s.wanted.name = SharedPairing().Name(wanted_);
+  s.link = client_ >= 0 && authed_ ? client_link_ : 0;
+  s.link_mode = link_mode_;
+  s.remote = remote_on_;
   s.connected = client_ >= 0 && authed_;
   s.connected_name = connected_name_;
   s.pairing = client_ >= 0 && !authed_ && !code_.empty();
@@ -116,10 +276,21 @@ Control::Snapshot Control::Get() {
     s.pairing_pc = connected_name_;
     s.pairing_wrong = wrong_;
   }
+  s.call = call_;
+  s.call_host = call_host_;
+  if (call_ == Snapshot::kCallCode) {
+    s.pairing = true;
+    s.pairing_code = call_code_;
+    s.pairing_pc = call_host_;
+    s.pairing_wrong = call_wrong_;
+  }
   s.flags = flags_;
   s.launch_target = launch_target_;
   s.launch_result = launch_result_;
   s.launch_ns = launch_ns_;
+  s.library = library_;
+  s.has_lib_settings = has_lib_settings_;
+  s.lib_settings = lib_settings_;
   return s;
 }
 
@@ -127,12 +298,15 @@ void Control::Choose(const Id& id) {
   std::lock_guard<std::mutex> g(mu_);
   if (client_ >= 0 && wanting_ && wanted_ == id) return;
   if (client_ >= 0) shutdown(client_, SHUT_RDWR);
+  call_ = Snapshot::kNoCall;
   wanting_ = true;
   wanted_ = id;
+  wanting_ns_ = NowNs();
 }
 
 void Control::ShowList() {
   std::lock_guard<std::mutex> g(mu_);
+  call_ = Snapshot::kNoCall;
   wanting_ = false;
   if (client_ >= 0) shutdown(client_, SHUT_RDWR);
 }
@@ -174,6 +348,35 @@ bool Control::Launch(uint32_t target) {
   return true;
 }
 
+void Control::ClearLaunch() {
+  std::lock_guard<std::mutex> g(mu_);
+  launch_target_ = 0;
+  launch_result_ = -1;
+}
+
+bool Control::LaunchGame(uint32_t id) {
+  std::lock_guard<std::mutex> g(mu_);
+  nlc::LaunchGame l{id};
+  if (!authed_ || !SendLocked(nlc::kLaunchGame, &l, sizeof l)) return false;
+  launch_target_ = nlc::kGame;
+  launch_result_ = -1;
+  launch_ns_ = NowNs();
+  LOGI("control: asked the PC to start game %u", id);
+  return true;
+}
+
+void Control::SetLibrarySettings(const nlc::LibrarySettings& s) {
+  std::lock_guard<std::mutex> g(mu_);
+  lib_settings_ = s;
+  if (authed_) SendLocked(nlc::kLibrarySettings, &s, sizeof s);
+}
+
+void Control::QuitGame() {
+  std::lock_guard<std::mutex> g(mu_);
+  if (authed_) SendLocked(nlc::kQuitGame, nullptr, 0);
+  if (launch_target_ == nlc::kGame) launch_target_ = nlc::kLibrary;   // not "starting" any more
+}
+
 void Control::UdpLoop() {
   int s = socket(AF_INET, SOCK_DGRAM, 0);
   int one = 1;
@@ -193,6 +396,8 @@ void Control::UdpLoop() {
   udp_ = s;
   int64_t last_request_ns = 0, last_keepalive_ns = 0;
   while (run_) {
+    FollowRemote();
+    FollowCall();
     nlc::PcAnnounce a;
     sockaddr_in from{};
     socklen_t fl = sizeof from;
@@ -206,6 +411,9 @@ void Control::UdpLoop() {
     if (n < ssize_t(sizeof a) || a.magic != nlc::kPcMagic || a.version != nlc::kVersion) continue;
     Id id;
     std::memcpy(id.data(), a.pc_id, 16);
+    // PCs gone for a while leave the list, which Get copies at every frame the panel shows.
+    for (size_t i = pcs_.size(); i-- > 0;)
+      if (now - pcs_[i].last_seen_ns > kForgetNs) pcs_.erase(pcs_.begin() + long(i));
     Pc* pc = nullptr;
     for (auto& p : pcs_)
       if (p.id == id) pc = &p;
@@ -217,7 +425,17 @@ void Control::UdpLoop() {
     pc->name = FixedString(a.name, sizeof a.name);
     pc->flags = a.flags;
     pc->last_seen_ns = now;
-    if (wanting_ && id == wanted_ && client_ < 0 && now - last_request_ns > 1000000000) {
+    if (!wanting_ || id != wanted_) continue;
+    const int link = links::LinkOf(from.sin_addr);
+    if (!LinkAllowed(link)) continue;
+    const bool wired = link == int(nlc::kLinkUsb);
+    if (wired) wired_seen_ns_ = now;
+    // The cable is preferred: a Wi-Fi connection moves to it, unless SteamVR or a game runs on it.
+    if (wired && client_ >= 0 && authed_ && client_link_ != link && !(flags_ & (nlc::kSteamVrRunning | nlc::kGameRunning))) {
+      LOGI("control: %s is there over a cable, leaving the other connection", pc->name.c_str());
+      shutdown(client_, SHUT_RDWR);
+    }
+    if (client_ < 0 && (wired || link_mode_ || now - wired_seen_ns_ > kCableNs) && now - last_request_ns > 1000000000) {
       last_request_ns = now;
       nlc::ConnectRequest r{};
       r.magic = nlc::kHeadsetMagic;
@@ -226,10 +444,12 @@ void Control::UdpLoop() {
       std::memcpy(r.pc_id, id.data(), 16);
       std::memcpy(r.headset_id, headset_id_.data(), 16);
       std::strncpy(r.name, name_.c_str(), sizeof r.name - 1);
+      r.link = wired ? 1 : 0;
       sendto(s, &r, sizeof r, 0, reinterpret_cast<sockaddr*>(&from), fl);
     }
   }
   close(s);
+  links::StopRemote();
 }
 
 void Control::TcpLoop() {
@@ -278,13 +498,20 @@ void Control::Serve(int c) {
       return;
     }
     client_ = c;
+    sockaddr_in peer{};
+    socklen_t pl = sizeof peer;
+    client_link_ = getpeername(c, reinterpret_cast<sockaddr*>(&peer), &pl) == 0 ? links::LinkOf(peer.sin_addr) : 0;
     authed_ = false;
+    Pairing::Random(hs_nonce_, 16);   // an AuthConfirm recorded on an earlier connection proves nothing on this one
     code_.clear();
     pc_id_ = id;
     connected_name_ = FixedString(h.name, sizeof h.name);
     flags_ = h.flags;
     launch_target_ = 0;
     launch_result_ = -1;
+    library_.clear();
+    covers_in_.clear();
+    has_lib_settings_ = false;
   }
   LOGI("control: connected to %s, checking the pairing", connected_name_.c_str());
   for (;;) {
@@ -297,17 +524,65 @@ void Control::Serve(int c) {
     if (head[0] >= nlc::kAuth && head[0] <= nlc::kPairResult) {
       if (!OnSecurity(head[0], buf.data(), n)) break;
     } else if (head[0] == nlc::kStatus && n >= sizeof(nlc::Status)) {
+      const uint32_t was = flags_;
       std::memcpy(&flags_, buf.data(), 4);
+      NoteDriverLink();
+      // The Library's game ended (quit or closed by itself): its launch is over, the list is free again.
+      if ((was & nlc::kGameRunning) && !(flags_ & nlc::kGameRunning) && launch_target_ == nlc::kGame)
+        launch_target_ = nlc::kLibrary;
     } else if (head[0] == nlc::kLaunchResult && n >= sizeof(nlc::LaunchResult)) {
       nlc::LaunchResult r;
       std::memcpy(&r, buf.data(), sizeof r);
       if (int(r.target) == launch_target_) launch_result_ = int(r.result);
       LOGI("control: target %u result %u", r.target, r.result);
+    } else if (head[0] == nlc::kLibraryList && n >= sizeof(nlc::LibraryHeader)) {
+      nlc::LibraryHeader lh;
+      std::memcpy(&lh, buf.data(), sizeof lh);
+      const uint32_t count = std::min<uint32_t>(lh.count, (n - sizeof lh) / sizeof(nlc::LibraryEntry));
+      library_.clear();
+      for (uint32_t i = 0; i < count; i++) {
+        nlc::LibraryEntry e;
+        std::memcpy(&e, buf.data() + sizeof lh + i * sizeof e, sizeof e);
+        library_.push_back({e.id, FixedString(e.name, sizeof e.name), nullptr});
+      }
+      covers_in_.clear();
+      LOGI("control: library of %u games", count);
+    } else if (head[0] == nlc::kLinkMode && n >= 4 && authed_) {
+      uint32_t v;
+      std::memcpy(&v, buf.data(), 4);
+      if (v <= nlc::kLinkInternet) SetLinkModeLocked(int(v));
+    } else if (head[0] == nlc::kRemote && n >= sizeof(nlc::Remote) && authed_) {
+      nlc::Remote r;
+      std::memcpy(&r, buf.data(), sizeof r);
+      r.host[sizeof r.host - 1] = 0;
+      if (r.port && r.host[0]) remotes_[pc_id_] = r;
+      else remotes_.erase(pc_id_);
+      SaveRemote();
+      LOGI("control: remote access to %s %s", connected_name_.c_str(), r.port ? "on" : "off");
+    } else if (head[0] == nlc::kLibrarySettings && n >= sizeof(nlc::LibrarySettings)) {
+      std::memcpy(&lib_settings_, buf.data(), sizeof lib_settings_);
+      has_lib_settings_ = true;
+    } else if (head[0] == nlc::kLibraryCover && n > sizeof(nlc::LibraryCover)) {
+      nlc::LibraryCover lc;
+      std::memcpy(&lc, buf.data(), sizeof lc);
+      const size_t len = n - sizeof lc;
+      if (lc.total <= 1u << 20 && lc.offset + len <= lc.total) {   // a cover is ~10 KB; 1 MB at most
+        auto& b = covers_in_[lc.id];
+        b.resize(lc.total);
+        std::memcpy(b.data() + lc.offset, buf.data() + sizeof lc, len);
+        if (lc.offset + len == lc.total) {   // the pieces come in order: the last one completes it
+          for (auto& g : library_)
+            if (g.id == lc.id) g.cover = std::make_shared<const std::vector<uint8_t>>(std::move(b));
+          covers_in_.erase(lc.id);
+        }
+      }
     }
   }
   std::lock_guard<std::mutex> g(mu_);
   client_ = -1;
+  calling_ns_ = NowNs();
   authed_ = false;
+  NoteDriverLink();
   code_.clear();
   LOGI("control: disconnected from %s", connected_name_.c_str());
 }
@@ -335,6 +610,9 @@ void Control::Authorized() {   // under mu_
     SaveLast();
   }
   if (have_caps_) SendLocked(nlc::kCapabilities, &caps_, sizeof caps_);
+  const uint32_t mode = uint32_t(link_mode_);
+  SendLocked(nlc::kLinkMode, &mode, sizeof mode);
+  NoteDriverLink();
   LOGI("control: %s is paired", connected_name_.c_str());
 }
 

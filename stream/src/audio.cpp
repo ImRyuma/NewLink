@@ -6,6 +6,7 @@
 #include <windows.h>
 #include <audioclient.h>
 #include <audiopolicy.h>
+#include <endpointvolume.h>
 #include <mmdeviceapi.h>
 #include <propsys.h>
 #include <functiondiscoverykeys_devpkey.h>
@@ -14,6 +15,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdio>
 
 using Microsoft::WRL::ComPtr;
 
@@ -21,8 +23,8 @@ namespace newlink {
 namespace {
 
 std::string Utf8(const wchar_t* w) {
-  char b[512];
-  WideCharToMultiByte(CP_UTF8, 0, w, -1, b, sizeof b, nullptr, nullptr);
+  char b[512] = {};   // a name too long to fit is cut, never read past the end
+  WideCharToMultiByte(CP_UTF8, 0, w, -1, b, sizeof b - 1, nullptr, nullptr);
   return b;
 }
 
@@ -31,12 +33,12 @@ std::string Lower(std::string s) {
   return s;
 }
 
-std::string Name(IMMDevice* d) {
+std::string Name(IMMDevice* d, const PROPERTYKEY& key = PKEY_Device_FriendlyName) {
   ComPtr<IPropertyStore> ps;
   PROPVARIANT v;
   PropVariantInit(&v);
   std::string n;
-  if (SUCCEEDED(d->OpenPropertyStore(STGM_READ, &ps)) && SUCCEEDED(ps->GetValue(PKEY_Device_FriendlyName, &v)) && v.vt == VT_LPWSTR)
+  if (SUCCEEDED(d->OpenPropertyStore(STGM_READ, &ps)) && SUCCEEDED(ps->GetValue(key, &v)) && v.vt == VT_LPWSTR)
     n = Utf8(v.pwszVal);
   PropVariantClear(&v);
   return n;
@@ -83,6 +85,39 @@ float SampleAt(const BYTE* data, const WAVEFORMATEX* f, size_t frame, int ch) {
 
 int16_t ToS16(float v) { return int16_t(std::lround(std::clamp(v, -1.0f, 1.0f) * 32767.0f)); }
 
+// Volume control of the recording side of the cable `render` plays into: the recording device of the same audio
+// device (same interface name, "Steam Streaming Microphone", "VB-Audio Virtual Cable"...), the one with the same
+// full name first ("Line 1 (Virtual Audio Cable)" on both sides). Null when there is none or it is ambiguous.
+// Cables whose recording side really applies its Windows level to what is played into them (measured with
+// stream/tools/mic_gain_test). Virtual Audio Cable does not: its level changes nothing.
+bool AppliesRecordingLevel(const std::string& render_name) {
+  return Lower(render_name).find("steam streaming microphone") != std::string::npos;
+}
+
+ComPtr<IAudioEndpointVolume> RecordingSideVolume(IMMDevice* render) {
+  ComPtr<IMMDeviceEnumerator> en;
+  ComPtr<IMMDeviceCollection> col;
+  UINT n = 0;
+  if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&en))) ||
+      FAILED(en->EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE, &col)) || FAILED(col->GetCount(&n)))
+    return nullptr;
+  const std::string name = Name(render), iface = Name(render, PKEY_DeviceInterface_FriendlyName);
+  if (iface.empty()) return nullptr;
+  ComPtr<IMMDevice> same_name, same_iface;
+  int iface_matches = 0;
+  for (UINT i = 0; i < n; i++) {
+    ComPtr<IMMDevice> d;
+    if (FAILED(col->Item(i, &d)) || Name(d.Get(), PKEY_DeviceInterface_FriendlyName) != iface) continue;
+    iface_matches++;
+    same_iface = d;
+    if (Name(d.Get()) == name) same_name = d;
+  }
+  ComPtr<IMMDevice> pick = same_name ? same_name : iface_matches == 1 ? same_iface : nullptr;
+  ComPtr<IAudioEndpointVolume> vol;
+  if (pick) pick->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, &vol);
+  return vol;
+}
+
 }  // namespace
 
 std::vector<std::string> ListRenderDevices() {
@@ -104,7 +139,10 @@ std::vector<std::string> ListRenderDevices() {
 
 std::string FindVirtualCable() {
   std::vector<std::string> devices = ListRenderDevices();
-  for (const char* key : {"vb-audio virtual cable", "virtual audio cable"})
+  // Voicemeeter's spare virtual input (Banana: AUX, Potato: VAIO3; never its main input, often Windows' default output,
+  // which carries the PC sound), then Steam's microphone, then the plain cables.
+  for (const char* key : {"voicemeeter aux vaio", "voicemeeter vaio3", "steam streaming microphone",
+                          "vb-audio virtual cable", "virtual audio cable"})
     for (const std::string& d : devices)
       if (Lower(d).find(key) != std::string::npos) return d;
   return "";
@@ -538,6 +576,7 @@ void AudioCapture::Run() {
 }
 
 bool AudioPlayback::Start(const std::string& match, std::function<void(const std::string&)> log) {
+  Stop();   // started again for another device (the microphone output, changed while SteamVR runs)
   match_ = match;
   log_ = std::move(log);
   running_ = true;
@@ -579,11 +618,39 @@ void AudioPlayback::Run() {
     }
     reported = false;
     if (log_) log_("audio: headset microphone played on \"" + name + "\"");
+    // Some recording sides boost what is played into them: Steam Streaming Microphone records at +30 dB by default
+    // (its level at 100 % in Windows). Lowered by that much here, so that the microphone volume keeps its meaning.
+    // Only on cables measured to apply that level: Virtual Audio Cable shows a level it does not apply, and a sound
+    // card's speakers and its own microphone are unrelated.
+    ComPtr<IAudioEndpointVolume> rec = AppliesRecordingLevel(name) ? RecordingSideVolume(dev.Get()) : nullptr;
+    float gain = 1.0f, boost_db = 0.0f;
+    int tick = 0;
     const double step = 48000.0 / double(fmt->nSamplesPerSec);
     double pos = 0;
     bool flt = IsFloat(fmt);
     bool lost = false;
     while (running_) {
+      if (rec && tick++ % 100 == 0) {  // every 0.5 s: the user may change the level in Windows
+        float level = 0.0f;
+        if (SUCCEEDED(rec->GetMasterVolumeLevel(&level))) {
+          // A level the user lowered stays theirs; the correction can be turned off in NewLink.
+          const float db = compensate_ ? std::max(level, 0.0f) : 0.0f;
+          if (std::fabs(db - boost_db) > 0.05f || tick == 1) {
+            if (log_ && (db > 0.0f || boost_db > 0.0f || level > 0.0f)) {
+              char b[200];
+              if (db > 0.0f)
+                std::snprintf(b, sizeof b, "audio: recording side of \"%s\" boosts %+.1f dB, microphone lowered to match",
+                              name.c_str(), db);
+              else
+                std::snprintf(b, sizeof b, "audio: recording side of \"%s\" boosts %+.1f dB, correction off",
+                              name.c_str(), level);
+              log_(b);
+            }
+            boost_db = db;
+            gain = float(std::pow(10.0, -db / 20.0));
+          }
+        }
+      }
       Sleep(5);
       UINT32 pad = 0;
       if (FAILED(ac->GetCurrentPadding(&pad))) { lost = true; break; }
@@ -597,7 +664,7 @@ void AudioPlayback::Run() {
       for (UINT32 i = 0; i < n; i++, pos += step) {
         size_t s = std::min(size_t(pos), have - 1);
         for (int c = 0; c < fmt->nChannels; c++) {
-          float v = queue_[s * 2 + (c & 1)] / 32768.0f;
+          float v = queue_[s * 2 + (c & 1)] / 32768.0f * gain;
           if (flt) reinterpret_cast<float*>(out)[i * fmt->nChannels + c] = v;
           else if (fmt->wBitsPerSample == 16) reinterpret_cast<int16_t*>(out)[i * fmt->nChannels + c] = ToS16(v);
         }

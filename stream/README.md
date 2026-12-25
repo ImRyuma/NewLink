@@ -8,7 +8,8 @@ headset app ([headset/](headset/README.md)). No other streaming software is used
   conversion with the D3D11 video processor), `audio` (PC sound capture and microphone playback).
 - `driver/` — the SteamVR driver `driver_newlink.dll` (HMD in direct mode, controllers, hands, body trackers,
   haptics) and its server.
-- `desktop/` — `newlink_desktop.exe`, the desktop mode (the PC screen in the headset).
+- `desktop/` — `newlink_desktop.exe`, the desktop mode (the PC screen in the headset; the headset microphone
+  plays into the same virtual audio cable as in SteamVR mode, `--mic`, with the audio tab's volume and mute).
 - `headset/` — the NewLink headset app (OpenXR, Android).
 - `tools/` — test programs (`nl_test.cpp` streams a test picture to the headset app, `audio_test.cpp` lists the
   outputs and checks the audio capture, `warp_test.cpp`, `rate_test.cpp`, `calib_test.cpp`...) and `convert_webxr_controllers.py`.
@@ -54,7 +55,9 @@ By hand:
 Settings, as `key=value` lines in `driver-settings.txt`, or in the `driver_newlink` section of `steamvr.vrsettings`
 (read when the file lacks a key; the app removes the stream settings older versions wrote there): `frameSync` (1 locks the SteamVR vsync to the headset's frames, 0 keeps a steady
 PC clock), `headsetHost` (empty: discovery), `eyeSize` (pixels per eye), `encodeSize` (encoded size per eye; below
-`eyeSize`, the edges are compressed and expanded back by the headset), `warpEdgePercent` (with edge compression, the
+`eyeSize`, the edges are compressed and expanded back by the headset; with `warpEdgePercent` 0, the whole picture is scaled
+down with Lanczos-3 and sharpened at that size, and the headset scales it back up, through PICO's NGSR on PICO headsets),
+`warpEdgePercent` (with edge compression, the
 sharpness left at the picture's borders, percent of the sharp zone's; the zone is sized to stay 1:1 and the quality
 falls linearly towards the borders; set from the app's presets and advanced settings), `foveaGaze` (with edge compression, the sharp
 zone follows the eyes), `refreshRate`, `bitrateKbps` (per eye), `adaptiveBitrate` (1, default: the bitrate follows
@@ -67,12 +70,15 @@ NVIDIA GPUs and Media Foundation on the others; `nvenc`; `d3d12`, Direct3D 12 vi
 falls back to Media Foundation when it cannot start), `encoderZoneQp` and `encoderEdgeQp` (NVENC and D3D12, HEVC: quantizer
 offsets of the sharp zone, default -4, and of the picture's borders, default 6, with a linear ramp over a quarter of
 the picture between them; the zone is the edge compression's 1:1 centre, which follows the eyes, else the middle of
-the picture; both 0: the same quality everywhere), `encoderPreset` (NVENC preset, 1 to 7, default 1, the fastest), `fovMarginPercent` (rendered field of view widened by this percent on each edge so fast head turns show no black edges, 0 to 20, default 0: each percent costs about a percent of sharpness), `sharpenPercent` (sharpening on the PC before encoding, 0 to 100; above 0 the headset's own sharpening turns off; at 0 the headset sharpens at full strength, except on PICO headsets, whose compositor super resolution the headset app keeps on unless it is turned off: there the PC sharpens at the strength of the headset menu, full by default), `superResolution` (PICO headsets: the compositor super resolution of the video, `ngsr` (default), `gsr` or `off`, applied at once), `colorMode`, `saturationPercent`,
+the picture; both 0: the same quality everywhere), `encoderPreset` (NVENC preset, 1 to 7, default 1, the fastest), `fovMarginPercent` (rendered field of view widened by this percent on each edge so fast head turns show no black edges, 0 to 20, default 0: each percent costs about a percent of sharpness), `sharpenPercent` (sharpening on the PC before encoding, 0 to 100, without edge compression done after a Lanczos-3 downscale, at the
+encoded size; an unsharp mask that lets fine texture pass its neighbours' range a little and keeps strong edges such as text inside it; above 0 the headset's own sharpening turns off; at 0 the headset sharpens at full strength, except on PICO headsets, whose compositor super resolution the headset app keeps on unless it is turned off: there the PC sharpens at the strength of the headset menu, full by default), `superResolution` (PICO headsets: the compositor super resolution of the video, `ngsr` (default), `gsr` or `off`, applied at once), `colorMode`, `saturationPercent`,
 `audioDevice` (PC sound sent to the headset: empty for automatic, i.e. every hardware output a program plays on, which
 is a software mixer's final mix, else the default output; `off`; or output names, or parts of them, separated by `|`
 and mixed together; changed live through `audioSource` in stream-live.txt), `micDevice` (output device that plays the
-headset microphone: empty finds VB-Audio Virtual Cable or Virtual Audio Cable by itself, `off`, or part of a device
-name), `micNoiseSuppression` (1 uses the headset's noise suppressor, 0 turns it off; the headset cancels the echo of
+headset microphone: empty finds by itself, in this order, Voicemeeter's spare input (AUX, or VAIO3 on Potato; the
+user routes it to a B bus), Steam Streaming Microphone, VB-Audio Virtual Cable, Virtual Audio Cable; `off`; or part of
+a device name), `micBoostCompensation` (1, the default, takes off the +30 dB that Steam
+Streaming Microphone's recording side adds; 0 leaves it), `micNoiseSuppression` (1 uses the headset's noise suppressor, 0 turns it off; the headset cancels the echo of
 its speakers either way), `handTracking`, `faceTracking`, `bodyTrackers`, `alwaysActivate`.
 
 The driver also checks that the encoder makes the bitrate it is given (`driver/bitrate_calibration.h`): an encoder

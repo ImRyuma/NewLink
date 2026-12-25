@@ -22,11 +22,13 @@
 #include <ctime>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #include "audio.h"
 #include "decoder.h"
 #include "net.h"
 #include "panel.h"
+#include "links.h"
 #include "shared.h"
 #include "telemetry.h"
 #include "wifi_lock.h"
@@ -39,6 +41,21 @@
 Control& SharedControl() {
   static Control c;
   return c;
+}
+
+std::atomic<bool>& DesktopBackToWindow() {
+  static std::atomic<bool> back{false};
+  return back;
+}
+
+bool VrHome() {
+  static const bool on = [] {
+    char p[PROP_VALUE_MAX] = "";
+    if (__system_property_get("debug.newlink.vr_home", p) > 0) return p[0] == '1';
+    __system_property_get("ro.product.manufacturer", p);
+    return strcasecmp(p, "HTC") == 0;
+  }();
+  return on;
 }
 
 void StartSharedControl(const std::string& files_dir, const std::string& headset_name) {
@@ -72,7 +89,8 @@ bool LoadCapabilities(const std::string& files_dir, nlc::Capabilities* c) {
   r.app_version_code = kAppVersionCode;
   std::snprintf(r.app_version, sizeof r.app_version, "%s", kAppVersionName);
   r.codecs = kDecoderCodecs;
-  r.features = (r.features & 0xFFFFFFFFull) | kAppFeatures;
+  // Super resolution depends on the runtime: kept as the immersive activity saved it.
+  r.features = (r.features & (0xFFFFFFFFull | nlc::kFeatSuperResolution)) | kAppFeatures;
   *c = r;
   return true;
 }
@@ -84,6 +102,50 @@ void SaveCapabilities(const std::string& files_dir, const nlc::Capabilities& c) 
   bool ok = std::fwrite(&c, 1, sizeof c, f) == sizeof c;
   std::fclose(f);
   if (ok) std::rename(tmp.c_str(), (files_dir + "/capabilities.bin").c_str());
+}
+
+bool HasPermission(JNIEnv* env, jobject activity, const char* name) {
+  jclass cls = env->GetObjectClass(activity);
+  jmethodID check = env->GetMethodID(cls, "checkSelfPermission", "(Ljava/lang/String;)I");
+  jstring p = env->NewStringUTF(name);
+  bool ok = check && env->CallIntMethod(activity, check, p) == 0;  // PackageManager.PERMISSION_GRANTED
+  env->DeleteLocalRef(p);
+  env->DeleteLocalRef(cls);
+  if (env->ExceptionCheck()) env->ExceptionClear();
+  return ok;
+}
+
+void RequestPermissions(JNIEnv* env, jobject activity, std::initializer_list<const char*> names) {
+  std::vector<const char*> missing;
+  for (const char* n : names)
+    if (!HasPermission(env, activity, n)) missing.push_back(n);
+  if (missing.empty()) return;
+  jclass cls = env->GetObjectClass(activity);
+  jmethodID req = env->GetMethodID(cls, "requestPermissions", "([Ljava/lang/String;I)V");
+  jclass str = env->FindClass("java/lang/String");
+  jobjectArray arr = env->NewObjectArray(jsize(missing.size()), str, nullptr);
+  for (size_t i = 0; i < missing.size(); i++) {
+    jstring p = env->NewStringUTF(missing[i]);
+    env->SetObjectArrayElement(arr, jsize(i), p);
+    env->DeleteLocalRef(p);
+    LOGI("asking for %s", missing[i]);
+  }
+  if (req) env->CallVoidMethod(activity, req, arr, 1);
+  if (env->ExceptionCheck()) env->ExceptionClear();
+  env->DeleteLocalRef(arr);
+  env->DeleteLocalRef(str);
+  env->DeleteLocalRef(cls);
+}
+
+bool StartMicToPc(Microphone& mic, Net& net, uint32_t* seq, const std::atomic<bool>* muted, bool voice) {
+  return mic.Start([&net, seq, muted](const int16_t* pcm, size_t frames) {
+    std::vector<uint8_t> m(sizeof(nlp::AudioHeader) + frames * 2);
+    nlp::AudioHeader h{(*seq)++, 1, uint16_t(frames)};
+    std::memcpy(m.data(), &h, sizeof h);
+    // Muted in the menu: silence keeps the PC's playback steady instead of a gap.
+    if (!muted || !*muted) std::memcpy(m.data() + sizeof h, pcm, frames * 2);
+    net.Send(nlp::kMicrophone, m.data(), m.size());
+  }, voice);
 }
 
 // ------------------------------------------------------------------ the window
@@ -109,11 +171,15 @@ const char* kVideoFs = R"(#version 300 es
 #extension GL_OES_EGL_image_external_essl3 : require
 precision mediump float;
 uniform samplerExternalOES tex;
+uniform vec3 corner;   // viewport size and corner radius, pixels
 in vec2 uv;
 out vec4 color;
 void main() {
   vec3 c = texture(tex, uv).rgb;
-  color = vec4(mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c)), 1.0);
+  // Rounded corners, see-through outside (premultiplied, written as is).
+  vec2 q = abs(uv - 0.5) * corner.xy - (corner.xy * 0.5 - corner.z);
+  float a = clamp(corner.z + 0.5 - length(max(q, 0.0)), 0.0, 1.0);
+  color = vec4(mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c)) * a, a);
 })";
 
 GLuint Compile(GLenum type, const char* src) {
@@ -144,15 +210,16 @@ class WindowApp {
   void Frame();
   void StartStreamActivity();
   void StartDesktop();
-  void StopDesktop();
+  void StopDesktop(bool close_on_pc = true);
   void ApplyConfig();
   void UpdateVideo();
+  void UpdateMicrophone();
   void OnMessage(uint8_t type, const uint8_t* data, size_t size);
   void SendPointer(float x, float y, uint32_t buttons, int32_t wheel, int32_t hwheel);
   void SendTelemetry();
   bool InVideo(float x, float y, float* u, float* v) const;
   // Where the panel goes, in window pixels (y down), keeping its proportions: PICO opens the window at its own size
-  // (16:9), whatever the manifest asks. Home screen: centred, the margins in the panel's colour; desktop mode: full
+  // (16:9), whatever the manifest asks. Home screen: centred, the margins see-through; desktop mode: full
   // width, at the bottom (its bar under the PC's screen).
   void PanelRect(float* x, float* y, float* w, float* h) const {
     const float aspect = float(Panel::kWidth) / Panel::kHeight;
@@ -171,7 +238,7 @@ class WindowApp {
   float BarHeight() const {
     float x, y, w, h;
     PanelRect(&x, &y, &w, &h);
-    return h * Panel::kDesktopBar / Panel::kHeight;
+    return h * float(panel_.DesktopStrip()) / Panel::kHeight;
   }
   void SetOrientation(int orientation);
   // ActivityInfo.SCREEN_ORIENTATION_* asked last. The window opens in landscape: asking for it at start blocked the
@@ -193,12 +260,15 @@ class WindowApp {
   PFNEGLDESTROYIMAGEKHRPROC eglDestroyImageKHR_ = nullptr;
   PFNGLEGLIMAGETARGETTEXTURE2DOESPROC glEGLImageTargetTexture2DOES_ = nullptr;
   GLuint video_program_ = 0, video_tex_ = 0, vao_ = 0;
-  bool gl_ok_ = false, panel_ok_ = false, visible_ = false;
+  bool gl_ok_ = false, panel_ok_ = false, usb_sharing_ = false, visible_ = false;
   Panel panel_;
   DeviceTelemetry device_;
   nlw::WifiLock wifi_lock_;   // low-latency Wi-Fi while the desktop streams (wifi_lock.h)
   // Pointer over the window (the system's ray): position in window pixels, -1 when away.
   float hover_x_ = -1, hover_y_ = -1;
+  int32_t swipe_dev_ = 0;   // the thumbstick swipe going on (its device), 0 none
+  float swipe_x_ = 0, swipe_y_ = 0, swipe_u_ = 0, swipe_v_ = 0;
+  bool swipe_in_ = false;   // the swipe started over the PC's screen
   bool click_ = false;
   // Desktop
   bool desktop_on_ = false, desktop_asked_ = false, was_connected_ = false;
@@ -211,6 +281,10 @@ class WindowApp {
   nlp::DesktopInfo info_{};
   AudioOut audio_;
   bool audio_on_ = false;
+  Microphone mic_;   // to the PC while it asks (UpdateMicrophone)
+  uint32_t mic_seq_ = 0;
+  int64_t mic_tried_ns_ = 0;
+  bool mic_permission_asked_ = false;
   AImage* image_ = nullptr;
   EGLImageKHR egl_image_ = EGL_NO_IMAGE_KHR;
   AImage* old_image_ = nullptr;           // the previous picture, given back one frame later (the GPU may still read it)
@@ -267,11 +341,13 @@ void WindowApp::MakeSurface() {
   if (!app_->window || display_ == EGL_NO_DISPLAY) return;
   DestroySurface();
   const EGLint srgb_attrs[] = {EGL_GL_COLORSPACE_KHR, EGL_GL_COLORSPACE_SRGB_KHR, EGL_NONE};
+  // With alpha (and the manifest's translucent theme): the panel's rounded corners show what is behind the window.
+  ANativeWindow_setBuffersGeometry(app_->window, 0, 0, WINDOW_FORMAT_RGBA_8888);
   surface_ = eglCreateWindowSurface(display_, config_, app_->window, srgb_ ? srgb_attrs : nullptr);
   if (surface_ == EGL_NO_SURFACE) { LOGE("window: no EGL surface"); return; }
   eglMakeCurrent(display_, surface_, surface_, context_);
-  // Shown at once in the panel's colour, before the panel's first layout (fonts take a moment the first time).
-  glClearColor(0.00605f, 0.00727f, 0.0284f, 1);
+  // Shown at once, empty, before the panel's first layout (fonts take a moment the first time).
+  glClearColor(0, 0, 0, 0);
   glClear(GL_COLOR_BUFFER_BIT);
   eglSwapBuffers(display_, surface_);
   if (!gl_ok_) {
@@ -313,9 +389,35 @@ int32_t WindowApp::OnInput(android_app* a, AInputEvent* e) {
   auto* w = static_cast<WindowApp*>(a->userData);
   if (AInputEvent_getType(e) != AINPUT_EVENT_TYPE_MOTION) return 0;
   const int32_t action = AMotionEvent_getAction(e) & AMOTION_EVENT_ACTION_MASK;
-  if (action == AMOTION_EVENT_ACTION_DOWN || action == AMOTION_EVENT_ACTION_UP)
+  // Not over the keyboard: where the presses are tells what is typed.
+  if (!w->panel_.keyboard() && (action == AMOTION_EVENT_ACTION_DOWN || action == AMOTION_EVENT_ACTION_UP))
     LOGI("window: %s at %.0f, %.0f", action == AMOTION_EVENT_ACTION_DOWN ? "press" : "release", AMotionEvent_getX(e, 0), AMotionEvent_getY(e, 0));
   const float x = AMotionEvent_getX(e, 0), y = AMotionEvent_getY(e, 0);
+  // PICO's home turns the thumbstick into a touch swipe (press, moves, release) from a device of its own, which the PC
+  // took for a drag that selects: it becomes the mouse wheel at the ray's place, as in the VR view.
+  // shortcut: the swipe is known by PICO's device id for it (10003 on firmware 5.13; the rays are 100001 and 100002,
+  // and it hovers like them); another id leaves the swipe a drag, as before. Ask the system if it ever changes.
+  constexpr int32_t kPicoSwipeDevice = 10003;
+  const int32_t dev = AInputEvent_getDeviceId(e);
+  if (dev == kPicoSwipeDevice && action == AMOTION_EVENT_ACTION_DOWN) {
+    w->swipe_dev_ = dev, w->swipe_x_ = x, w->swipe_y_ = y;
+    w->swipe_in_ = w->InVideo(x, y, &w->swipe_u_, &w->swipe_v_);   // it starts where the ray points
+    return 1;
+  }
+  if (dev == kPicoSwipeDevice && !w->swipe_dev_) return 1;   // its hovering: the ray's place stays the pointer
+  if (w->swipe_dev_ && dev == w->swipe_dev_) {
+    if (action == AMOTION_EVENT_ACTION_UP || action == AMOTION_EVENT_ACTION_CANCEL) {
+      w->swipe_dev_ = 0;
+    } else if (w->swipe_in_) {
+      constexpr float kWheelPerPixel = 1.2f;   // a notch (120) for 100 pixels of swipe
+      const int32_t wheel = int32_t((y - w->swipe_y_) * kWheelPerPixel), hwheel = int32_t((w->swipe_x_ - x) * kWheelPerPixel);
+      if (wheel || hwheel) {
+        w->SendPointer(w->swipe_u_, w->swipe_v_, w->buttons_, wheel, hwheel);
+        w->swipe_y_ += wheel / kWheelPerPixel, w->swipe_x_ -= hwheel / kWheelPerPixel;
+      }
+    }
+    return 1;
+  }
   float u = -1, v = -1;
   const bool video = w->InVideo(x, y, &u, &v);
   if (action == AMOTION_EVENT_ACTION_HOVER_EXIT) {
@@ -401,7 +503,11 @@ void WindowApp::OnMessage(uint8_t type, const uint8_t* data, size_t size) {
       if (h.eye != 0) break;
       frames_received_++;
       std::lock_guard<std::mutex> l(dec_mu_);
-      if (video_ready_ && !decoder_.Submit(h, data + sizeof h, size - sizeof h)) net_.Send(nlp::kKeyFrameRequest, nullptr, 0);
+      if (video_ready_ && !decoder_.Submit(h, data + sizeof h, size - sizeof h)) {
+        static int64_t asked_ns = 0;   // at most every 200 ms: key frames are the largest (this thread only)
+        const int64_t now = NowNs();
+        if (now - asked_ns > 200000000) { asked_ns = now; net_.Send(nlp::kKeyFrameRequest, nullptr, 0); }
+      }
       break;
     }
     case nlp::kAudio:
@@ -438,13 +544,15 @@ void WindowApp::StartDesktop() {
   LOGI("desktop: waiting for the PC");
 }
 
-void WindowApp::StopDesktop() {
+// close_on_pc false: the PC's streamer stays, for the VR view that takes the desktop over (it waits for it).
+void WindowApp::StopDesktop(bool close_on_pc) {
   if (!desktop_on_) return;
   desktop_on_ = false;
-  if (net_.connected()) {
+  if (close_on_pc && net_.connected()) {
     nlp::DesktopCommand dc{nlp::kDesktopQuit};
     net_.Send(nlp::kDesktopCommand, &dc, sizeof dc);
   }
+  mic_.Stop();
   net_.Stop();
   video_ready_ = false;
   {
@@ -482,6 +590,8 @@ void WindowApp::ApplyConfig() {
       if (*im) { AImage_delete(*im); *im = nullptr; }
     for (EGLImageKHR* ei : {&egl_image_, &old_egl_image_})
       if (*ei != EGL_NO_IMAGE_KHR) { eglDestroyImageKHR_(display_, *ei); *ei = EGL_NO_IMAGE_KHR; }
+    // The PC changed the microphone processing: reopened by UpdateMicrophone.
+    if ((c.audio ^ cfg_.audio) & nlp::kMicNoNoiseSuppression) mic_.Stop();
     cfg_ = c;
     video_ready_ = decoder_.Start(c.codec, int(c.width), int(c.height), c.fps);
   }
@@ -516,6 +626,28 @@ void WindowApp::UpdateVideo() {
   frames_shown_++;
 }
 
+// The headset microphone to the PC while its streamer asks for it (kMicToPc) and the window is in front, as the VR
+// view does (main.cpp UpdateAudio). Without the permission, asked here once: the VR view asks at its start, which a
+// user who only opens the desktop in the window never sees.
+void WindowApp::UpdateMicrophone() {
+  const bool want = desktop_on_ && net_.connected() && visible_ && (cfg_.audio & nlp::kMicToPc);
+  if (!want) {
+    if (mic_.running()) { mic_.Stop(); LOGI("microphone stopped"); }
+    return;
+  }
+  const int64_t now = NowNs();
+  if (mic_.running() || now - mic_tried_ns_ < 1000000000) return;   // a refusal or a failure: again in a second
+  mic_tried_ns_ = now;
+  if (!HasPermission(env_, app_->activity->clazz, kMicPermission)) {
+    if (!mic_permission_asked_) {
+      mic_permission_asked_ = true;
+      RequestPermissions(env_, app_->activity->clazz, {kMicPermission});
+    }
+    return;
+  }
+  StartMicToPc(mic_, net_, &mic_seq_, nullptr, !(cfg_.audio & nlp::kMicNoNoiseSuppression));
+}
+
 void WindowApp::SendTelemetry() {
   const int64_t now = NowNs();
   if (now - last_telemetry_ns_ < 1000000000) return;
@@ -544,13 +676,17 @@ void WindowApp::Frame() {
   ApplyConfig();
   Control::Snapshot ctl = SharedControl().Get();
   // The PC answered the desktop request: its streamer connects to the stream, which opens now.
+  // Back from the VR view's "Big screen": the desktop again, here (the PC's streamer waits for it).
+  if (DesktopBackToWindow().exchange(false)) { SharedControl().Launch(nlc::kDesktop); desktop_asked_ = true; }
   if (desktop_asked_ && ctl.launch_target == nlc::kDesktop && ctl.launch_result >= 0) {
     desktop_asked_ = false;
     if (ctl.launch_result == nlc::kStarted || ctl.launch_result == nlc::kAlreadyRunning) StartDesktop();
   }
   // The PC's streamer went away (desktop closed on the PC, NewLink closed, network lost): back to the home screen.
   if (desktop_on_ && was_connected_ && !net_.connected()) StopDesktop();
+  if (!desktop_on_) panel_.HideKeyboard();
   wifi_lock_.Hold(env_, app_->activity->clazz, desktop_on_ && net_.connected());
+  UpdateMicrophone();
   SendTelemetry();
   if (surface_ == EGL_NO_SURFACE || !gl_ok_) return;
   EGLint w = 0, h = 0;
@@ -563,7 +699,12 @@ void WindowApp::Frame() {
 
   PanelModel m;
   m.ctl = ctl;
+  // A desktop started, then left (here or in the VR view): not "opening" any more.
+  if (!desktop_asked_ && !desktop_on_ && ctl.launch_target == nlc::kDesktop &&
+      (ctl.launch_result == nlc::kStarted || ctl.launch_result == nlc::kAlreadyRunning))
+    m.ctl.launch_target = 0;
   m.window = true;
+  m.usb_sharing = usb_sharing_;
   m.streaming = showing;
   m.desktop = showing;
   {
@@ -571,6 +712,7 @@ void WindowApp::Frame() {
     m.desktop_screen = int(info_.screen);
     m.desktop_screens = int(info_.screen_count);
   }
+
   // A screen taller than wide (a rotated monitor) gets a portrait window; anything else, a landscape one.
   SetOrientation(showing && cfg_.height > cfg_.width ? 1 : 0);
   float px, py, pw, ph;
@@ -580,21 +722,22 @@ void WindowApp::Frame() {
   float vu, vv;
   if (showing && InVideo(hover_x_, hover_y_, &vu, &vv)) pu = pv = -1;   // over the PC's screen, not the bar
   PanelAction a = panel_ok_ ? panel_.Update(m, pu, pv, click_) : PanelAction{};
-  if (click_) LOGI("window: click at %.2f, %.2f -> action %d", pu, pv, int(a.kind));
+  if (click_ && !panel_.keyboard()) LOGI("window: click at %.2f, %.2f -> action %d", pu, pv, int(a.kind));
   click_ = false;
   switch (a.kind) {
     case PanelAction::kChoose: SharedControl().Choose(a.pc); break;
     case PanelAction::kShowList: SharedControl().ShowList(); break;
+    case PanelAction::kLinkMode: SharedControl().SetLinkMode(a.value); break;
+    case PanelAction::kCallAddress: SharedControl().CallAddress(a.text); break;
+    case PanelAction::kUsbSharing: links::UsbSharing(env_, app_->activity->clazz, true); break;
     case PanelAction::kLaunchSteamVr:
-      if (!(ctl.flags & nlc::kSteamVrRunning)) SharedControl().Launch(nlc::kSteamVr);
+      SharedControl().Launch(nlc::kSteamVr);   // an open SteamVR: the PC stops the Library's runtime server
       StartStreamActivity();
       break;
     case PanelAction::kLaunchDesktop: SharedControl().Launch(nlc::kDesktop); desktop_asked_ = true; break;
-    case PanelAction::kNextScreen:
-      if (net_.connected()) {
-        nlp::DesktopCommand dc{nlp::kDesktopNextScreen};
-        net_.Send(nlp::kDesktopCommand, &dc, sizeof dc);
-      }
+    case PanelAction::kLaunchLibrary:   // the PC starts its runtime server; the VR activity opens the stream
+      SharedControl().Launch(nlc::kLibrary);
+      StartStreamActivity();
       break;
     case PanelAction::kSelectScreen:
       if (net_.connected()) {
@@ -602,14 +745,19 @@ void WindowApp::Frame() {
         net_.Send(nlp::kDesktopCommand, &dc, sizeof dc);
       }
       break;
+    case PanelAction::kKey: net_.Send(nlp::kKeyPress, &a.key, sizeof a.key); break;
     case PanelAction::kQuitDesktop: StopDesktop(); break;
+    case PanelAction::kBigScreen:   // the desktop on the VR view's virtual screen, whose size can change there
+      StopDesktop(false);
+      SharedControl().Launch(nlc::kDesktop);   // the PC answers "already running"; the VR view takes the stream
+      StartStreamActivity();
+      break;
     default: break;
   }
 
   glViewport(0, 0, w, h);
   glDisable(GL_BLEND);
-  if (showing) glClearColor(0, 0, 0, 1);
-  else glClearColor(0.00605f, 0.00727f, 0.0284f, 1);   // the panel's background, linear
+  glClearColor(0, 0, 0, 0);   // see-through around the panel's rounded card and the PC's screen
   glClear(GL_COLOR_BUFFER_BIT);
   if (showing) {
     const float bar = BarHeight();
@@ -621,6 +769,7 @@ void WindowApp::Frame() {
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_EXTERNAL_OES, video_tex_);
     glUniform1i(glGetUniformLocation(video_program_, "tex"), 0);
+    glUniform3f(glGetUniformLocation(video_program_, "corner"), float(vw), float(vh), float(w) * 0.015f);
     glBindVertexArray(vao_);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glViewport(0, 0, w, h);
@@ -648,6 +797,21 @@ void WindowApp::SetOrientation(int orientation) {
 
 void WindowApp::Run() {
   started_ns_ = NowNs();
+  if (VrHome()) {   // no window: straight to the VR view, which has the whole home
+    app_->activity->vm->AttachCurrentThread(&env_, nullptr);
+    StartStreamActivity();
+    ANativeActivity_finish(app_->activity);
+    while (!app_->destroyRequested) {
+      int events;
+      android_poll_source* source;
+      if (ALooper_pollOnce(200, nullptr, &events, reinterpret_cast<void**>(&source)) >= 0 && source)
+        source->process(app_, source);
+    }
+    app_->activity->vm->DetachCurrentThread();
+    return;
+  }
+  // NativeActivity makes its window RGB_565 (opaque): with alpha, the corners around the panel's card are see-through.
+  ANativeActivity_setWindowFormat(app_->activity, WINDOW_FORMAT_RGBA_8888);
   app_->userData = this;
   app_->onAppCmd = OnCmd;
   app_->onInputEvent = OnInput;
@@ -659,6 +823,8 @@ void WindowApp::Run() {
   char test_model[PROP_VALUE_MAX] = "";
   if (__system_property_get("debug.newlink.model", test_model) > 0) std::strcpy(model, test_model);
   device_name_ = model[0] ? model : "PICO";
+  links::Init(app_->activity->vm, app_->activity->clazz);
+  usb_sharing_ = links::UsbSharing(env_, app_->activity->clazz, false);
   StartSharedControl(files_, device_name_);
   nlc::Capabilities caps;
   if (!LoadCapabilities(files_, &caps)) BasicCapabilities(&caps);

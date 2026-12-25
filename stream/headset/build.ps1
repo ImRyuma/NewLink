@@ -2,7 +2,8 @@
 #   needs: Android SDK (build-tools, a platform android.jar, the NDK) and a Java runtime for apksigner/keytool
 #          (Android Studio's bundled one is used when JAVA_HOME is not set);
 #          the Khronos OpenXR loader for Android (org.khronos.openxr:openxr_loader_for_android .aar, Apache 2.0,
-#          from Maven Central), found in the Gradle cache or given with -OpenXrAar.
+#          from Maven Central), found in the Gradle cache or given with -OpenXrAar, for its headers; the loader
+#          library is 1.0.34's, downloaded once from Maven Central into build\cache and checked by SHA-256.
 #   -Install  installs the APK with adb (-Device picks the adb device; -AdbHost uses another PC's adb server)
 #   -Release  signs with the release key instead of the development key: NEWLINK_KEYSTORE (path), NEWLINK_KEYSTORE_PASS
 #             (its password, read by apksigner from the environment, never on the command line) and NEWLINK_KEY_ALIAS
@@ -36,6 +37,23 @@ if (-not (Test-Path (Join-Path $xr "jni\arm64-v8a\libopenxr_loader.so"))) {
   if (Test-Path $xr) { Remove-Item $xr -Recurse -Force }
   [IO.Compression.ZipFile]::ExtractToDirectory($OpenXrAar, $xr)
 }
+# The loader library itself comes from 1.0.34 (headers stay the newer .aar's): HTC's runtime broker on the VIVE Focus 3
+# (runtime 5.2.1) only answers loaders up to 1.0.x, which ask for ".../runtimes/active/0"; PICO and XR Elite take both.
+$loaderAar = Join-Path $repo "build\cache\openxr_loader_for_android-1.0.34.aar"
+if (-not (Test-Path $loaderAar)) {
+  New-Item -ItemType Directory -Force (Split-Path $loaderAar) | Out-Null
+  Invoke-WebRequest "https://repo1.maven.org/maven2/org/khronos/openxr/openxr_loader_for_android/1.0.34/openxr_loader_for_android-1.0.34.aar" `
+    -OutFile $loaderAar -UseBasicParsing
+}
+if ((Get-FileHash $loaderAar -Algorithm SHA256).Hash -ne "C8B50603AD3B81756C6BD203AB9C9D19341326E14F6CBAE87EE894137EE5E256") {
+  Remove-Item $loaderAar
+  throw "OpenXR loader 1.0.34 .aar has the wrong SHA-256: deleted, run again"
+}
+$zip = [IO.Compression.ZipFile]::OpenRead($loaderAar)
+try {
+  $entry = $zip.GetEntry("prefab/modules/openxr_loader/libs/android.arm64-v8a/libopenxr_loader.so")
+  [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, (Join-Path $xr "jni\arm64-v8a\libopenxr_loader.so"), $true)
+} finally { $zip.Dispose() }
 
 # Native library
 $tc = Join-Path $ndk.FullName "toolchains\llvm\prebuilt\windows-x86_64\bin"
@@ -49,7 +67,7 @@ $objs = @()
 & $cc @cflags -c (Join-Path $glue "android_native_app_glue.c") -o (Join-Path $obj "glue.o")
 if ($LASTEXITCODE -ne 0) { throw "compile failed: native_app_glue" }
 $objs += Join-Path $obj "glue.o"
-foreach ($s in "main", "body_face", "window_app", "decoder", "net", "audio", "control", "pairing", "panel", "scene", "telemetry", "xr_vendor") {
+foreach ($s in "main", "body_face", "window_app", "decoder", "net", "audio", "control", "links", "pairing", "panel", "scene", "telemetry", "xr_vendor") {
   $o = Join-Path $obj "$s.o"
   & $cxx @cflags "-std=c++17" -c (Join-Path $here "src\$s.cpp") -o $o
   if ($LASTEXITCODE -ne 0) { throw "compile failed: $s.cpp" }
@@ -82,7 +100,7 @@ $classes = Join-Path $obj "classes"
 if (Test-Path $classes) { Remove-Item $classes -Recurse -Force }
 New-Item -ItemType Directory -Force $classes | Out-Null
 $javaSrc = @(Get-ChildItem (Join-Path $here "java") -Recurse -Filter *.java | ForEach-Object FullName)
-& javac -source 8 -target 8 -nowarn -bootclasspath $jar -d $classes @javaSrc
+& javac -source 8 -target 8 -nowarn -bootclasspath "$jar;$(Join-Path $bt.FullName 'core-lambda-stubs.jar')" -d $classes @javaSrc
 if ($LASTEXITCODE -ne 0) { throw "javac failed" }
 $classFiles = @(Get-ChildItem $classes -Recurse -Filter *.class | ForEach-Object FullName)
 & (Join-Path $bt.FullName "d8.bat") --release --min-api 29 --lib $jar --output $obj @classFiles
@@ -91,6 +109,11 @@ $zip = [IO.Compression.ZipFile]::Open($unsigned, "Update")
 [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, (Join-Path $obj "classes.dex"), "classes.dex") | Out-Null
 foreach ($f in "libnewlink.so", "libopenxr_loader.so") {
   [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, (Join-Path $lib $f), "lib/arm64-v8a/$f") | Out-Null
+}
+# The controllers' meshes (made by stream/tools/convert_webxr_controllers.py --headset); added here, not with aapt2's
+# -A, which names the entries with backslashes on Windows.
+foreach ($f in Get-ChildItem (Join-Path $here "assets\controllers") -File) {
+  [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $f.FullName, "assets/controllers/$($f.Name)") | Out-Null
 }
 $zip.Dispose()
 $aligned = Join-Path $obj "aligned.apk"

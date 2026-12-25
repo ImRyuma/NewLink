@@ -15,7 +15,7 @@
 //      and the PC sends the pairing key masked with a value derived from the code (kPairConfirm). Three wrong codes
 //      and the headset draws a new one. Until then the headset sends nothing but pairing messages and keep-alives and
 //      the PC starts nothing for it. The key then also authenticates the stream (nl_protocol.h kAuthPc).
-// Not encrypted: the channel stays on the local network.
+// Not encrypted on the local network. Away from home, it goes through the TLS connections of src/service/remote-link.js.
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -26,12 +26,14 @@ constexpr uint32_t kPcMagic = 0x43504C4E;       // "NLPC"
 constexpr uint32_t kHeadsetMagic = 0x53484C4E;  // "NLHS"
 constexpr uint16_t kVersion = 2;
 constexpr uint16_t kPcAnnouncePort = 9946;
+constexpr uint16_t kRemotePort = 9949;       // the PC's, over the Internet (src/service/remote-link.js)
 constexpr uint16_t kControlPort = 9945;
 constexpr uint32_t kMaxPayload = 4096;
 
 enum PcFlags : uint32_t {
   kSteamVrRunning = 1u << 0,
   kStreaming = 1u << 1,      // the NewLink driver streams to a headset
+  kGameRunning = 1u << 2,    // a Library game runs on NewLink's OpenXR runtime
 };
 
 enum Type : uint8_t {
@@ -50,7 +52,19 @@ enum Type : uint8_t {
   kPairChallenge = 11,// headset -> PC: PairChallenge, a code is shown on the headset
   kPairConfirm = 12,  // PC -> headset: PairConfirm, from the code the user typed
   kPairResult = 13,   // headset -> PC: PairResult; paired: the headset then sends Capabilities
+  // Library (docs/openxr-library.md): OpenXR games run on NewLink's own runtime, without SteamVR.
+  kLibraryList = 14,  // PC -> headset, once paired and whenever it changes: LibraryHeader, then count LibraryEntry
+  kLaunchGame = 15,   // headset -> PC: LaunchGame; answered by LaunchResult with target kGame
+  kQuitGame = 16,     // headset -> PC, no payload: closes the Library game that runs
+  kLibraryCover = 17, // PC -> headset, after kLibraryList: LibraryCover, then up to kMaxPayload - 12 bytes of a JPEG
+  kLibrarySettings = 18, // both ways: LibrarySettings; PC -> headset with the list, headset -> PC when changed
+  kRemote = 19,       // PC -> headset, once paired and whenever it changes: Remote
+  kLinkMode = 20,     // both ways, uint32 Link: headset -> PC once paired and whenever it changes, PC -> headset to change it
 };
+
+// How the headset reaches the PC; as kLinkMode, the only way allowed (kLinkAuto: a cable first, then the network the
+// headset is on, then the Internet). The headset keeps the choice: it is the one that picks which announcement to answer.
+enum Link : uint32_t { kLinkAuto = 0, kLinkUsb = 1, kLinkHotspot = 2, kLinkWifi = 3, kLinkInternet = 4 };
 
 enum AuthResult : uint32_t { kAuthOk = 0, kAuthUnknownPc = 1 };
 enum PairOutcome : uint32_t { kPaired = 0, kWrongCode = 1, kNewCode = 2 };
@@ -85,7 +99,8 @@ enum Feature : uint64_t {
   kFeatAudioSettings = 1ull << 39,      // shares its menu's volume and microphone with the PC (kAudioSettings)
 };
 
-enum Target : uint32_t { kSteamVr = 1, kDesktop = 2 };
+// kLibrary: NewLink's OpenXR runtime server (newlink_desktop --runtime); kGame: a LaunchGame's answer.
+enum Target : uint32_t { kSteamVr = 1, kDesktop = 2, kLibrary = 3, kGame = 4 };
 enum Result : uint32_t { kStarted = 0, kAlreadyRunning = 1, kFailed = 2, kUnsupported = 3 };
 
 #pragma pack(push, 1)
@@ -105,6 +120,7 @@ struct ConnectRequest {    // UDP, headset -> the announcing socket
   uint8_t pc_id[16];       // the PC asked to connect
   uint8_t headset_id[16];  // random, kept by the headset app
   char name[32];           // headset model
+  uint8_t link;            // 1: over a USB cable or an Ethernet adapter, 0: Wi-Fi (absent from older headset apps)
 };
 
 struct Hello {             // kHello
@@ -210,6 +226,39 @@ struct Telemetry {         // kTelemetry
   uint32_t frames_received, frames_replaced;   // in the last second
 };
 static_assert(sizeof(Telemetry) == 52, "Telemetry layout is shared with src/service/headset-control.js");
+
+struct LibraryHeader {     // kLibraryList
+  uint32_t count;          // LibraryEntry that follow (at most kMaxLibrary)
+};
+struct LibraryEntry {
+  uint32_t id;             // sent back in LaunchGame
+  char name[60];           // UTF-8, zero-terminated
+};
+constexpr uint32_t kMaxLibrary = (kMaxPayload - sizeof(LibraryHeader)) / sizeof(LibraryEntry);
+
+struct LibraryCover {      // kLibraryCover: one piece of a game's cover (a JPEG); none: the headset shows "?"
+  uint32_t id;             // LibraryEntry::id
+  uint32_t total;          // the JPEG's size
+  uint32_t offset;         // where this piece goes
+};
+
+struct LibrarySettings {   // kLibrarySettings: how the Library's games render and stream
+  uint32_t eye_size;       // render size per eye, pixels (square)
+  uint32_t mbps;           // stream bitrate, both eyes
+  uint32_t audio;          // 1: the PC's sound plays in the headset
+};
+
+struct Remote {            // kRemote: where the headset finds this PC away from home (src/service/remote-link.js)
+  uint16_t port;           // TCP, 0: remote access is off, forget the address
+  uint16_t reserved;
+  uint8_t fingerprint[32]; // SHA-256 of the PC's TLS certificate
+  char host[92];           // address or name, UTF-8, zero-terminated
+};
+static_assert(sizeof(Remote) == 128, "Remote layout is shared with src/service/headset-control.js");
+
+struct LaunchGame {        // kLaunchGame
+  uint32_t id;             // LibraryEntry::id
+};
 #pragma pack(pop)
 
 }  // namespace nlc

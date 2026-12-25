@@ -33,6 +33,19 @@ module.exports = [
     assert.strictEqual(l.started, false);
     assert.deepStrictEqual(await l.stop(), { ok: true, skipped: true });
   }],
+  ["takes back the logger it started before NewLink crashed, not one whose process is gone", async () => {
+    const s = sandbox();
+    fs.mkdirSync(path.join(s.appDir, "logger"), { recursive: true });
+    fs.writeFileSync(path.join(s.appDir, "logger", "VRPerformanceLogger.exe"), "");
+    const l = new LoggerControl({ appDir: s.appDir, localAppData: s.local, isRunning: async () => true });
+    fs.mkdirSync(l.dataDir(), { recursive: true });
+    fs.writeFileSync(l.markerFile(), "999999999");   // no such process
+    await l.start();
+    assert.strictEqual(l.started, false);
+    fs.writeFileSync(l.markerFile(), String(process.pid));   // a process that runs
+    assert.deepStrictEqual(await l.start(), { ok: true, already: true });
+    assert.strictEqual(l.started, true);
+  }],
   ["writes the sampling interval for the logger, bounded to 1-30 s", () => {
     const s = sandbox();
     const l = new LoggerControl({ appDir: s.appDir, localAppData: s.local, isRunning: async () => false });

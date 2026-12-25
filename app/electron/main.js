@@ -1,20 +1,21 @@
 "use strict";
 // NewLink, Electron main process: window, settings, diagnostics, update check, NewLink's SteamVR driver (installed and
 // configured here, engine.js) and the control channel of NewLink's headset app (headset-control.js).
-const { app, BrowserWindow, ipcMain, protocol, net, shell } = require("electron");
+const { app, BrowserWindow, ipcMain, protocol, net, shell, dialog, nativeImage, powerMonitor } = require("electron");
 const os = require("os");
 const path = require("path");
 const fs = require("fs");
-const { execFile, spawn, fork } = require("child_process");
+const { execFile, spawn } = require("child_process");
 const { pathToFileURL } = require("url");
 
 const ROOT = path.join(__dirname, "..", "..");              // resources/app (same layout as the repository)
 const APP_INFO = JSON.parse(fs.readFileSync(path.join(ROOT, "app", "app.json"), "utf8"));
 const { checkForUpdate } = require(path.join(ROOT, "src", "update", "update.js"));
-const { identify } = require(path.join(ROOT, "src", "device", "models.js"));
+const { identify, bestName } = require(path.join(ROOT, "src", "device", "models.js"));
 const vrcft = require(path.join(ROOT, "src", "service", "vrcft.js"));
 const vrcftView = () => vrcft.status({ root: ROOT, appData: app.getPath("appData") });
-const { startSteamVR, startSteamVRUnattended, steamThinksSteamVRRuns, steamGameRunning, shutdownSteam, vrStartup } = require(path.join(ROOT, "src", "service", "steamvr.js"));
+const { startSteamVR, startSteamVRUnattended, waitForSteamVR, steamThinksSteamVRRuns, steamGameRunning, shutdownSteam, vrStartup, regValue } = require(path.join(ROOT, "src", "service", "steamvr.js"));
+const library = require(path.join(ROOT, "src", "service", "library.js"));
 const diagnostics = require(path.join(ROOT, "src", "service", "diagnostics.js"));
 const steamvrLaunchMode = () => (settings.steamvr && settings.steamvr.launchMode === "direct" ? "direct" : "steam");
 /**
@@ -56,11 +57,15 @@ const { applyEngine, readDriverState, removeOldFingersDriver, NEWLINK_KEYS, LIVE
 const ENGINE_DRIVER = path.join(ROOT, "steamvr", "newlink");
 // Desktop mode of the NewLink headset app: stream/desktop/desktop.cpp, started when the headset asks for it.
 const DESKTOP_EXE = path.join(ROOT, "desktop", "newlink_desktop.exe");
+// NewLink's own OpenXR runtime (stream/runtime), for the Library's games; its server is newlink_desktop --runtime.
+const RUNTIME_JSON = path.join(ROOT, "desktop", "openxr", "newlink-openxr.json");
 // Performance analysis of this PC (src/service/performance.js): the analyzer, and where its result is kept.
 const performance = require(path.join(ROOT, "src", "service", "performance.js"));
 const ANALYZER_EXE = path.join(ROOT, "analyzer", "newlink_analyzer.exe");
 let analysisRunning = false;
 const { HeadsetControl, loadPcId } = require(path.join(ROOT, "src", "service", "headset-control.js"));
+const { RemoteLink } = require(path.join(ROOT, "src", "service", "remote-link.js"));
+const { Hotspot, PREFIX: HOTSPOT_PREFIX } = require(path.join(ROOT, "src", "service", "hotspot.js"));
 const { PairingStore } = require(path.join(ROOT, "src", "service", "headset-pairing.js"));
 const { LiveStats } = require(path.join(ROOT, "src", "stats", "live.js"));
 const live = new LiveStats({ onUpdate: (s) => sendToWindow("newlink:stats", s),
@@ -129,8 +134,15 @@ function withDefaults(s) {
   // Headset microphone: found by itself (a virtual audio cable) unless picked by hand. Older versions also kept an
   // engine and headset app choice here, gone with the only one left.
   s.engine = Object.assign({ micAuto: true, micDevice: "" }, s.engine || {});
+  s.library = library.normalize(s.library);
   delete s.engine.mode;
   delete s.engine.headsetApp;
+  // Face tracking: older versions had a "send the face" switch next to the mode; the mode's Off does it now.
+  if (s.lab && "faceTrackingSend" in s.lab) {
+    s.lab = Object.assign({}, s.lab);
+    if (s.lab.faceTrackingSend === false) s.lab.faceTrackingMode = 0;
+    delete s.lab.faceTrackingSend;
+  }
   return s;
 }
 let settings;
@@ -145,6 +157,7 @@ function saveSettings(keys) {
  * A headset connected: its profile becomes the active one (created from the current settings when the headset is new)
  * and the last used. Returns true when the settings changed, then sent to the window, the session and the engine.
  */
+const presetPending = new Set();   // profiles created before their headset's model was known (this run)
 function useHeadsetProfile(rawKey, name, via) {
   if (!rawKey || !profileFile) return false;
   const key = profiles.resolve(profileFile, rawKey);   // a merged identifier stands for the entry it was merged into
@@ -158,7 +171,12 @@ function useHeadsetProfile(rawKey, name, via) {
   const recommended = modelId !== "unknown" ? presetSets.presetsFor(readJson(path.join(ROOT, "presets.json")), modelId)[0] : null;
   const r = profiles.ensureProfile(profileFile, key, { from: activeProfile, modelId, reportedName: name || undefined,
     via: via ? [via] : undefined, preset: recommended ? recommended.settings : undefined });
-  const switched = key !== activeProfile;
+  // A PICO greets with its Android model ("A8110"), unknown here, and names itself in its capabilities right after:
+  // the profile made at the greeting gets its model's preset then.
+  if (r.created && !recommended) presetPending.add(key);
+  const late = !r.created && !!recommended && presetPending.delete(key);
+  if (late) for (const [k, v] of Object.entries(recommended.settings)) setPath(profileFile.profiles[key], k, v);
+  const switched = key !== activeProfile || late;
   const followed = viewedProfile === activeProfile;   // the window showed the active profile: it follows the new one
   activeProfile = key;
   if (followed) viewedProfile = key;
@@ -212,10 +230,9 @@ function unpairProfile(profileId) {
   if (gone.length) sessionLog({ kind: "headset-unpaired", profile: profileId });
   return gone.length > 0;
 }
-/** What the running NewLink driver and desktop streamer apply live (engine.js writeStreamLive). */
+/** What the running NewLink driver and desktop streamer apply live (engine.js writeStreamLive keeps LIVE_DRIVER_KEYS). */
 function engineLiveValues() {
-  return Object.assign(newlinkStreamSettings(settings.game, RESOLUTIONS),
-    newlinkAudioSettings(settings.audio), (({ faceSend, handTracking, handSmoothing, handSeparateRing }) => ({ faceSend, handTracking, handSmoothing, handSeparateRing }))(newlinkTrackingSettings(settings)));
+  return driverValues();
 }
 /**
  * Installs NewLink's SteamVR driver and writes its settings. SteamVR rewrites its settings when it exits, so this waits
@@ -226,18 +243,26 @@ function engineLiveValues() {
 // volumes from the audio tab, face and body tracking from the tracking tab (NEWLINK_KEYS).
 function driverValues() {
   const e = settings.engine || {};
-  return Object.assign({ refreshRate: e.refreshRate || 90 },
+  const v = Object.assign({ refreshRate: e.refreshRate || 90 },
     newlinkStreamSettings(settings.game, RESOLUTIONS), newlinkAudioSettings(settings.audio), newlinkTrackingSettings(settings), {
       // Headset microphone: "" lets the driver find a virtual audio cable, otherwise the device picked by hand.
       micDevice: e.micAuto === false ? (e.micDevice || "off") : "",
     });
+  // Over the Internet, the home connection's upload is the limit, not the Wi-Fi the bitrate was set for (per eye).
+  if (overInternet()) v.bitrateKbps = Math.min(v.bitrateKbps, remoteMbps() * 500);
+  return v;
 }
-function syncEngine({ forceNext = false } = {}) {
+const overInternet = () => !!service.appHeadset && service.appHeadset.link === "internet";
+const remoteMbps = () => Math.min(100, Math.max(10, Number((settings.remote || {}).mbps) || 30));
+function syncEngine({ forceNext = false, settingsOnly = false } = {}) {
   // The driver's settings live in NewLink's own file: written at once, SteamVR running or not (the next start reads them).
   const settingsMoved = writeDriverSettings(driverValues());
   if (!settingsMoved) sessionLog({ kind: "error", where: "writeDriverSettings" });
   // Registering the driver touches SteamVR's own files, which it rewrites when it exits: that waits until it is closed.
   if (service.steamvrRunning) { service.enginePending = true; return { ok: false, reason: "steamvr-running" }; }
+  // A changed setting: the driver's own file is enough. Its installation (500 files compared) is done at NewLink's
+  // start and before every SteamVR start.
+  if (settingsOnly && !service.enginePending) return { ok: settingsMoved };
   service.enginePending = false;
   try {
     const r = applyEngine(true, { source: ENGINE_DRIVER, forceNext, settingsMoved });
@@ -250,6 +275,27 @@ function syncEngine({ forceNext = false } = {}) {
  * panel can list it, reconnect to it and start SteamVR.
  */
 let control = null;
+// The Wi-Fi this PC makes for the headset (Settings > General), on while NewLink runs.
+const hotspot = new Hotspot({ log: (e) => sessionLog(e), onChange: () => sendToWindow("newlink:headset", headsetView()) });
+const hotspotWanted = () => !!(settings.hotspot || {}).enabled;
+let remote = null;   // RemoteLink while remote access is on (Settings > General)
+/** A headset that is not paired asks to pair: the window asks for the code the headset shows. */
+function onPairing(p) {
+  service.pairing = p.state === "paired" || p.state === "ended" ? null : p;
+  sendToWindow("newlink:pairing", { request: service.pairing, state: p.state, name: p.name });
+  if (p.state === "paired") sendToWindow("newlink:profiles", profilesView());
+}
+/** Remote access follows its setting; `again`: its address changed. */
+function syncRemote(again = false) {
+  const r = settings.remote || {};
+  if (remote && (!r.enabled || again)) { remote.stop(!r.enabled); remote = null; }
+  if (r.enabled && !remote && control) {
+    remote = new RemoteLink({ pairing: pairing(), control, host: String(r.host || "").trim(), name: os.hostname(), log: sessionLog, onPairing,
+      certFile: path.join(app.getPath("appData"), "NewLink", "remote-cert.json"),
+      onChange: () => sendToWindow("newlink:headset", headsetView()) });
+    remote.start().catch((e) => sessionLog({ kind: "error", where: "remoteLink", message: String(e && e.message) }));
+  }
+}
 
 /**
  * Starts the desktop streamer for the headset at `address` (one at a time). It captures the screen chosen last,
@@ -257,22 +303,61 @@ let control = null;
  * mode, and with NewLink. While SteamVR runs, its driver lets go of the headset meanwhile (the stop flag it watches,
  * engine.js setStreamStopped) and takes it back when the desktop ends.
  */
-let desktopProc = null;
-function startDesktop(address) {
-  if (!address || !fs.existsSync(DESKTOP_EXE)) return "unsupported";
-  if (desktopProc) return "alreadyRunning";
+let desktopProc = null, desktopKind = null;   // kind: "desktop", or "library" (the OpenXR runtime server)
+let desktopSize = "", desktopAddress = null;  // the runtime server's picture arguments; the headset it streams to
+/** The Library's render settings: its own (headset > Library > Settings), else the streaming tab's. */
+function libraryRender() {
+  const v = driverValues();
+  return library.renderSettings(settings.library, { eyeSize: v.eyeSize, mbps: Math.round(v.bitrateKbps * 2 / 1000) });
+}
+/** The headset microphone's output, both kinds: left out for the first virtual audio cable, "off", or the audio tab's pick. */
+function micArgs() {
+  const mic = driverValues().micDevice;
+  return mic ? ["--mic", mic] : [];
+}
+/** The runtime server's picture arguments (its bitrate is per eye). */
+function runtimeArgs() {
+  const r = libraryRender();
+  const d = driverValues();
+  // The streaming tab's refresh rate, as in SteamVR mode (a Quest starts at 72 Hz), when the headset offers it.
+  const caps = service.appHeadset && service.appHeadset.capabilities;
+  const fps = library.runtimeFps(d.refreshRate, caps && caps.refreshRates);
+  // The streaming tab's edge compression, as in SteamVR mode, at the Library's own resolution.
+  const encode = d.encodeSize ? ["--encode-size", String(Math.round(r.eyeSize * d.encodeSize / d.eyeSize)),
+    "--warp-edge", String(d.warpEdgePercent)] : [];
+  return ["--eye-size", String(r.eyeSize), "--bitrate", String(overInternet() ? Math.min(r.mbps, remoteMbps()) * 500 : r.mbps * 500)].concat(encode, r.audio ? [] : ["--audio", "off"],
+    micArgs(), fps ? ["--fps", String(fps)] : []);
+}
+const runtimeSize = () => runtimeArgs().join(" ");
+/** Ends the streamer if one runs; resolves once it is gone. */
+function stopDesktop() {
+  const p = desktopProc;
+  if (!p || p === true) return Promise.resolve();
+  p.stopping = true;   // ended on purpose: not started again (runDesktop)
+  return new Promise((resolve) => { p.once("exit", () => resolve()); p.kill(); setTimeout(resolve, 3000); });
+}
+async function startDesktop(address, kind = "desktop") {
+  if (!address || !fs.existsSync(DESKTOP_EXE) || (kind === "library" && !hasRuntime())) return "unsupported";
+  // The runtime server takes the streaming tab's resolution and bitrate when it starts: started again when they
+  // changed since (unless a game runs on it).
+  if (desktopProc && desktopKind === kind && (kind !== "library" || gamePid || desktopSize === runtimeSize())) return "alreadyRunning";
+  if (desktopProc === true) return "failed";   // the other one is starting
+  await stopDesktop();   // the stream goes to one of them at a time
   const pauseDriver = !!service.steamvrRunning;
   if (pauseDriver) setStreamStopped(true);
   writeStreamLive(engineLiveValues());   // the headset volume, which the streamer reads
   desktopProc = true;   // taken while the driver lets go
+  desktopKind = kind;
   // The headset opens its stream connection when it gets the answer: by then the driver, which checks its stop flag
   // twice a second, must have let go of it, or it would connect first.
-  return new Promise((resolve) => setTimeout(() => { runDesktop(address, pauseDriver); resolve("started"); },
+  return new Promise((resolve) => setTimeout(() => { runDesktop(address, pauseDriver, kind); resolve("started"); },
     pauseDriver ? 900 : 0));
 }
-function runDesktop(address, pauseDriver) {
+function runDesktop(address, pauseDriver, kind) {
   const e = settings.engine;
-  const args = ["--host", address, "--screen", String(Number(e.desktopScreen) || 0), "--parent", String(process.pid)];
+  if (kind === "library") { desktopSize = runtimeSize(); desktopAddress = address; }
+  const args = kind === "library" ? ["--runtime", "1", "--host", address, "--parent", String(process.pid), ...runtimeArgs()]
+    : ["--host", address, "--screen", String(Number(e.desktopScreen) || 0), "--parent", String(process.pid), ...micArgs()];
   let p;
   try { p = spawn(DESKTOP_EXE, args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] }); }
   catch (err) {
@@ -290,7 +375,10 @@ function runDesktop(address, pauseDriver) {
     rest = lines.pop();
     for (const line of lines) {
       if (!line) continue;
-      sessionLog({ kind: "desktop", message: line });
+      sessionLog({ kind: kind === "library" ? "runtime" : "desktop", message: line });
+      // The game that runs on the runtime (started from the Library or by hand): the headset can close it.
+      const g = /^runtime: game (connected \(pid (\d+)\)|left)/.exec(line);
+      if (g) { gamePid = g[2] ? Number(g[2]) : null; if (control) control.pushStatus(); }
       // Remembers the screen shown, for next time ("desktop: screen 2 of 3, ...").
       const m = /^desktop: screen (\d+) of \d+/.exec(line);
       if (m && Number(m[1]) - 1 !== Number(e.desktopScreen || 0)) {
@@ -301,24 +389,125 @@ function runDesktop(address, pauseDriver) {
   };
   p.stdout.on("data", onData);
   p.stderr.on("data", onData);
-  p.on("error", (err) => sessionLog({ kind: "error", where: "desktop", message: String(err && err.message) }));
-  p.on("exit", (code) => {
-    if (desktopProc === p) desktopProc = null;
+  // A streamer that could not start ("error", no "exit" follows) gives the headset back like one that ended.
+  let over = false;
+  const ended = (code) => {
+    if (over) return;
+    over = true;
+    if (desktopProc === p) { desktopProc = null; desktopKind = null; }
+    if (kind === "library") gamePid = null;
     if (pauseDriver) setStreamStopped(false);
     sessionLog({ kind: "desktop", event: "ended", code });
-  });
+    // The runtime server stopped by itself (a crash): started again, since the headset's Library waits for it and
+    // games come and go meanwhile. Once only, if it falls again within a minute.
+    if (kind === "library" && !p.stopping && !desktopProc && Date.now() - (runDesktop.lastRestart || 0) > 60000) {
+      runDesktop.lastRestart = Date.now();
+      sessionLog({ kind: "runtime-restart", reason: "ended", code });
+      setTimeout(() => { if (!desktopProc) startDesktop(address, "library"); }, 2000);
+    }
+  };
+  p.on("error", (err) => { sessionLog({ kind: "error", where: "desktop", message: String(err && err.message) }); ended(null); });
+  p.on("exit", ended);
 }
 
-function controlWanted() { return !service.leaving; }
+// ------------------------------------------------------------------ Library (src/service/library.js)
+let gamePid = null;            // the game on NewLink's runtime, from the runtime server's log
+let libraryScan = null;
+// The runtime is bundled only by build-app.ps1 -OpenXR: without it the Library is off (no scan, nothing in the headset).
+const hasRuntime = () => fs.existsSync(RUNTIME_JSON);
+// The games found by the last scan (Steam, scanned folders), kept in settings.library.found.
+const libraryList = () => library.buildList(settings.library, settings.library.found || []);
+const libraryShown = () => libraryList().filter((g) => !g.hidden);
+// Covers made small once (the headset shows them 128 px wide): a JPEG Buffer by source file, null when unreadable.
+const coverCache = new Map();
+function smallCover(file) {
+  if (!file) return null;
+  if (!coverCache.has(file)) {
+    const img = nativeImage.createFromPath(file);
+    coverCache.set(file, img.isEmpty() ? null : img.resize({ width: 200, quality: "good" }).toJPEG(80));
+  }
+  return coverCache.get(file);
+}
+function libraryView() {
+  const games = libraryList().map((g) => {
+    const c = smallCover(g.cover);
+    return Object.assign({}, g, { cover: c ? "data:image/jpeg;base64," + c.toString("base64") : null });
+  });
+  return { games, folders: settings.library.folders.slice(), scanning: !!libraryScan, runtime: hasRuntime() };
+}
+function libraryChanged() {
+  const shown = hasRuntime() ? libraryShown() : [];
+  if (control) control.setLibrary(shown.map((g) => g.name), shown.map((g) => smallCover(g.cover)), libraryRender());
+  sendToWindow("newlink:library", libraryView());
+}
+/** Scans Steam and the folders again (one scan at a time); the list goes to the headset and the window. */
+function scanLibrary() {
+  if (libraryScan) return libraryScan;
+  const steamDir = regValue("HKCU\\Software\\Valve\\Steam", "SteamPath");
+  libraryScan = library.scanAll(settings.library, steamDir)
+    .then((found) => {
+      settings.library.found = found;
+      saveSettings(["library.found"]);
+      sessionLog({ kind: "library-scan", found: found.length });
+    })
+    .catch((e) => sessionLog({ kind: "error", where: "library-scan", message: String(e && e.message) }))
+    .finally(() => { libraryScan = null; libraryChanged(); });
+  sendToWindow("newlink:library", libraryView());
+  return libraryScan;
+}
+/** Starts the game the headset picked (its index in the list sent); Steam first for a Steam game. */
+async function launchLibraryGame(index) {
+  const game = libraryShown()[index];
+  if (!game || !fs.existsSync(game.exe) || !fs.existsSync(RUNTIME_JSON)) return "failed";
+  if (gamePid) return "alreadyRunning";
+  // A Steam game checks that Steam runs (with the app id it is given, it does not start Steam itself).
+  // shortcut: Steam's sign-in is not checked, only its process, given 10 s to sign in; ask Steam when that is too short.
+  if (game.appid && !(await processes()).has("steam.exe")) {
+    const steamExe = regValue("HKCU\\Software\\Valve\\Steam", "SteamExe");
+    if (!steamExe) return "failed";
+    spawn(steamExe, ["-silent"], { detached: true, stdio: "ignore" }).unref();
+    for (let i = 0; i < 60 && !(await processes()).has("steam.exe"); i++) await new Promise((r) => setTimeout(r, 1000));
+    await new Promise((r) => setTimeout(r, 10000));
+  }
+  const p = library.launch(game, RUNTIME_JSON);
+  p.on("error", (e) => sessionLog({ kind: "error", where: "library-launch", message: String(e && e.message) }));
+  sessionLog({ kind: "library-launch", game: game.name, source: game.source });
+  return "started";
+}
+/** Settings changed in the headset's Library: kept, and the runtime server restarted with them when no game runs. */
+let restartTimer = null;
+function setLibraryRender(r) {
+  settings.library.render = library.renderSettings({ render: r }, libraryRender());
+  saveSettings(["library.render"]);
+  libraryChanged();
+  clearTimeout(restartTimer);
+  restartTimer = setTimeout(async () => {   // after the last change: a slider sends several
+    if (desktopKind !== "library" || gamePid || desktopSize === runtimeSize() || !desktopAddress) return;
+    sessionLog({ kind: "runtime-restart", size: runtimeSize() });
+    await startDesktop(desktopAddress, "library");
+  }, 1500);
+}
+function quitLibraryGame() {
+  if (!gamePid) return;
+  sessionLog({ kind: "library-quit", pid: gamePid });
+  execFile("taskkill", ["/pid", String(gamePid), "/t", "/f"], { windowsHide: true }, () => {});
+}
+
+let steamvrStarting = null;   // the start a headset asked for, until it is over
 function syncControl() {
-  if (controlWanted() && !control) {
+  if (!control) {
     control = new HeadsetControl({
       pcId: loadPcId(), pairing: pairing(), name: os.hostname(), log: sessionLog,
       // "SteamVR runs" for the headset means a SteamVR whose NewLink driver took the headset.
-      flags: () => (service.steamvrRunning && readDriverActive() !== false ? 1 : 0),
+      flags: () => (service.steamvrRunning && readDriverActive() !== false ? 1 : 0) | (gamePid ? 4 : 0),
+      launchGame: launchLibraryGame,
+      quitGame: quitLibraryGame,
+      librarySettings: setLibraryRender,
       launch: async (target, peer) => {
         if (target === "desktop") return startDesktop(peer && peer.address);
+        if (target === "library") return startDesktop(peer && peer.address, "library");
         if (target !== "steamvr") return "unsupported";
+        if (desktopKind === "library") await stopDesktop();   // SteamVR's driver takes the stream back
         // A SteamVR started without NewLink (its driver stayed out of it): asked from the headset, it is closed and
         // started again as NewLink's.
         const restart = service.steamvrRunning;
@@ -333,39 +522,50 @@ function syncControl() {
         // Asked from the headset, where nobody can be asked: through Steam, checking that SteamVR really starts
         // (src/service/steamvr.js, startSteamVRUnattended). SteamVR's own launcher, offline, is the last resort.
         // Answered at once: closing SteamVR and the checks can take up to a minute when Steam has to restart.
+        if (steamvrStarting) return "started";   // asked again while the first start is still under way
         if (restart) sessionLog({ kind: "steamvr-start", via: "headset", restart: "driver-inactive" });
-        (restart ? stopSteamVR() : Promise.resolve())
+        steamvrStarting = (restart ? stopSteamVR() : Promise.resolve())
           .then(() => startSteamVRUnattended({ mode: steamvrLaunchMode(), openLink: (u) => shell.openExternal(u), log: sessionLog,
+            wait: (ms) => waitForSteamVR(ms, { isUp: async () => (await processes()).has("vrserver.exe") }),
             beforeStart: () => { if (!service.steamvrRunning) syncEngine({ forceNext: true }); } }))
           .then((r) => sessionLog(Object.assign({ kind: "steamvr-start" }, r)))
-          .catch((e) => sessionLog({ kind: "error", where: "startSteamVRUnattended", message: String(e && e.message) }));
+          .catch((e) => sessionLog({ kind: "error", where: "startSteamVRUnattended", message: String(e && e.message) }))
+          .finally(() => { steamvrStarting = null; });
         return "started";
       },
     });
-    // A headset that is not paired asks to pair: the window asks for the code the headset shows.
-    control.on("pairing", (p) => {
-      service.pairing = p.state === "paired" || p.state === "ended" ? null : p;
-      sendToWindow("newlink:pairing", { request: service.pairing, state: p.state, name: p.name });
-      if (p.state === "paired") sendToWindow("newlink:profiles", profilesView());
-    });
+    control.on("pairing", onPairing);
     // The NewLink headset app identifies itself by its own random id (kept by the app); its capabilities come
     // right after, once it proved it is paired. Its profile becomes the active one.
     const keyOf = (h) => profiles.deviceKey("newlink-app:" + h.headsetId);
     control.on("headset", (h) => {
-      service.appHeadset = h.connected ? { rawKey: keyOf(h), name: h.name, address: h.address || null, capabilities: null } : null;
+      service.appHeadset = h.connected ? { rawKey: keyOf(h), name: h.name, address: h.address || null, link: h.link || (String(h.address).startsWith(HOTSPOT_PREFIX) ? "hotspot" : null), capabilities: null } : null;
       writeSession(service.appHeadset);   // a SteamVR started by hand meanwhile is NewLink's (engine.js writeSession)
-      if (h.connected) useHeadsetProfile(keyOf(h), h.name, "app");
+      if (h.connected) {
+        useHeadsetProfile(keyOf(h), h.name, "app");
+        syncEngine({ settingsOnly: true });   // the bitrate depends on the link (driverValues)
+        writeStreamLive(engineLiveValues());
+      }
       pushSession();
+    });
+    control.on("link-mode", (m) => {
+      if (service.appHeadset && service.appHeadset.rawKey === keyOf(m)) service.appHeadset.linkMode = m.mode;
+      sendToWindow("newlink:headset", headsetView());
     });
     control.on("capabilities", (c) => {
       const caps = c.capabilities;
       if (service.appHeadset && service.appHeadset.rawKey === keyOf(c)) service.appHeadset.capabilities = caps;
-      useHeadsetProfile(keyOf(c), caps.system || caps.model || c.name, "app");
+      const reported = bestName(caps.system, caps.model, c.name);
+      if (service.appHeadset && service.appHeadset.rawKey === keyOf(c)) {
+        service.appHeadset.model = reported;
+        writeSession(service.appHeadset);   // before SteamVR starts: the driver adds this headset's controllers
+      }
+      useHeadsetProfile(keyOf(c), reported, "app");
       const key = profiles.resolve(profileFile, keyOf(c));
       // The system name the runtime reports ("PICO 4 Pro HMD") says more than the Android model the app greets with.
       const entry = profileFile.headsets[key];
-      const renamed = !!(entry && caps.system && entry.reportedName !== caps.system);
-      if (renamed) entry.reportedName = caps.system;
+      const renamed = !!(entry && reported && entry.reportedName !== reported);
+      if (renamed) entry.reportedName = reported;
       if (profiles.setCapabilities(profileFile, key, caps) || renamed) {
         try { saveSettings(); } catch (e) { sessionLog({ kind: "error", where: "saveSettings", message: String(e) }); }
       }
@@ -392,19 +592,14 @@ function syncControl() {
       h.telemetryAt = Date.now();
       try {
         const caps = h.capabilities || {};
-        logger.writeHeadsetTelemetry(t, caps.system || caps.model || h.name);
+        if (service.loggerRunning) logger.writeHeadsetTelemetry(t, bestName(caps.system, caps.model, h.name));
       } catch (err) { sessionLog({ kind: "error", where: "writeHeadsetTelemetry", message: String(err) }); }
       if (changed) sendToWindow("newlink:headset", headsetView());
     });
     control.start();
     sessionLog({ kind: "control", running: true });
-  } else if (!controlWanted() && control) {
-    control.stop();
-    control = null;
-    service.appHeadset = null;
-    writeSession(null);
-    service.pairing = null;
-    sessionLog({ kind: "control", running: false });
+    // The Library is scanned at NewLink's very first start only; afterwards, when the user asks (Scan again, folders).
+    if (!settings.library.found && hasRuntime()) scanLibrary(); else libraryChanged();
   }
 }
 function setPath(obj, dotted, value) {
@@ -422,8 +617,9 @@ function run(file, args, timeoutMs = 15000) {
 /**
  * Audio devices for the headset microphone. `outputs`: active Windows output devices, named
  * as the driver names them ("Speakers (Realtek(R) Audio)"), for the manual choice. `cable`: the virtual audio cable
- * the driver picks by itself (VB-Audio Virtual Cable first, then Virtual Audio Cable), with `mic`, the recording
- * device apps should then choose. Read from the registry; cached 10 s.
+ * the driver picks by itself (FindVirtualCable: Voicemeeter's spare input, Steam Streaming Microphone, VB-Audio
+ * Virtual Cable, Virtual Audio Cable), with `mic`, the recording device apps should then choose, and `voicemeeter`
+ * when that input must still be routed to a B bus in Voicemeeter. Read from the registry; cached 10 s.
  */
 const AUDIO_DEVICES_SCRIPT = [
   "[Console]::OutputEncoding = [Text.Encoding]::UTF8",
@@ -439,15 +635,25 @@ const AUDIO_DEVICES_SCRIPT = [
 let audioCache = { at: 0, value: null };
 async function audioDevices() {
   if (audioCache.value && Date.now() - audioCache.at < 10000) return audioCache.value;
+  if (!audioReading) audioReading = readAudioDevices().finally(() => { audioReading = null; });
+  return audioReading;
+}
+let audioReading = null;
+async function readAudioDevices() {
   const out = await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", AUDIO_DEVICES_SCRIPT]);
   const lines = out.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
   const list = (k) => lines.filter((l) => l.startsWith(k + "|")).map((l) => l.slice(2));
   const outputs = list("R").sort((a, b) => a.localeCompare(b));
   const inputs = list("C");
+  // Voicemeeter's spare virtual input (Banana: AUX, Potato: VAIO3), never its main one (often Windows' default output).
+  const vm = outputs.find((n) => /Voicemeeter AUX VAIO/i.test(n)) || outputs.find((n) => /Voicemeeter VAIO3/i.test(n));
+  const steam = outputs.some((n) => /Steam Streaming Microphone/i.test(n));   // installed with Steam
   const vb = outputs.some((n) => /VB-Audio Virtual Cable/i.test(n));
   const vac = outputs.find((n) => /Virtual Audio Cable/i.test(n) && !/VB-Audio/i.test(n));
   const value = { outputs, cable: null };
-  if (vb) Object.assign(value, { cable: "VB-Audio Virtual Cable", mic: inputs.find((n) => /^CABLE Output.*VB-Audio Virtual Cable/i.test(n)) || "CABLE Output (VB-Audio Virtual Cable)" });
+  if (vm) Object.assign(value, { cable: vm.replace(/\s*\(.*\)$/, ""), mic: inputs.find((n) => /^Voicemeeter Out B1\b/i.test(n)) || "Voicemeeter Out B1", voicemeeter: true });
+  else if (steam) Object.assign(value, { cable: "Steam Streaming Microphone", mic: inputs.find((n) => /Steam Streaming Microphone/i.test(n)) || "Steam Streaming Microphone" });
+  else if (vb) Object.assign(value, { cable: "VB-Audio Virtual Cable", mic: inputs.find((n) => /^CABLE Output.*VB-Audio Virtual Cable/i.test(n)) || "CABLE Output (VB-Audio Virtual Cable)" });
   else if (vac) Object.assign(value, { cable: "Virtual Audio Cable", mic: inputs.find((n) => n === vac) || vac });
   audioCache = { at: Date.now(), value };
   return value;
@@ -460,9 +666,11 @@ function audioSources() {
       .split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   } catch (_) { return []; }
 }
+let lastProcesses = new Set();
 async function processes() {
   const out = await run("tasklist", ["/FO", "CSV", "/NH"]);
-  return new Set(out.split(/\r?\n/).map((l) => (l.split('","')[0] || "").replace(/^"/, "").toLowerCase()).filter(Boolean));
+  if (!out.trim()) return lastProcesses;   // failed or timed out: not "SteamVR closed"
+  return lastProcesses = new Set(out.split(/\r?\n/).map((l) => (l.split('","')[0] || "").replace(/^"/, "").toLowerCase()).filter(Boolean));
 }
 /** Name of the headset whose profile is in use, as it last reported itself (shown while it is offline). */
 function lastHeadsetName() {
@@ -493,9 +701,11 @@ async function superviseService() {
   const loggerWas = service.loggerRunning;
   service.loggerRunning = loggerProcessIn(p);
   if (loggerWas !== service.loggerRunning) sendToWindow("newlink:logger", loggerState());
-  if (service.leaving) return;
+  // SteamVR closed: the logger's last session and counts changed (once it wrote them).
+  if (vrWas && !service.steamvrRunning) setTimeout(() => sendToWindow("newlink:logger", loggerState()), 5000);
   if (service.enginePending && !service.steamvrRunning) syncEngine();
   syncControl();
+  syncRemote();
   writeSession(service.appHeadset);   // kept fresh while the headset stays connected
   if (vrWas !== service.steamvrRunning) pushSession();
   followHeadsetAudio();
@@ -538,10 +748,13 @@ function appTelemetry() {
 function headsetView() {
   const h = service.appHeadset;
   const tl = appTelemetry();
-  const name = h ? (h.capabilities && h.capabilities.system) || h.name : lastHeadsetName();
+  const name = h ? bestName(h.capabilities && h.capabilities.system, h.capabilities && h.capabilities.model, h.name) : lastHeadsetName();
   const streaming = !!(h && service.steamvrRunning && tl && tl.streaming);
   return {
-    name, model: identify(name).id, live: !!h, connection: null,
+    name, model: identify(name).id, live: !!h, connection: (h && h.link) || null,
+    linkMode: (h && h.linkMode) || null,   // the ways to this PC it may use (headset-control.js LINKS); null: not connected or an older app
+    hotspot: hotspot.status,   // {state, ssid, password, viaWifi}, null when off
+    remote: remote ? remote.status : null,   // remote access: {state, address}, null when off
     // From the NewLink headset app (standard Android APIs, any brand).
     battery: tl ? tl.battery.percent : undefined,
     charging: tl ? !!tl.battery.charging : undefined,
@@ -701,10 +914,12 @@ function registerIpc(win) {
       await syncLogger();
       if (Object.keys(changes).every((k) => k.startsWith("logger."))) return { applied: true, saved: true };   // nothing for the headset
     }
+    if ("hotspot.enabled" in changes) hotspot.set(hotspotWanted());
+    if ("remote.enabled" in changes || "remote.host" in changes) syncRemote("remote.host" in changes);
     // The NewLink driver reads its settings when SteamVR starts.
-    const forEngine = (k) => k.startsWith("engine.") || NEWLINK_KEYS.some((n) => k === n || k.startsWith(n + "."));
+    const forEngine = (k) => k.startsWith("engine.") || k === "remote.mbps" || NEWLINK_KEYS.some((n) => k === n || k.startsWith(n + "."));
     if (!Object.keys(changes).some(forEngine)) return { applied: true, saved: true };   // used by this app only
-    const r = syncEngine();
+    const r = syncEngine({ settingsOnly: true });
     // The volumes also reach a desktop streamer that runs without SteamVR.
     writeStreamLive(engineLiveValues());
     superviseService().catch(() => {});
@@ -725,6 +940,7 @@ function registerIpc(win) {
     if (typeof symbolColor === "string" && /^#[0-9a-f]{6}$/i.test(symbolColor))
       try { win.setTitleBarOverlay({ color: "#00000000", symbolColor, height: 36 }); } catch (_) { /* not supported */ }
   });
+  ipcMain.handle("newlink:set-link-mode", (_e, mode) => !!control && control.setLinkMode(mode));
   ipcMain.handle("newlink:view-profile", (_e, id) => {
     if (typeof id === "string" && profileFile.profiles[id]) viewedProfile = id;
     return profilesReply();
@@ -749,8 +965,8 @@ function registerIpc(win) {
     if (switched) syncEngine();
     return profilesReply();
   });
-  // The code the headset shows, typed by the user (src/service/headset-control.js, enterCode).
-  ipcMain.handle("newlink:pair-code", (_e, code) => ({ ok: !!(control && control.enterCode(code)) }));
+  // The code the headset shows, typed by the user (headset-control.js or, over the Internet, remote-pairing.js: enterCode).
+  ipcMain.handle("newlink:pair-code", (_e, code) => ({ ok: !!((control && control.enterCode(code)) || (remote && remote.enterCode(code))) }));
   // "Forget the headset": its pairing only (the settings stay); it shows a code again the next time it connects.
   ipcMain.handle("newlink:unpair-headset", (_e, id) => {
     const ok = typeof id === "string" && unpairProfile(id);
@@ -831,6 +1047,73 @@ function registerIpc(win) {
     shell.openExternal(url);
     return { opened: true };
   });
+  // The Library tab: { action: "get" | "scan" | "add-folder" | "add-game" | "remove-folder" | "hide" | "remove", ... }.
+  ipcMain.handle("newlink:library", async (_e, a) => {
+    const lib = settings.library;
+    const act = a && a.action;
+    if (act === "scan" && hasRuntime()) await scanLibrary();
+    if (act === "add-folder" || act === "add-game") {
+      const folder = act === "add-folder";
+      const r = await dialog.showOpenDialog(win, folder ? { properties: ["openDirectory"] }
+        : { properties: ["openFile"], filters: [{ name: "Windows", extensions: ["exe"] }] });
+      const picked = !r.canceled && r.filePaths[0];
+      if (!picked) return libraryView();
+      if (folder && !lib.folders.some((f) => f.toLowerCase() === picked.toLowerCase())) lib.folders.push(picked);
+      if (!folder && !lib.games.some((g) => g.exe.toLowerCase() === picked.toLowerCase())) {
+        lib.games.push({ name: path.basename(picked, path.extname(picked)), exe: picked, args: [] });
+      }
+      saveSettings([folder ? "library.folders" : "library.games"]);
+      if (folder) {   // only this folder is scanned: its games join those found before
+        const games = await library.scanFolder(picked).catch(() => []);
+        const ids = new Set(games.map((g) => g.id));
+        settings.library.found = (settings.library.found || []).filter((g) => !ids.has(g.id)).concat(games);
+        saveSettings(["library.found"]);
+        libraryChanged();
+        return Object.assign(libraryView(), { added: games.length });
+      }
+    }
+    if (act === "remove-folder" && typeof a.folder === "string") {
+      lib.folders = lib.folders.filter((f) => f !== a.folder);
+      // Its games leave with it (those found in it, not Steam's).
+      const inside = (g) => g.source === "folder" && g.exe.toLowerCase().startsWith(a.folder.toLowerCase() + path.sep);
+      lib.found = (lib.found || []).filter((g) => !inside(g));
+      saveSettings(["library.folders", "library.found"]);
+    }
+    if (act === "hide" && typeof a.id === "string") {
+      lib.hidden = lib.hidden.filter((h) => h !== a.id).concat(a.hidden ? [a.id] : []);
+      saveSettings(["library.hidden"]);
+    }
+    if (act === "remove" && typeof a.id === "string") {
+      // Added by hand: forgotten; found by a scan: kept out, so that the next scan does not bring it back.
+      if (a.id.startsWith("game:")) lib.games = lib.games.filter((g) => "game:" + g.exe.toLowerCase() !== a.id);
+      else if (!lib.removed.includes(a.id)) lib.removed.push(a.id);
+      saveSettings(["library.games", "library.removed"]);
+    }
+    if (act === "cover-reset" && typeof a.id === "string" && lib.covers[a.id]) {   // back to Steam's cover, or "?"
+      const own = lib.covers[a.id];
+      if (path.dirname(own) === path.join(path.dirname(SETTINGS_FILE), "covers")) fs.rmSync(own, { force: true });
+      delete lib.covers[a.id];
+      saveSettings(["library.covers"]);
+    }
+    if (act === "cover" && typeof a.id === "string") {
+      // The user's own image (PNG or JPEG), copied next to the settings: the original may move or go.
+      const r = await dialog.showOpenDialog(win, { properties: ["openFile"], filters: [{ name: "Images", extensions: ["png", "jpg", "jpeg"] }] });
+      const picked = !r.canceled && r.filePaths[0];
+      if (!picked) return libraryView();
+      if (nativeImage.createFromPath(picked).isEmpty()) return Object.assign(libraryView(), { coverError: true });
+      const dir = path.join(path.dirname(SETTINGS_FILE), "covers");
+      fs.mkdirSync(dir, { recursive: true });
+      const file = path.join(dir, require("crypto").createHash("sha1").update(a.id).digest("hex").slice(0, 16) + "-" + Date.now() +
+        path.extname(picked).toLowerCase());
+      fs.copyFileSync(picked, file);
+      const old = lib.covers[a.id];
+      if (old && path.dirname(old) === dir) fs.rmSync(old, { force: true });
+      lib.covers[a.id] = file;
+      saveSettings(["library.covers"]);
+    }
+    if (act !== "get") libraryChanged();
+    return libraryView();
+  });
   ipcMain.handle("newlink:launch-steamvr", async (_e, opts) => {
     if (service.steamvrRunning) return Object.assign({ restarted: true }, await restartSteamVR());
     return launchSteamVRNow({ restartSteam: !!(opts && opts.restartSteam) });
@@ -842,6 +1125,8 @@ function registerIpc(win) {
     sessionLog({ kind: "close", choice });
     // "all": NewLink and the stream to the headset stop, SteamVR stays open (NewLink can be started again).
     if (choice === "all") setStreamStopped(true);
+    // The desktop streamer ends with NewLink, after its "exit" can be heard: the driver takes the headset back now.
+    else if (desktopProc) setStreamStopped(false);
     if (choice === "restart") app.relaunch({ args: process.argv.slice(1).filter((a) => a !== "--relaunched" && a !== STARTUP_ARG).concat("--relaunched") });
     closeAnswered = true;
     app.quit();
@@ -876,6 +1161,7 @@ if (!gotLock && process.argv.includes("--relaunched")) {
 }
 if (!gotLock) app.quit();
 app.whenReady().then(() => {
+  if (!gotLock) return;   // quitting: the instance already running keeps its files and its window
   protocol.handle("newlink", (req) => {
     const u = new URL(req.url);
     const file = path.normalize(path.join(ROOT, decodeURIComponent(u.pathname)));
@@ -887,6 +1173,7 @@ app.whenReady().then(() => {
   try { saveSettings(); } catch (e) { sessionLog({ kind: "error", where: "saveSettings", message: String(e) }); /* keep the settings in memory */ }
   try { if (removeOldFingersDriver()) sessionLog({ kind: "old-fingers-driver-removed" }); } catch (_) { /* next start */ }
   syncLogger();
+  audioDevices().catch(() => {});   // ready when the window asks for its first state
   processes().then((p) => { service.steamvrRunning = p.has("vrserver.exe"); syncEngine(); }).catch(() => {});
   const win = new BrowserWindow({
     width: 1200, height: 820, minWidth: 820, minHeight: 600, title: APP_INFO.name, backgroundColor: "#eef1fb",
@@ -902,6 +1189,8 @@ app.whenReady().then(() => {
   win.webContents.on("will-navigate", (e, url) => { if (!url.startsWith("newlink://")) e.preventDefault(); });
   registerIpc(win);
   win.loadURL("newlink://app/app/ui/index.html");
+  if (hotspotWanted()) hotspot.set(true);
+  powerMonitor.on("resume", () => { if (hotspotWanted()) hotspot.set(true); });   // the PC's sleep turned it off
   superviseService().catch(() => {});
   // Closing the window asks first: close or restart NewLink and, while SteamVR streams through NewLink's driver
   // (which goes on without this app), whether to stop the stream too.
@@ -924,9 +1213,11 @@ app.on("before-quit", (e) => {
   if (quitting) return;
   e.preventDefault();
   quitting = true;
+  const routerPort = remote ? remote.stop() : null;   // takes its opening on the router back
+  remote = null;
   if (control) { control.stop(); control = null; }
   writeSession(null);
   // The logger closes its current session before exiting; only stopped if NewLink started it.
-  Promise.allSettled([logger.stop()]).finally(() => app.quit());
+  Promise.allSettled([logger.stop(), routerPort, hotspot.set(false)]).finally(() => app.quit());
 });
 app.on("window-all-closed", () => app.quit());

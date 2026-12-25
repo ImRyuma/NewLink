@@ -1,8 +1,15 @@
 #include "scene.h"
 
+#include <EGL/egl.h>
 #include <android/log.h>
 
+#include <algorithm>
+
 #include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <ctime>
+#include <string>
 
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "NewLink", __VA_ARGS__)
 
@@ -15,28 +22,56 @@ void main() {
   ndc = p * 2.0 - 1.0;
   gl_Position = vec4(ndc, 0.0, 1.0);
 })";
-// Linear colours: the swapchain is sRGB. Floor at y = 0 (stage space), grid every 0.8 m fading with distance.
+// Linear colours: the swapchain is sRGB. The PC app's Dark theme as a place: a near-black night, dim ribbons of
+// blue, violet and teal above the horizon, a dark floor at y = 0 (stage space) with a grid every 0.8 m in the accent,
+// fading with distance, and a faint pool of light under the user.
+// The sky goes first into a small picture (DrawSky) that the room reads: computed for every pixel of both eyes, its
+// ribbons took two thirds of the room's GPU time.
+const char* kSkyFs = R"(#version 300 es
+precision highp float;
+uniform float time;   // seconds, wrapped
+in vec2 ndc;          // azimuth / pi, height of the direction
+out vec4 color;
+const vec3 kBg1 = vec3(0.0006, 0.0006, 0.0015), kBg2 = vec3(0.0021, 0.0018, 0.0103);   // #020205, #07061a
+const vec3 kRib1 = vec3(0.012, 0.023, 0.238), kRib2 = vec3(0.044, 0.014, 0.188), kRib3 = vec3(0.003, 0.069, 0.076);
+const float kStep = 6.2831853 / 120.0;   // time wraps every 120 s
+float band(float x, float centre, float width) { float k = (x - centre) / width; return exp(-k * k); }
+void main() {
+  float h = ndc.y, az = ndc.x * 3.14159265;   // whole multiples of az only: no seam behind the user
+  // The ribbons drift and breathe slowly; every speed is a whole multiple of kStep, so the wrap of time is unseen.
+  float t1 = kStep * time, t2 = 2.0 * t1, t3 = 3.0 * t1;
+  vec3 c = mix(kBg2, kBg1, smoothstep(-0.05, 0.7, h));
+  c += mix(kRib1, kRib2, 0.5 + 0.5 * sin(az + 0.8 + t2)) * band(h, 0.20 + 0.07 * sin(2.0 * az + 0.6 - t3), 0.08) * (0.09 + 0.02 * sin(t2));
+  c += mix(kRib2, kRib3, 0.5 + 0.5 * sin(2.0 * az + 1.0 - t3)) * band(h, 0.42 + 0.06 * sin(3.0 * az + 2.1 + t2), 0.06) * (0.06 + 0.015 * sin(t3 + 2.0));
+  c += kRib3 * band(h, 0.62 + 0.05 * sin(az - 1.3 + t3), 0.05) * (0.035 + 0.01 * sin(t1 + 4.0));
+  color = vec4(c + kRib1 * exp(-abs(h) * 14.0) * 0.05, 1.0);   // a glow along the horizon
+})";
 const char* kRoomFs = R"(#version 300 es
 precision highp float;
 uniform vec4 tans;   // tangents: left, right, down, up
 uniform vec4 q;      // eye orientation
 uniform vec3 eye;
+uniform highp sampler2D sky;
 in vec2 ndc;
 out vec4 color;
+const vec3 kBg1 = vec3(0.0006, 0.0006, 0.0015), kRib1 = vec3(0.012, 0.023, 0.238);
+const vec3 kAccent = vec3(0.162, 0.246, 1.0), kAccent2 = vec3(0.337, 0.198, 0.871);     // #7088ff, #9d7bf0
 vec3 rot(vec4 q, vec3 v) { vec3 t = 2.0 * cross(q.xyz, v); return v + q.w * t + cross(q.xyz, t); }
 void main() {
   vec2 s = ndc * 0.5 + 0.5;
   vec3 d = normalize(rot(q, vec3(mix(tans.x, tans.y, s.x), mix(tans.z, tans.w, s.y), -1.0)));
-  vec3 sky = mix(vec3(0.006, 0.007, 0.022), vec3(0.025, 0.020, 0.080), clamp(d.y * 1.4 + 0.35, 0.0, 1.0));
-  vec3 c = sky;
+  vec3 c = texture(sky, vec2(atan(d.x, -d.z) * 0.15915494, d.y * 0.5) + 0.5).rgb;
   if (d.y < -0.002 && eye.y > 0.0) {
     float t = -eye.y / d.y;
-    vec2 g = (eye.xz + t * d.xz) / 0.8;
+    vec2 p = eye.xz + t * d.xz;
+    vec2 g = p / 0.8;
     vec2 w = max(fwidth(g), vec2(1e-4));
     vec2 a = abs(fract(g - 0.5) - 0.5) / w;
     float line = 1.0 - min(min(a.x, a.y), 1.0);
     float fade = exp(-t * 0.12);
-    c = mix(vec3(0.004, 0.005, 0.016), sky, 0.35) + vec3(0.035, 0.050, 0.180) * line * fade;
+    vec2 u = p - eye.xz;
+    vec3 floor_c = mix(kBg1 * 0.6, c, 0.35) + kRib1 * exp(-dot(u, u) * 0.12) * 0.025;
+    c = floor_c + mix(kAccent2, kAccent, fade) * 0.12 * line * fade;
   }
   color = vec4(c, 1.0);
 })";
@@ -54,7 +89,57 @@ const char* kRayFs = R"(#version 300 es
 precision mediump float;
 in float k;
 out vec4 color;
-void main() { float a = mix(0.85, 0.25, k); color = vec4(vec3(0.20, 0.26, 1.0) * a, a); })";
+void main() {   // the accent gradient, #7088ff to #9d7bf0, fading along the ray
+  float a = mix(0.85, 0.25, k);
+  color = vec4(mix(vec3(0.162, 0.246, 1.0), vec3(0.337, 0.198, 0.871), k) * a, a);
+})";
+// Controller models: grip space -> stage (mq, mp) -> eye (eq: the eye's inverse orientation, ep) -> clip, from the
+// view's tangents, near 2 cm, far 20 m. Lit in eye space.
+const char* kModelVs = R"(#version 300 es
+layout(location = 0) in vec3 pos;    // 0.1 mm steps
+layout(location = 1) in vec3 nrm;
+layout(location = 2) in vec2 tc;
+layout(location = 3) in vec4 tint;   // sRGB, a: 1 textured, 0 the tint alone
+uniform vec4 mq, eq;
+uniform vec3 mp, ep;
+uniform vec4 proj;   // 2 / (right - left), 2 / (up - down), their centres
+out vec3 v;          // eye-space position
+out vec3 n;
+out vec3 up;         // the world's up, in eye space
+out vec2 uv;
+out vec4 c;
+vec3 rot(vec4 q, vec3 v) { vec3 t = 2.0 * cross(q.xyz, v); return v + q.w * t + cross(q.xyz, t); }
+void main() {
+  v = rot(eq, mp + rot(mq, pos * 1e-4) - ep);
+  n = rot(eq, rot(mq, nrm));
+  up = rot(eq, vec3(0.0, 1.0, 0.0));
+  uv = tc;
+  c = vec4(pow(tint.rgb, vec3(2.2)), tint.a);
+  const float zn = 0.02, zf = 20.0;
+  gl_Position = vec4(proj.x * (v.x + proj.z * v.z), proj.y * (v.y + proj.w * v.z),
+                     -(zf + zn) / (zf - zn) * v.z - 2.0 * zf * zn / (zf - zn), -v.z);
+})";
+// A key light above the viewer's head, a sky/floor hemisphere ambient, a soft Blinn-Phong highlight and a cool
+// fresnel rim, so that dark plastic still shows its shape. Linear out: the swapchain is sRGB.
+const char* kModelFs = R"(#version 300 es
+precision mediump float;
+uniform sampler2D tex;   // sRGB: sampled linear
+in vec3 v;
+in vec3 n;
+in vec3 up;
+in vec2 uv;
+in vec4 c;
+out vec4 color;
+void main() {
+  vec3 N = normalize(n), V = normalize(-v), U = normalize(up);
+  vec3 L = normalize(V + 1.3 * U + 0.4 * cross(U, V));   // from above, a little to the side
+  vec3 base = mix(c.rgb, texture(tex, uv).rgb, c.a);
+  float nv = max(dot(N, V), 0.0);
+  vec3 ambient = mix(vec3(0.05, 0.05, 0.06), vec3(0.22, 0.24, 0.30), 0.5 + 0.5 * dot(N, U));
+  float spec = pow(max(dot(N, normalize(L + V)), 0.0), 40.0) * 0.22;
+  float rim = pow(1.0 - nv, 4.0) * 0.12;
+  color = vec4(base * (ambient + 0.9 * max(dot(N, L), 0.0)) + spec + rim * vec3(0.55, 0.62, 0.85), 1.0);
+})";
 
 GLuint Program(const char* vs, const char* fs) {
   auto compile = [](GLenum type, const char* src) {
@@ -94,10 +179,190 @@ XrVector3f Rot(const XrQuaternionf& q, const XrVector3f& v) {
 
 bool Scene::Init() {
   room_ = Program(kFullVs, kRoomFs);
+  sky_ = Program(kFullVs, kSkyFs);
+  glGenTextures(1, &sky_tex_);
+  glBindTexture(GL_TEXTURE_2D, sky_tex_);
+  glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA16F, kSkyWidth, kSkyHeight);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  glGenFramebuffers(1, &sky_fbo_);
+  glBindFramebuffer(GL_FRAMEBUFFER, sky_fbo_);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, sky_tex_, 0);
+  if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) LOGE("scene: no picture for the sky, drawn black");
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
   veil_ = Program(kFullVs, kVeilFs);
   ray_ = Program(kRayVs, kRayFs);
+  model_ = Program(kModelVs, kModelFs);
   glGenVertexArrays(1, &vao_);
-  return room_ && veil_ && ray_;
+  GLint n = 0;
+  glGetIntegerv(GL_NUM_EXTENSIONS, &n);
+  for (GLint i = 0; i < n; i++) {
+    const char* e = reinterpret_cast<const char*>(glGetStringi(GL_EXTENSIONS, GLuint(i)));
+    if (!std::strcmp(e, "GL_EXT_texture_filter_anisotropic")) glGetFloatv(0x84FF, &aniso_);   // MAX_TEXTURE_MAX_ANISOTROPY
+    if (!std::strcmp(e, "GL_EXT_multisampled_render_to_texture")) {
+      rbo_ms_ = reinterpret_cast<decltype(rbo_ms_)>(eglGetProcAddress("glRenderbufferStorageMultisampleEXT"));
+      tex_ms_ = reinterpret_cast<decltype(tex_ms_)>(eglGetProcAddress("glFramebufferTexture2DMultisampleEXT"));
+    }
+  }
+  return room_ && veil_ && ray_;   // without model_, no controller is drawn
+}
+
+namespace {
+
+// assets/<name> as one buffer; nullptr when missing.
+AAsset* OpenAsset(AAssetManager* assets, const std::string& name, const uint8_t** data, size_t* size) {
+  AAsset* a = AAssetManager_open(assets, name.c_str(), AASSET_MODE_BUFFER);
+  if (!a) return nullptr;
+  *data = static_cast<const uint8_t*>(AAsset_getBuffer(a));
+  *size = size_t(AAsset_getLength(a));
+  if (!*data) {
+    AAsset_close(a);
+    return nullptr;
+  }
+  return a;
+}
+
+// uint32 width, height, level count, then each level's ETC1 blocks (sRGB), down to 4 texels: 0 when unreadable.
+GLuint LoadTexture(AAssetManager* assets, const std::string& name, float aniso) {
+  const uint8_t* d = nullptr;
+  size_t size = 0;
+  AAsset* a = OpenAsset(assets, name, &d, &size);
+  if (!a) return 0;
+  uint32_t h3[3] = {};
+  if (size >= 12) std::memcpy(h3, d, 12);
+  const uint32_t w = h3[0], h = h3[1], levels = h3[2];
+  size_t need = 12;
+  for (uint32_t l = 0; l < levels && l < 16; l++) need += size_t(std::max(1u, (w >> l) / 4)) * std::max(1u, (h >> l) / 4) * 8;
+  if (size < 12 || !w || !h || w > 4096 || h > 4096 || !levels || levels > 16 || size != need) {
+    LOGE("controller texture %s unreadable", name.c_str());
+    AAsset_close(a);
+    return 0;
+  }
+  GLuint t = 0;
+  glGenTextures(1, &t);
+  glBindTexture(GL_TEXTURE_2D, t);
+  // ETC1 blocks are valid ETC2 ones (core in GLES 3), here decoded as sRGB.
+  glTexStorage2D(GL_TEXTURE_2D, GLsizei(levels), GL_COMPRESSED_SRGB8_ETC2, GLsizei(w), GLsizei(h));
+  size_t at = 12;
+  for (uint32_t l = 0; l < levels; l++) {
+    const GLsizei lw = GLsizei(std::max(1u, w >> l)), lh = GLsizei(std::max(1u, h >> l));
+    const size_t bytes = size_t(std::max(1u, (w >> l) / 4)) * std::max(1u, (h >> l) / 4) * 8;
+    glCompressedTexSubImage2D(GL_TEXTURE_2D, GLint(l), 0, 0, lw, lh, GL_COMPRESSED_SRGB8_ETC2, GLsizei(bytes), d + at);
+    at += bytes;
+  }
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  if (aniso > 0) glTexParameterf(GL_TEXTURE_2D, 0x84FE, std::min(aniso, 4.0f));   // TEXTURE_MAX_ANISOTROPY
+  glBindTexture(GL_TEXTURE_2D, 0);
+  AAsset_close(a);
+  return t;
+}
+
+}  // namespace
+
+bool Scene::LoadControllers(AAssetManager* assets, const char* profile) {
+  for (int side = 0; side < 2; side++) {
+    const std::string base = std::string("controllers/") + profile + (side ? "_right" : "_left");
+    const uint8_t* d = nullptr;
+    size_t size = 0;
+    AAsset* a = OpenAsset(assets, base + ".bin", &d, &size);
+    if (!a) {
+      LOGE("controller model %s.bin missing", base.c_str());
+      return false;
+    }
+    uint32_t nv = 0, ni = 0;
+    if (size >= 8) {
+      std::memcpy(&nv, d, 4);
+      std::memcpy(&ni, d + 4, 4);
+    }
+    const size_t vbytes = size_t(nv) * 20;
+    if (size < 8 || nv > 65535 || size != 8 + vbytes + size_t(ni) * 2) {
+      LOGE("controller model %s.bin unreadable", base.c_str());
+      AAsset_close(a);
+      return false;
+    }
+    Mesh& m = mesh_[side];
+    glGenVertexArrays(1, &m.vao);
+    glGenBuffers(1, &m.vbo);
+    glGenBuffers(1, &m.ibo);
+    glBindVertexArray(m.vao);
+    glBindBuffer(GL_ARRAY_BUFFER, m.vbo);
+    glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(vbytes), d + 8, GL_STATIC_DRAW);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m.ibo);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, GLsizeiptr(ni) * 2, d + 8 + vbytes, GL_STATIC_DRAW);
+    // Vertex (20 bytes): int16 x y z, snorm16 normal, unorm16 u v, uint8 sRGB tint + textured flag.
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_SHORT, GL_FALSE, 20, reinterpret_cast<void*>(0));
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 3, GL_SHORT, GL_TRUE, 20, reinterpret_cast<void*>(6));
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(2, 2, GL_UNSIGNED_SHORT, GL_TRUE, 20, reinterpret_cast<void*>(12));
+    glEnableVertexAttribArray(3);
+    glVertexAttribPointer(3, 4, GL_UNSIGNED_BYTE, GL_TRUE, 20, reinterpret_cast<void*>(16));
+    glBindVertexArray(0);
+    m.count = GLsizei(ni);
+    AAsset_close(a);
+    // Shared by both sides when the same: loaded once.
+    m.tex = LoadTexture(assets, base + ".tex", aniso_);
+    if (!m.tex)
+      m.tex = side && mesh_[0].tex ? mesh_[0].tex
+                                   : LoadTexture(assets, std::string("controllers/") + profile + ".tex", aniso_);
+    if (!m.tex) LOGE("controller texture for %s missing: drawn black", base.c_str());
+  }
+  return model_ != 0;
+}
+
+bool Scene::AttachMultisampled(GLuint texture, GLuint depth, int w, int h) {
+  if (!rbo_ms_ || !tex_ms_) return false;
+  GLint max = 0;
+  glGetIntegerv(0x8D57, &max);   // MAX_SAMPLES_EXT
+  const GLsizei samples = std::min(4, int(max));
+  if (samples < 2) return false;
+  tex_ms_(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0, samples);
+  glBindRenderbuffer(GL_RENDERBUFFER, depth);
+  rbo_ms_(GL_RENDERBUFFER, samples, GL_DEPTH_COMPONENT24, w, h);
+  glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depth);
+  return glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+}
+
+void Scene::DrawController(const XrPosef& eye, const XrFovf& fov, int side, const XrPosef& grip) {
+  const Mesh& m = mesh_[side];
+  if (!m.count || !model_) return;
+  const float tl = std::tan(fov.angleLeft), tr = std::tan(fov.angleRight), td = std::tan(fov.angleDown),
+              tu = std::tan(fov.angleUp);
+  glDisable(GL_BLEND);
+  glEnable(GL_DEPTH_TEST);
+  glUseProgram(model_);
+  const auto& q = grip.orientation;
+  const auto& e = eye.orientation;
+  glUniform4f(glGetUniformLocation(model_, "mq"), q.x, q.y, q.z, q.w);
+  glUniform3f(glGetUniformLocation(model_, "mp"), grip.position.x, grip.position.y, grip.position.z);
+  glUniform4f(glGetUniformLocation(model_, "eq"), -e.x, -e.y, -e.z, e.w);
+  glUniform3f(glGetUniformLocation(model_, "ep"), eye.position.x, eye.position.y, eye.position.z);
+  glUniform4f(glGetUniformLocation(model_, "proj"), 2 / (tr - tl), 2 / (tu - td), (tr + tl) / 2, (tu + td) / 2);
+  glActiveTexture(GL_TEXTURE0);
+  glBindTexture(GL_TEXTURE_2D, m.tex);   // the sampler is unit 0 by default
+  glBindVertexArray(m.vao);
+  glDrawElements(GL_TRIANGLES, m.count, GL_UNSIGNED_SHORT, nullptr);
+  glBindVertexArray(0);
+  glBindTexture(GL_TEXTURE_2D, 0);
+  glDisable(GL_DEPTH_TEST);
+}
+
+void Scene::DrawSky() {
+  glBindFramebuffer(GL_FRAMEBUFFER, sky_fbo_);
+  glViewport(0, 0, kSkyWidth, kSkyHeight);
+  glDisable(GL_BLEND);
+  glUseProgram(sky_);
+  timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  glUniform1f(glGetUniformLocation(sky_, "time"), float(ts.tv_sec % 120) + float(ts.tv_nsec) * 1e-9f);
+  glBindVertexArray(vao_);
+  glDrawArrays(GL_TRIANGLES, 0, 3);
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
 }
 
 void Scene::DrawRoom(const XrPosef& eye, const XrFovf& fov) {
@@ -108,6 +373,8 @@ void Scene::DrawRoom(const XrPosef& eye, const XrFovf& fov) {
   const auto& q = eye.orientation;
   glUniform4f(glGetUniformLocation(room_, "q"), q.x, q.y, q.z, q.w);
   glUniform3f(glGetUniformLocation(room_, "eye"), eye.position.x, eye.position.y, eye.position.z);
+  glActiveTexture(GL_TEXTURE0);
+  glBindTexture(GL_TEXTURE_2D, sky_tex_);   // the sampler is unit 0 by default
   glBindVertexArray(vao_);
   glDrawArrays(GL_TRIANGLES, 0, 3);
 }

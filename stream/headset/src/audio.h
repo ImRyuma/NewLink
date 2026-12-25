@@ -33,6 +33,9 @@ class AudioOut {
   size_t read_ = 0, size_ = 0;  // in frames
   bool playing_ = false;        // false while refilling after an underrun
   std::atomic<bool> restart_{false};
+  // Start and Stop come from the render thread, the restart after a lost device from the network thread (Push).
+  std::recursive_mutex life_mu_;
+  bool wanted_ = false;   // started and not stopped since: only then is it restarted (life_mu_)
 };
 
 class Microphone {

@@ -12,6 +12,11 @@ headset touches. Most steps are a table entry, not new code.
   guarded by its extension. Every profile gets the same bindings (grip and aim poses, trigger value and touch, squeeze,
   thumbstick with click and touch, A/B/X/Y, menu, haptics). If the new controller lacks one of these paths, the
   runtime rejects the whole profile (`bindings for ...: -<error>` in the log): give it its own binding list.
+- **Controller models** (drawn in NewLink's own world: PC list, home screen, desktop, menu): `ControllerModel()`
+  (`src/main.cpp`) picks a mesh and its texture in `assets/controllers`, made from the WebXR Input Profiles by
+  `stream/tools/convert_webxr_controllers.py --headset` (add the profile to `HEADSET_PROFILES`; needs `etc1tool` from
+  the Android SDK's platform-tools). The mesh is drawn at
+  the grip pose; check in the headset that it sits on the real controller.
 - **Face, eye and body tracking**: `src/body_face.cpp` (vendor APIs resolved with `xrGetInstanceProcAddr`).
 - **Manifest**: `AndroidManifest.xml`. Add the vendor's entries next to the others (permissions, `uses-feature`,
   `meta-data`). Entries of other vendors are ignored by each runtime, so never remove one for another.
@@ -67,15 +72,39 @@ headset touches. Most steps are a table entry, not new code.
 | PICO 4, 4 Pro, 4 Ultra, Neo3 | yes | NewLink models | yes | PICO 4 Pro |
 | Meta Quest Pro | controllers (Touch Pro), hands, face (`XR_FB_face_tracking2`), eyes (`XR_FB_eye_tracking_social`), manifest | SteamVR's Touch Pro models | yes | runs immersive, trackers start (not yet worn) |
 | Meta Quest, Quest 2, 3, 3S | controller profiles (Touch, Touch Plus), hands, audio face tracking, manifest | SteamVR's Touch models | yes | no |
-| HTC VIVE Focus 3, XR Elite, Focus Vision | controller profile (Focus 3) | Touch bindings, stand-in model | yes | no |
+| HTC VIVE Focus 3, XR Elite, Focus Vision | controller profile (Focus 3), face and eyes (`XR_HTC_facial_tracking`), velocities from poses, manifest | Touch bindings, SteamVR's Focus 3 models, ALVR's grip offset | yes | no |
 | Samsung Galaxy XR (Android XR) | standard OpenXR only | not yet | yes | no |
 
 Meta Quest Pro (`body_face.cpp`): the face's 70 weights are sent as Meta gives them (`nlp::kFaceFb`), with each
 eye's direction, and NewLink's VRCFaceTracking module maps them to Unified Expressions; the eye tracker also gives the
 foveated encoder its gaze without restarting the app. Left to do for Quest: a stream worn on the headset (face, eyes,
 hands, foveated encoder), and the grip offset of the Touch controllers (`GripToTouchPose()` was measured on PICO's).
-For VIVE: manifest entries, NewLink's own Focus 3 render models, the grip offset, and HTC face
-tracking (`XR_HTC_facial_tracking`). For Galaxy XR: its controller profile and manifest entries.
+For VIVE, written without a headset to check it: HTC's eye and lip trackers are made before `xrBeginSession` and
+never destroyed (destroying one crashes the runtime, found by ALVR), and their 14 eye and 37 lip weights go to the PC as
+they are (`nlp::kFaceHtc`), mapped by NewLink's VRCFaceTracking module; the eye weights also give the foveated encoder
+a gaze. HTC's runtime reports velocities in another frame than the poses, so the headset app works them out from two
+poses 10 ms apart, as ALVR does. The driver moves the controllers' grip 2 cm forward (ALVR's VIVE offset) instead of
+PICO's. The stream activity carries `com.htc.intent.category.VRAPP`. Left to do for VIVE: a run on a headset (library,
+2D window, stream, controllers against the hands, hands, eyes on Focus Vision, face with HTC's tracker) and NewLink's
+own Focus 3 render models, whose placement must be fitted in the headset. For Galaxy XR: its controller profile and manifest entries.
+
+Checked for VIVE (December 2026) against ALVR's client and the Khronos OpenXR Inventory (`htc_vive_focus.json`, the
+only HTC standalone entry: Focus 3):
+- The runtime lists `XR_EXT_hand_tracking`, `XR_EXT_eye_gaze_interaction`, `XR_EXT_performance_settings`,
+  `XR_HTC_facial_tracking`, `XR_HTC_vive_focus3_controller_interaction`, `XR_HTC_hand_interaction`,
+  `XR_HTC_vive_wrist_tracker_interaction`, `XR_HTC_foveation`, `XR_HTC_passthrough`. Not listed:
+  `XR_FB_display_refresh_rate` (the refresh rate comes from `predictedDisplayPeriod`, 90 Hz on all three headsets
+  standalone; Focus Vision's 120 Hz is for its DisplayPort mode only), `XR_EXT_local_floor` (the stage space is used)
+  and every FB / META layer, foveation and passthrough extension.
+- API version 1.0.34 and the Khronos loader, as ALVR on VIVE.
+- Every input NewLink binds exists in the Focus 3 profile (ALVR's button set); `squeeze/touch` does not work there,
+  and NewLink does not bind it. The right controller's menu is the system button.
+- Model names (`ro.product.model`): "VIVE Focus 3", "VIVE XR Series" (XR Elite), "VIVE Focus Vision".
+- Manifest: ALVR marks `wave.feature.handtracking` required; HTC's docs only show `required="true"` and do not say
+  whether `false` still starts the hand service. NewLink keeps `false` until a VIVE run shows hands work.
+- Not yet supported: VIVE Ultimate Trackers (`XR_HTC_vive_xr_tracker_interaction`, beta, XR Elite and Focus 3, with
+  the `wave.feature.tracker` manifest entry) and wrist trackers, so `motionTrackers` stays false for VIVE in
+  `models.js`; HTC passthrough and foveation, which NewLink does not use on any headset.
 
 Apple Vision Pro is recognised by the PC app (`models.js`) but cannot run the headset app: visionOS has no Android or
 OpenXR.

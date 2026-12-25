@@ -86,6 +86,7 @@ struct ServerSettings {
   int nvenc_preset = 1;   // EncoderConfig::nvenc_preset (setting encoderPreset)
   std::string audio_device;  // PC sound for the headset (AudioCapture): "" automatic, "off" none, else output names
                              // separated by '|'
+  bool mic_boost_compensation = true;  // takes off the boost of a virtual cable's recording side (AudioPlayback)
   bool mic_noise_suppression = true;  // NewLink app: the headset's noise suppressor (its echo canceller always runs)
   std::string mic_device;    // output device that plays the headset microphone: "" finds a virtual cable, "off" none
   int headset_volume_pct = 100;  // PC sound sent to the headset, percent
@@ -95,7 +96,7 @@ struct ServerSettings {
   // in PICO's face packet layout: 896-byte packets on 127.0.0.1:face_port, behind a 16-byte header when
   // face_header (protocol 2, port 29765) or bare (protocol 1, port 29763).
   uint32_t tracking = 0;
-  uint32_t face_flags = 0;    // the face part of `tracking` while sending is on (NewLink's face toggle)
+  uint32_t face_flags = 0;    // the face part of `tracking` (kTrackFace, kTrackEyes): what goes to VRCFaceTracking
   bool hand_tracking = false; // a controller put down is replaced by the tracked hand (kTrackHands in `tracking`)
   int hand_smoothing_pct = 30;  // HandSmoother strength, changed live
   bool separate_ring = true;    // SeparateRing on the tracked hands, changed live
@@ -153,6 +154,10 @@ class StreamServer {
   std::string headset_model() const;
   uint64_t headset_generation() const { return headset_gen_.load(); }
   uint64_t tracking_generation() const { return tracking_gen_.load(); }
+  // Waits up to ms for a tracking update newer than `seen`; returns the current generation.
+  uint64_t WaitTracking(uint64_t seen, int ms) const;
+  // Drops the cached views of the applications' textures (they keep the textures alive): when a texture set goes.
+  void ForgetViews();
   // Body joint j (nlp::kBodyJoints, XR_BD_body_tracking order) from the NewLink headset app; not valid when the
   // headset sends none or has not for a while.
   TrackedPose body_joint(int j) const;
@@ -163,6 +168,10 @@ class StreamServer {
   bool hand_mode(int side, TrackedPose* device, HandJointPose* joints) const;
   // The hand devices exist (made when SteamVR starts with hand tracking on): without them there is no hand mode.
   void set_hand_devices(bool on) { hand_devices_ = on; }
+  // The body points NewLink last asked for while SteamVR runs ("waist,knees", empty: none; ApplyLive), and a count
+  // that changes with them: the driver then adds the trackers it lacks and switches off the others.
+  std::string body_trackers() const { std::lock_guard<std::mutex> g(body_mu_); return body_trackers_; }
+  uint64_t body_generation() const { return body_gen_.load(); }
   bool separate_ring() const { return separate_ring_; }
 
   // Encodes and sends one stereo frame. eye[i] are textures on device(), bounds in UV. The pose is the head pose
@@ -177,8 +186,8 @@ class StreamServer {
 
   void Haptic(int side, float amplitude, float duration_s, float frequency);
 
-  // The SteamVR vsync follows the headset's frames.
-  bool frame_sync() const { return s_.frame_sync; }
+  // The SteamVR vsync follows the headset's frames (frameSync, changed live).
+  bool frame_sync() const { return frame_sync_; }
   FramePacer& pacer() { return pacer_; }
   int64_t frame_period_ns() const { return frame_period_ns_.load(); }
 
@@ -225,12 +234,16 @@ class StreamServer {
 
   // Tracking.
   mutable std::mutex track_mu_;
+  mutable std::condition_variable track_cv_;
   TrackedPose head_, ctrl_[2];
   std::array<TrackedPose, nlp::kBodyJoints> body_{};   // under track_mu_
   HandJointPose hand_joints_[2][kTrackedHandJoints];   // under track_mu_
   int64_t hand_received_ns_[2] = {0, 0};               // PC clock of the last sample with that hand tracked
   bool hand_mode_logged_[2] = {false, false};
   std::atomic<bool> hand_devices_{false};
+  mutable std::mutex body_mu_;
+  std::string body_trackers_;   // under body_mu_
+  std::atomic<uint64_t> body_gen_{0};
   HandSmoother hand_smoother_[2];                      // under track_mu_
   std::atomic<int> hand_smoothing_pct_{30};
   std::atomic<bool> separate_ring_{true};
@@ -256,6 +269,7 @@ class StreamServer {
   int64_t last_match_log_ms_ = 0;
   std::atomic<uint64_t> tracking_gen_{0};
   std::string headset_model_;   // under track_mu_
+  std::atomic<bool> vive_{false};   // the headset is an HTC VIVE (its controllers' grip pose differs from PICO's)
   std::atomic<uint64_t> headset_gen_{0};
   std::array<TrackedPose, 128> history_{};  // head poses received, to match the render pose
   // Foveated encoding: gaze samples received (under track_mu_), and the centre zone of each eye's picture now.
@@ -268,6 +282,8 @@ class StreamServer {
   std::atomic<bool> resize_pending_{false};   // pending_* under gpu_mu_
   int pending_encode_size_ = 0, pending_warp_edge_pct_ = 0;
   int fovea_moves_ = 0;   // centre jumps since the last statistics
+  float fovea_goal_[2][2] = {{0.5f, 0.5f}, {0.5f, 0.5f}};   // where the zone glides to (fovea_: where it is now)
+  int64_t fovea_step_ms_ = 0;   // last glide step
   void FoveaFor(const TrackedPose& render, uint8_t out[2][2], bool* moved);
   size_t history_pos_ = 0;
 
@@ -302,6 +318,11 @@ class StreamServer {
     Microsoft::WRL::ComPtr<ID3D11Texture2D> sharp;
     Microsoft::WRL::ComPtr<ID3D11RenderTargetView> sharp_rtv;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> sharp_srv;
+    // Encoded below the rendered size without edge compression: copy scaled across into `across` (encoded width,
+    // rendered height), then down into `scaled`, then sharpened into `scaled_sharp` (ScaleSharpen).
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> across, scaled, scaled_sharp;
+    Microsoft::WRL::ComPtr<ID3D11RenderTargetView> across_rtv, scaled_rtv, scaled_sharp_rtv;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> across_srv, scaled_srv;
     Nv12Converter conv;
     std::unique_ptr<VideoEncoder> enc;
     bool ready = false;
@@ -327,10 +348,18 @@ class StreamServer {
   void DrawWarp(EyePipe& p, float cx, float cy);   // centre zone at (cx, cy), 0.5 without foveated encoding
   Microsoft::WRL::ComPtr<ID3D11Buffer> fovea_cb_;   // the warp's centre zone, per draw
   bool InitSharpen(std::string* err);
-  void DrawSharpen(EyePipe& p, float cx, float cy);   // the sharp zone's centre (edge compression)
-  // With edge compression too: the full-size picture is sharpened into `sharp`, which the warp then squeezes.
+  // Sharpens src (w x h) into dst. Edge compression: the full-size picture, centre of the sharp zone at (cx, cy),
+  // edges kept within their neighbours. Otherwise the picture as encoded, edges overshooting a little (overshoot).
+  void DrawSharpen(ID3D11ShaderResourceView* src, ID3D11RenderTargetView* dst, int w, int h, float cx, float cy,
+                   float overshoot);
+  // Without edge compression, a picture encoded below the rendered size: Lanczos-3, across then down.
+  bool InitScale(std::string* err);
+  void ScaleSharpen(EyePipe& p);
+  Microsoft::WRL::ComPtr<ID3D11PixelShader> scale_across_ps_, scale_down_ps_;
+  Microsoft::WRL::ComPtr<ID3D11Buffer> scale_cb_;
+  void DrawPass(ID3D11PixelShader* ps, ID3D11Buffer* cb, ID3D11ShaderResourceView* src, ID3D11RenderTargetView* dst,
+                int w, int h);
   // Strength of the PC's sharpening before encoding, in percent (0: off): the setting sharpenPercent, else full
-  // strength when the headset asks for it (kInfoSharpenOnPc, PICO's super resolution).
   // strength when the headset asks for it (kInfoSharpenOnPc, PICO's super resolution), or what its menu chose.
   int SharpenPct() const { return s_.sharpen_pct > 0 ? s_.sharpen_pct : headset_sharpen_pct_.load(); }
   bool PcSharpen() const { return SharpenPct() > 0; }
@@ -391,6 +420,7 @@ class StreamServer {
   std::atomic<bool> rate_skip_{false};
   std::atomic<int> rate_skips_{0};
   std::atomic<bool> bitrate_refused_{false};   // logged once
+  std::atomic<bool> frame_sync_{true};
 };
 
 }  // namespace newlink

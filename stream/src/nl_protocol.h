@@ -50,6 +50,7 @@ enum Type : uint8_t {
   kAuthHeadset = 21, // headset -> PC: AuthHeadset
   kAuthConfirm = 22, // PC -> headset: AuthConfirm; the headset then sends HeadsetInfo
   kAudioSettings = 23,  // both ways: AudioSettings, the headset volume and microphone shared by the PC app and the headset menu
+  kKeyPress = 24,    // headset -> PC, desktop mode: KeyPress, a key of the on-screen keyboard (ignored by older PCs)
 };
 
 // The PC's sound volume on the headset and whether the microphone goes to the PC: one setting shown both in the PC
@@ -161,8 +162,10 @@ struct StreamConfig {
 enum SuperResolution : uint32_t { kSrDefault = 0, kSrOff = 1, kSrGsr = 2, kSrNgsr = 3 };
 
 enum TrackingFlags : uint32_t {
-  kTrackFace = 1u << 0,         // face expressions (and the eyes, as expression weights)
-  kTrackEyes = 1u << 1,         // with kTrackFace: the eye weights follow the eye tracker (PICO's hybrid mode)
+  // The face sample (Face) is read while either is asked; the PC sends on only the parts asked (StreamServer::SendFace).
+  kTrackFace = 1u << 0,         // the lower face: mouth, jaw, cheeks, tongue
+  kTrackEyes = 1u << 1,         // the eyes from the eye tracker: gaze, blinks, lids, brows (older headset apps: only
+                                // with kTrackFace)
   kTrackBody = 1u << 2,         // body joints computed from the motion trackers
   kTrackHands = 1u << 3,        // hand joints (XR_EXT_hand_tracking), used while a controller is put down
   kTrackGaze = 1u << 4,         // where the eyes look (XR_EXT_eye_gaze_interaction), for the foveated encoding
@@ -179,6 +182,15 @@ struct Pointer {
   uint32_t buttons;             // PointerButton
   int32_t wheel;                // vertical wheel movement since the last Pointer, in 1/120 of a notch (up > 0)
   int32_t hwheel;               // horizontal (right > 0)
+};
+
+// A key pressed and released, with the modifiers held around it: the PC never holds a key for the headset.
+enum KeyModifier : uint32_t { kKeyShift = 1u << 0, kKeyCtrl = 1u << 1, kKeyAlt = 1u << 2, kKeyWin = 1u << 3 };
+enum KeyCommand : uint32_t { kKeyBackspace = 0x08, kKeyTab = 0x09, kKeyEnter = 0x0D, kKeyEscape = 0x1B,
+                             kKeyLeft = 0x10000, kKeyUp, kKeyRight, kKeyDown, kKeyStart /* Win alone */ };
+struct KeyPress {
+  uint32_t key;                 // KeyCommand, or the character to type (UTF-16, one unit)
+  uint32_t modifiers;           // KeyModifier
 };
 
 enum DesktopCommandKind : uint32_t { kDesktopNextScreen = 1, kDesktopQuit = 2, kDesktopSelectScreen = 3 };
@@ -310,9 +322,13 @@ struct ControllerState {
   float stick_y;
 };
 
+// Tracking::head_flags: flips each time the user asks to recentre the view (the headset menu's button). A flip and
+// not a pulse: no request is lost with a lost message. Older PCs ignore it.
+constexpr uint8_t kHeadRecenter = 1u << 7;
+
 struct Tracking {
   int64_t time;                 // predicted display time the poses are for
-  uint8_t head_flags;           // bit 0: pose valid, bit 1: velocity valid
+  uint8_t head_flags;           // bit 0: pose valid, bit 1: velocity valid, kHeadRecenter
   uint8_t reserved[3];
   float head[7];
   float head_linear_velocity[3];
@@ -324,21 +340,30 @@ struct Tracking {
 //   kFacePico: PICO's 72 weights, ARKit-style names then visemes, in the order PICO's runtime gives them (the order
 //              the VRCFaceTracking module reads, vrcft/NewLinkModule.cs).
 //   kFaceFb:   Meta's 70 weights in XrFaceExpression2FB order (XR_FB_face_tracking2: Meta Quest Pro), then 2 zeros.
+//   kFaceHtc:  HTC's 14 eye weights in XrEyeExpressionHTC order, then its 37 lip weights in XrLipExpressionHTC order
+//              from kFaceHtcLipOffset (XR_HTC_facial_tracking: VIVE with HTC's trackers), then zeros. The flags say
+//              which half is valid.
 // The eye fields came later: a headset that does not send them sends the struct without them (the PC zeroes them).
 constexpr uint32_t kFaceWeights = 72;
 constexpr uint32_t kFaceWeightsFb = 70;
 struct Face {
   int64_t time;                 // headset time of the face sample
   uint32_t source;              // FaceSource
-  uint32_t flags;               // bit 0: valid; bit 1: eye_dir valid; bit 2: the eye weights follow the eye tracker
+  uint32_t flags;               // bit 0: valid; bit 1: eye_dir valid; bit 2: the eye weights follow the eye tracker;
+                                // bit 3: the lip weights are valid (HTC)
   float weights[kFaceWeights];
   float laughing;               // probability, 0..1 (PICO only)
   // Where each eye looks (0 left, 1 right), as a unit direction in the head's space (OpenXR view space: x right, y
   // up, -z ahead), from a per-eye tracker (XR_FB_eye_tracking_social). Valid with flags bit 1.
   float eye_dir[2][3];
 };
-enum FaceSource : uint32_t { kFacePico = 1, kFaceFb = 2 };
-constexpr uint32_t kFaceFlagValid = 1u << 0, kFaceFlagEyeDir = 1u << 1, kFaceFlagEyeWeights = 1u << 2;
+enum FaceSource : uint32_t { kFacePico = 1, kFaceFb = 2, kFaceHtc = 3 };
+constexpr uint32_t kFaceFlagValid = 1u << 0, kFaceFlagEyeDir = 1u << 1, kFaceFlagEyeWeights = 1u << 2,
+                   kFaceFlagLipWeights = 1u << 3;
+constexpr uint32_t kFaceHtcLipOffset = 14;
+// Set by the PC in the packets to VRCFaceTracking (never by the headset): what the packet carries, the other weights
+// being zero. Packets from an older driver have neither and carry both.
+constexpr uint32_t kFaceFlagHasFace = 1u << 4, kFaceFlagHasEyes = 1u << 5;
 // Size of a Face from a headset that sends no eye fields.
 constexpr uint32_t kFaceSizeV1 = 8 + 4 + 4 + kFaceWeights * 4 + 4;
 

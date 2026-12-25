@@ -73,6 +73,11 @@ class D3d12Encoder : public VideoEncoder {
   UINT poc_ = 0;
   int cur_ = 0;          // recon_ index of the picture being made
   bool have_ref_ = false;
+  UINT frames_ = 0;      // since the last key frame
+  // Row based intra refresh: frames in a wave (0: a key frame every 10 s instead), slice height in coding tree rows
+  UINT ir_frames_ = 0, slice_rows_ = 0;
+  bool in_wave_ = false;   // the last encode was part of a wave (still true at the next one: it failed)
+  bool waves_off_ = false; // a wave failed: periodic key frames instead
   // QP map: one signed offset per block of qp_block_ pixels
   UINT qp_block_ = 0, qp_w_ = 0, qp_h_ = 0;
   std::vector<INT8> qp_map_;

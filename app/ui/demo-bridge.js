@@ -8,7 +8,7 @@
   const DEFAULTS = {
     game: {
       resolution: "hd", bitrate: { smooth: 20, sd: 60, hd: 150, ultra: 150, uhd: 150, uhdplus: 150 }, codec: "hevc",
-      sharpenRate: 50, colorMode: "hsv1_4", handTracking: true, adaptiveBitrate: true,
+      sharpenRate: 50, colorMode: "hsv1_4", handTracking: true, adaptiveBitrate: true, frameSync: true,
     },
     lab: { faceTrackingMode: 4, bodyTracking: false },
     bodyPoints: { waist: true, chest: true, hips: false, knees: true, ankles: true, shoulders: false, elbows: false, wrists: false },
@@ -29,7 +29,7 @@
   let demoName = "PICO 4 Pro";
   try { demoName = localStorage.getItem("newlink.demo.headset") || demoName; } catch (_) { /* private mode */ }
   const demoAnalysis = {"version":1,"date":"2026-12-02T12:00:00Z","seconds":81.5,"bitrateMbps":150,"system":{"cpu":"AMD Ryzen 9 7945HX","memoryGB":32,"gpus":[{"name":"NVIDIA GeForce RTX 4070 Laptop GPU","vramMB":7948,"driver":"32.0.16.2140","tested":true}]},"encoders":{"hevc":"NVIDIA HEVC Encoder MFT","h264":"NVIDIA H.264 Encoder MFT","av1":"NVIDIA AV1 Encoder MFT","hevc10bitP010":"ok"},"runs":[{"size":1408,"fps":72,"ok":true,"busyP99Ms":9.91},{"size":1568,"fps":72,"ok":true,"busyP99Ms":10.08},{"size":1792,"fps":72,"ok":true,"busyP99Ms":10.22},{"size":2096,"fps":72,"ok":true,"busyP99Ms":9.99},{"size":2208,"fps":72,"ok":true,"busyP99Ms":10.12},{"size":1408,"fps":90,"ok":true,"busyP99Ms":7.9},{"size":1568,"fps":90,"ok":true,"busyP99Ms":8.55},{"size":1792,"fps":90,"ok":true,"busyP99Ms":8.45},{"size":2096,"fps":90,"ok":true,"busyP99Ms":9.36},{"size":2208,"fps":90,"ok":true,"busyP99Ms":10.09},{"size":1408,"fps":120,"ok":true,"busyP99Ms":6.17},{"size":1568,"fps":120,"ok":true,"busyP99Ms":6.43},{"size":1792,"fps":120,"ok":true,"busyP99Ms":6.91},{"size":2096,"fps":120,"ok":false,"busyP99Ms":8.84},{"size":2208,"fps":120,"ok":false,"error":"skipped (a smaller size already failed)"}],"quality":[{"size":1408,"psnr":45.69,"psnrDark":49.3},{"size":1568,"psnr":43.96,"psnrDark":48.86},{"size":1792,"psnr":42.66,"psnrDark":48.28},{"size":2096,"psnr":40.05,"psnrDark":47.69},{"size":2208,"psnr":39.45,"psnrDark":47.84}]};
-  const headset = { name: demoName, live: true, connection: null, battery: 82, charging: true, steamvr: "running", streaming: true, appConnected: true,
+  const headset = { name: demoName, live: true, connection: null, linkMode: "auto", battery: 82, charging: true, steamvr: "running", streaming: true, appConnected: true,
     telemetry: { battery: { percent: 82, charging: true, tempC: 31.5 }, thermalStatus: 1, wifi: { mhz: 5180, band: "5 GHz", rssiDbm: -52, txMbps: 1201, rxMbps: 864 } } };
   const stats = { fps: 89.6, latencyMs: 31, bitrateMbps: 104, gpu: 62 };
   const walk = (v, step, lo, hi) => Math.min(hi, Math.max(lo, v + (Math.random() - 0.5) * step));
@@ -86,9 +86,9 @@
       save();
       if (profiles.viewed !== profiles.active) return { applied: false, saved: true, reason: "other-profile" };
       if (restartFor.length) return { applied: false, saved: true, savedRestartSteamVR: true, restartFor };
-      const restart = Object.keys(changes).some((k) => k.startsWith("bodyPoints.") && changes[k] === false);
-      return { applied: true, restartSteamVR: restart };
+      return { applied: true };
     },
+    async setLinkMode(mode) { headset.linkMode = mode; headset.connection = mode === "auto" || mode === "wifi" ? null : mode; emit("headset", Object.assign({}, headset)); return true; },
     async viewProfile(id) { if (profiles.headsets.some((h) => h.id === id)) profiles.viewed = id; return reply(); },
     async renameHeadset(a) { const h = profiles.headsets.find((x) => x.id === a.id); h.customName = String(a.name || "").trim().slice(0, 40) || null; return reply(); },
     async mergeHeadsets(a) {
@@ -146,6 +146,13 @@
     demoCloseRequest() { emit("close-request", {}); },
     async setStartWithWindows(on) { await delay(150); startWithWindows = !!on; return { ok: true, enabled: startWithWindows }; },
     async closeApp() { await delay(200); return { ok: true, demo: true }; },
+    async library() {
+      await delay(150);
+      return { scanning: false, runtime: true, folders: ["D:\\VR Games"], games: [
+        { id: "steam:739630", name: "Phasmophobia", cover: "../../assets/icon-128.png", exe: "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Phasmophobia\\Phasmophobia.exe", source: "steam", hidden: false },
+        { id: "steam:1966720", name: "Lethal Company", exe: "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Lethal Company\\Lethal Company.exe", source: "steam", hidden: true },
+      ] };
+    },
     on(ev, cb) { (listeners[ev] = listeners[ev] || []).push(cb); },
   };
 })();

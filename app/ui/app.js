@@ -44,7 +44,7 @@
   }
   const model = () => {
     const p = profs();
-    if (!viewingOther()) return window.NewLinkModels.identify(state.headset && state.headset.name);
+    if (p.viewed === p.active) return window.NewLinkModels.identify(state.headset && state.headset.name);
     const e = entryOf(p.viewed);
     return window.NewLinkModels.identify(e ? modelById(e.modelId) || e.reportedName : null);
   };
@@ -55,6 +55,8 @@
     for (const k of keys.slice(0, -1)) o = o[k] = (o[k] && typeof o[k] === "object") ? o[k] : {};
     o[keys[keys.length - 1]] = value;
   };
+  // Long texts: one sentence per line (shown with white-space: pre-line, app.css). Short ones stay on one line.
+  const sentences = (s) => String(s).length > 110 ? String(s).replace(/([.!?])\s+(?=[A-ZÀ-ÖØ-Þ0-9])/g, "$1\n") : s;
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
 
   // ------------------------------------------------------------ applying changes
@@ -116,7 +118,7 @@
     const ti = el("div", "title", title);
     if (opts.badge) ti.appendChild(el("span", "badge", opts.badge));
     text.appendChild(ti);
-    if (desc) text.appendChild(el("div", "desc", desc));
+    if (desc) text.appendChild(el("div", "desc", sentences(desc)));
     r.appendChild(text);
     if (control) { const c = el("div", "control"); c.appendChild(control); r.appendChild(c); }
     return r;
@@ -129,7 +131,7 @@
     const rows = [toggle("engine.micAuto", t("app.engine.mic.auto"), t("app.engine.mic.auto.desc"))];
     rows[0].querySelector("input").checked = get("engine.micAuto") !== false;  // on unless turned off
     if (get("engine.micAuto") !== false) {
-      if (a.cable) rows.push(row(t("app.engine.mic"), t("app.engine.mic.found", { cable: a.cable, mic: a.mic })));
+      if (a.cable) rows.push(row(t("app.engine.mic"), t(a.voicemeeter ? "app.engine.mic.found.voicemeeter" : "app.engine.mic.found", { cable: a.cable, mic: a.mic })));
       else {
         const b = el("button", "btn subtle", t("app.engine.mic.download"));
         b.type = "button";
@@ -215,7 +217,7 @@
   function dropdown(options, value, ariaLabel, opts = {}) {
     const multi = Array.isArray(value);
     let ticked = multi ? value.map(String) : [], changed = false;
-    const root = el("div", "dd");
+    const root = el("div", opts.menu ? "dd dd-menu" : "dd");
     const btn = el("button", "dd-btn");
     btn.type = "button";
     btn.setAttribute("aria-haspopup", "listbox");
@@ -242,6 +244,11 @@
     const isOn = (x) => (multi ? ticked.includes(String(x.v)) : String(x.v) === val);
     const text = (o) => (o ? o.label + (o.sub ? " · " + o.sub : "") : "");
     const show = () => {
+      if (opts.menu) {   // an action menu: the button keeps its symbol, nothing stays ticked
+        cur.textContent = opts.menu;
+        btn.title = ariaLabel;
+        return;
+      }
       const on = options.filter(isOn);
       cur.textContent = !multi ? text(options.find((x) => String(x.v) === val))
         : on.length === 1 || !opts.count ? on.map(text).join(", ") : opts.count(on.length);
@@ -304,6 +311,7 @@
       }
       close();
       btn.focus();
+      if (opts.menu) { opts.onPick(options[i].v); return; }
       const v = String(options[i].v);
       if (v === val) return;
       val = v;
@@ -356,7 +364,7 @@
   // Default values used by the reset buttons.
   const GAME_DEFAULTS = {
     "game.resolution": "sd", "game.bitrate.smooth": 20, "game.bitrate.sd": 60, "game.bitrate.hd": 100, "game.bitrate.ultra": 150,
-    "game.bitrate.uhd": 150, "game.bitrate.uhdplus": 150, "game.adaptiveBitrate": true, "game.codec": "hevc", "game.tenBit": true,
+    "game.bitrate.uhd": 150, "game.bitrate.uhdplus": 150, "game.adaptiveBitrate": true, "game.frameSync": true, "game.codec": "hevc", "game.tenBit": true,
     "game.sharpenRate": 0, "game.edgeCompression": false, "game.foveated": false, "game.saturation": 140,
     "game.foveaPreset": "balanced", "game.foveaSize": 30, "game.foveaQuality": 25,
     "game.colorMode": "default", "game.superResolutionMode": "ngsr",
@@ -371,13 +379,86 @@
   const RENDER_WIDTH = { smooth: 1728, sd: 1920, hd: 2208, ultra: 2592, uhd: 3120, uhdplus: 3480 };   // resolutions.js
   // The picture sent per eye (engine.js warpEncodeSize): the zone plus the linearly falling sides, at most 2208 px.
   const sentSize = (width, f) => Math.min(2208, Math.ceil(width * (f.size / 100 + (1 - f.size / 100) * (1 + f.quality / 100) / 2) / 16) * 16);
+  // Following the eyes, the borders keep at least 60 % (engine.js FOVEA_GAZE_MIN_QUALITY).
+  const foveaMinQuality = () => (get("game.foveated") ? 60 : 10);
   let foveaAdvancedOpen = false;   // the advanced section stays open across re-renders
+
+  // Preview of the sharp zone and the borders (src/config/fovea-preview.js): a picture drawn here, squeezed and
+  // expanded back as the PC and the headset do for the values chosen, redrawn live while a slider moves.
+  const PREVIEW_SIZE = 480;
+  let previewMips = null;
+  function previewScene() {
+    if (previewMips) return previewMips;
+    const N = PREVIEW_SIZE, c = document.createElement("canvas");
+    c.width = c.height = N;
+    const g = c.getContext("2d"), horizon = N * 0.6;
+    let seed = 7;
+    const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    const sky = g.createLinearGradient(0, 0, 0, horizon);
+    sky.addColorStop(0, "#10153f"); sky.addColorStop(0.55, "#5a4cb4"); sky.addColorStop(1, "#f29a86");
+    g.fillStyle = sky;
+    g.fillRect(0, 0, N, horizon);
+    g.fillStyle = "#fff";
+    for (let i = 0; i < 110; i++) { g.globalAlpha = 0.35 + rnd() * 0.65; g.fillRect(rnd() * N, rnd() * horizon * 0.7, 1, 1); }
+    g.globalAlpha = 1;
+    g.fillStyle = "#ffd9a8";
+    g.beginPath(); g.arc(N * 0.5, horizon, N * 0.1, Math.PI, 0); g.fill();
+    for (const [color, base, amp] of [["#3a2d78", 0.5, 0.09], ["#231b52", 0.56, 0.06]]) {
+      g.fillStyle = color;
+      g.beginPath(); g.moveTo(0, horizon);
+      for (let x = 0; x <= N; x += 8) g.lineTo(x, N * base - Math.abs(Math.sin(x * 0.031 + base * 9) + 0.6 * Math.sin(x * 0.083)) * N * amp);
+      g.lineTo(N, horizon); g.fill();
+    }
+    g.fillStyle = "#0d0f28";
+    g.fillRect(0, horizon, N, N - horizon);
+    g.strokeStyle = "#7c95ff"; g.lineWidth = 1;
+    for (let i = -24; i <= 24; i++) { g.beginPath(); g.moveTo(N / 2, horizon); g.lineTo(N / 2 + i * N * 0.09, N); g.stroke(); }
+    for (let z = 1; z < 30; z++) { const y = horizon + (N - horizon) / (z * 0.45); if (y < N) { g.beginPath(); g.moveTo(0, y + 0.5); g.lineTo(N, y + 0.5); g.stroke(); } }
+    // Signs with small writing, in the middle and towards the edges: where the blur shows first.
+    const u = N / 320;   // the signs drawn for a 320 px picture, scaled
+    g.font = "600 " + 9 * u + "px Segoe UI, sans-serif"; g.textAlign = "center"; g.textBaseline = "middle";
+    for (const [x, y] of [[0.5, 0.5], [0.14, 0.3], [0.86, 0.3], [0.2, 0.8], [0.8, 0.8]]) {
+      g.fillStyle = "rgba(255,255,255,.92)"; g.fillRect(N * x - 30 * u, N * y - 11 * u, 60 * u, 22 * u);
+      g.fillStyle = "#191b2e"; g.fillText("NEWLINK", N * x, N * y - 3 * u); g.fillText("VR 2208", N * x, N * y + 6 * u);
+    }
+    previewMips = window.NewLinkFoveaPreview.mips(Float32Array.from(g.getImageData(0, 0, N, N).data), N);
+    return previewMips;
+  }
+  function foveaPreview(cur, render) {
+    const FP = window.NewLinkFoveaPreview;
+    const canvas = el("canvas");
+    canvas.width = canvas.height = PREVIEW_SIZE;
+    canvas.setAttribute("aria-hidden", "true");
+    const zone = el("div", "fovea-zone");
+    zone.appendChild(el("span", "", t("app.fovea.preview.zone")));
+    const box = el("div", "fovea-preview");
+    box.append(canvas, zone);
+    const legend = el("div", "fovea-legend");
+    const wrap = el("div", "fovea-wrap");
+    wrap.append(box, legend);
+    let values = cur, frame = 0;
+    const draw = () => {
+      frame = 0;
+      const w = FP.fit(sentSize(render, values), render, values.quality, PREVIEW_SIZE);
+      canvas.getContext("2d").putImageData(new ImageData(FP.simulate(previewScene(), w), PREVIEW_SIZE, PREVIEW_SIZE), 0, 0);
+      const z = w ? w.center * 100 : 100;
+      Object.assign(zone.style, { left: (100 - z) / 2 + "%", top: (100 - z) / 2 + "%", width: z + "%", height: z + "%" });
+      legend.textContent = t("app.fovea.preview.legend", { quality: values.quality });
+    };
+    const update = (v) => { values = Object.assign({}, values, v); if (!frame) frame = requestAnimationFrame(draw); };
+    update({});
+    const desc = t("app.fovea.preview.desc") + (get("game.foveated") ? " " + t("app.fovea.preview.gaze") : "");
+    return { row: row(t("app.fovea.preview"), desc, wrap, { stack: true }), update };
+  }
+
   function foveaRows() {
     const preset = (FOVEA_PRESETS[get("game.foveaPreset")] || get("game.foveaPreset") === "custom") ? get("game.foveaPreset") : "balanced";
     const custom = preset === "custom";
-    const cur = custom
+    const minQuality = foveaMinQuality();
+    const base = custom
       ? { size: Number(get("game.foveaSize")) || 30, quality: Number(get("game.foveaQuality")) || 25 }
       : FOVEA_PRESETS[preset];
+    const cur = { size: base.size, quality: Math.max(minQuality, base.quality) };
     const asCustom = (change) => apply(Object.assign({ "game.foveaPreset": "custom", "game.foveaSize": cur.size,
       "game.foveaQuality": cur.quality }, change));
     const render = RENDER_WIDTH[get("game.resolution")] || RENDER_WIDTH.hd;
@@ -395,12 +476,13 @@
     const adv = row(t("app.fovea.advanced"), t("app.fovea.advanced.desc"), toggleBtn);
     // A slider moved in a preset: the preset's values, with this change, become the custom mode.
     const change = (key) => (v) => asCustom({ [key]: v });
+    const preview = foveaPreview(cur, render);
     const sliders = [
       // Shown doubled: 100 % is a zone of half the picture (engine.js FOVEA_SIZE).
       slider("game.foveaSize", 15, 50, 2.5, (v) => Math.round(v * 2) + " %", t("app.streaming.foveaSize"), t("app.streaming.foveaSize.desc"),
-        { value: cur.size, onChange: change("game.foveaSize") }),
-      slider("game.foveaQuality", 10, 70, 5, (v) => v + " %", t("app.streaming.foveaQuality"), t("app.streaming.foveaQuality.desc"),
-        { value: cur.quality, onChange: change("game.foveaQuality") }),
+        { value: cur.size, onChange: change("game.foveaSize"), onInput: (v) => preview.update({ size: v }) }),
+      slider("game.foveaQuality", minQuality, 70, 5, (v) => v + " %", t("app.streaming.foveaQuality"), t("app.streaming.foveaQuality.desc"),
+        { value: cur.quality, onChange: change("game.foveaQuality"), onInput: (v) => preview.update({ quality: v }) }),
     ];
     sliders.forEach((s) => { s.style.display = foveaAdvancedOpen ? "" : "none"; });
     toggleBtn.addEventListener("click", () => {
@@ -409,7 +491,7 @@
       toggleBtn.textContent = t(foveaAdvancedOpen ? "app.fovea.advanced.hide" : "app.fovea.advanced.show");
       toggleBtn.setAttribute("aria-expanded", String(foveaAdvancedOpen));
     });
-    return [pick, sentRow, adv, ...sliders];
+    return [pick, sentRow, adv, ...sliders, preview.row];
   }
 
   // ------------------------------------------------------------ settings tabs
@@ -448,6 +530,11 @@
       (() => {
         const r = toggle("game.adaptiveBitrate", t("app.streaming.adaptiveBitrate"), t("app.streaming.adaptiveBitrate.desc"));
         r.querySelector("input").checked = get("game.adaptiveBitrate") !== false;   // on unless turned off
+        return r;
+      })(),
+      (() => {
+        const r = toggle("game.frameSync", t("app.streaming.frameSync"), t("app.streaming.frameSync.desc"));
+        r.querySelector("input").checked = get("game.frameSync") !== false;   // on unless turned off
         return r;
       })(),
       row(t("app.streaming.codec"), t("app.streaming.codec.desc"), segmented("game.codec", codecs)),
@@ -563,15 +650,21 @@
         ...micRows(),
         micVol,
         toggle("audio.micDenoise", t("app.audio.denoise"), t("app.audio.denoise.newlink.desc")),
-      ] : [row(t("app.engine.mic"), t("app.audio.unsupported"))]),
+        (() => {
+          const r = toggle("audio.micBoostFix", t("app.audio.boostFix"), t("app.audio.boostFix.desc"));
+          r.querySelector("input").checked = get("audio.micBoostFix") !== false;   // on unless turned off
+          return r;
+        })(),
+      ] :[row(t("app.engine.mic"), t("app.audio.unsupported"))]),
       el("p", "note", t("app.audio.newlink.note")),
-      resetButton(t("app.reset.audio"), { "audio.source": "auto", "audio.headsetVolume": 100, "audio.micVolume": 100, "audio.micDenoise": true, "audio.micEnabled": true }),
+      resetButton(t("app.reset.audio"), { "audio.source": "auto", "audio.headsetVolume": 100, "audio.micVolume": 100, "audio.micDenoise": true, "audio.micEnabled": true, "audio.micBoostFix": true }),
     ].filter(Boolean));
   }
 
   let lastUpdate = null;
 
-  const FACE_MODES = [{ v: 0, id: "off" }, { v: 1, id: "face" }, { v: 4, id: "hybrid" }];
+  // Face tracking modes (driver setting faceTracking): what goes to VRCFaceTracking. 1 and 4 are PICO Connect's values.
+  const FACE_MODES = [{ v: 0, id: "off" }, { v: 2, id: "eyes" }, { v: 1, id: "face" }, { v: 4, id: "both" }];
 
   function renderTrackingList(box) {
     box.innerHTML = "";
@@ -583,14 +676,11 @@
     faceRow.appendChild(segmented("lab.faceTrackingMode", FACE_MODES.map((m) => ({ v: m.v, label: t("app.tracking.face." + m.id) })), null, mode));
     const cur = FACE_MODES.find((m) => m.v === mode);
     faceRow.appendChild(el("div", "option-desc", cur ? t("app.tracking.face." + cur.id + ".desc") : ""));
-
-    // The driver sends the face to NewLink's VRCFaceTracking module; this switch stops or resumes it at once (the mode
-    // stays as chosen).
-    const sendRow = toggle("lab.faceTrackingSend", t("app.tracking.face.send"), t("app.tracking.face.send.desc"));
-    sendRow.querySelector("input").checked = get("lab.faceTrackingSend") !== false;   // on unless turned off
-    if (mode === 0) sendRow.style.opacity = ".45";
-    const faceGroup = group(t("app.tracking.face.title"), [sendRow, faceRow, vrcftRow()]);
-    if (!mdl.faceTracking) {
+    // NewLink's VRCFaceTracking module tells VRCFaceTracking what it provides (eyes, expressions) when it loads.
+    // The driver applies the mode at once, also during a game (StreamServer::ApplyLive).
+    faceRow.appendChild(el("div", "option-desc", t("app.tracking.face.restart")));
+    const faceGroup = group(t("app.tracking.face.title"), [faceRow, vrcftRow()]);
+    if (!mdl.faceTracking && !mdl.eyeTracking) {
       faceGroup.querySelector(".list").prepend(el("div", "row unsupported-note", t("app.tracking.face.unsupported", { model: mdl.name || "" })));
     }
     box.append(...[
@@ -636,16 +726,19 @@
 
   // Skeleton points, positions on the 200 x 400 figure. Pairs are switched together.
   const BODY = {
-    shoulders: [[66, 96], [134, 96]], chest: [[100, 124]], elbows: [[52, 152], [148, 152]], waist: [[100, 172]],
-    wrists: [[44, 206], [156, 206]], hips: [[82, 198], [118, 198]], knees: [[86, 270], [114, 270]], ankles: [[90, 348], [110, 348]],
+    // Straight legs 48 apart: neighbouring points stay clear of each other, glow included (index.html draws the limbs).
+    shoulders: [[60, 96], [140, 96]], chest: [[100, 128]], elbows: [[46, 150], [154, 150]], waist: [[100, 168]],
+    wrists: [[38, 204], [162, 204]], hips: [[76, 200], [124, 200]], knees: [[76, 278], [124, 278]], ankles: [[76, 356], [124, 356]],
   };
   const QUICK = { legs: ["waist", "knees", "ankles"], full: Object.keys(BODY), none: [] };
 
   function renderBody() {
+    // PICO Motion Trackers pair only with PICO headsets: the card is hidden for a headset known to lack them (an
+    // unknown headset keeps it).
     const supported = model().motionTrackers;
-    document.querySelector(".body-card").classList.toggle("unsupported", !supported);
-    $("bodySwitch").disabled = !supported;
-    const on = supported && !!get("lab.bodyTracking");
+    document.querySelector(".body-card").hidden = !supported;
+    if (!supported) return;
+    const on = !!get("lab.bodyTracking");
     $("bodySwitch").checked = on;
     $("bodyWrap").classList.toggle("off", !on);
     for (const b of document.querySelectorAll("#bodyQuick button")) b.disabled = !on;
@@ -675,7 +768,6 @@
     st.append(document.createTextNode(t("app.tracking.body.newlink")));
     st.appendChild(el("br"));
     st.append(document.createTextNode(active.length ? active.map((a) => t("app.body." + a)).join(" · ") : t("app.tracking.body.nopoints")));
-    if (!supported) st.textContent = t("app.tracking.body.unsupported");
   }
 
   // The window's theme (kept in this window's storage), in Settings, General and in the getting-started guide.
@@ -713,6 +805,58 @@
     return label;
   }
 
+  // Home: how the headset reaches this PC, automatic or one way only. The headset keeps the choice (its own screen has
+  // the same one), so it only changes here while it is connected.
+  function renderLinkMode(h) {
+    const box = $("linkMode"), key = [h.linkMode, h.connection, !!h.live, lang].join();
+    if (box.dataset.key === key) return;
+    box.dataset.key = key;
+    box.innerHTML = "";
+    if (h.live && !h.linkMode) return;   // an older headset app
+    const names = { auto: "app.link.auto", usb: "app.home.link.cable", hotspot: "app.home.link.hotspot", wifi: "app.link.wifi", internet: "app.link.internet" };
+    const pick = segmented("", Object.keys(names).map((v) => ({ v, label: t(names[v]), disabled: !h.live, title: t("app.link.offline") })), async (v) => {
+      if (v === h.linkMode) return;
+      if (v !== "auto" && v !== (h.connection || "wifi") && !(await ask(t("app.link.confirm", { link: t(names[v]) })))) return;
+      if (!(await api.setLinkMode(v))) toast(t("app.link.offline"));
+    }, h.linkMode || "");
+    const now = !h.live ? t("app.link.offline") : t("app.link.now", { link: t(names[h.connection || "wifi"]) });
+    box.appendChild(group("", [row(t("app.link.title"), now, pick, { stack: true })]));
+  }
+
+  // The PC's own Wi-Fi for the headset (src/service/hotspot.js): the name and password to enter in the headset.
+  function hotspotRows() {
+    const st = (state.headset || {}).hotspot;
+    const rows = [toggle("hotspot.enabled", t("app.hotspot.enable"), t("app.hotspot.enable.desc"))];
+    if (!get("hotspot.enabled")) return rows;
+    const on = st && st.state === "on";
+    rows.push(row(t("app.hotspot.state"), t("app.hotspot.state." + ((st && st.state) || "starting"))));
+    if (on) {
+      rows.push(row(t("app.hotspot.name"), "", el("b", "", st.ssid)), row(t("app.hotspot.password"), "", el("b", "", st.password)));
+      if (st.viaWifi) rows.push(row(t("app.hotspot.shared"), t("app.hotspot.shared.desc")));
+    }
+    return rows;
+  }
+
+  // Remote access (src/service/remote-link.js): off by default, it opens a port on the home router.
+  function remoteRows() {
+    const st = (state.headset || {}).remote;
+    const rows = [toggle("remote.enabled", t("app.remote.enable"), t("app.remote.enable.desc"))];
+    if (!get("remote.enabled")) return rows;
+    rows.push(row(t("app.remote.state"), t("app.remote.state." + ((st && st.state) || "starting"), { address: (st && st.address) || "" })));
+    const host = el("input", "text-input");
+    host.type = "text"; host.maxLength = 90; host.value = get("remote.host") || ""; host.placeholder = t("app.remote.host.auto");
+    host.setAttribute("aria-label", t("app.remote.host"));
+    host.addEventListener("change", () => {
+      const v = host.value.trim();
+      if (v && !/^[A-Za-z0-9.-]+$/.test(v)) { toast(t("app.remote.host.bad")); return; }
+      apply({ "remote.host": v });
+    });
+    rows.push(row(t("app.remote.host"), t("app.remote.host.desc"), host));
+    rows.push(row(t("app.remote.mbps"), t("app.remote.mbps.desc"),
+      segmented("remote.mbps", [15, 30, 50, 80].map((v) => ({ v, label: v + " Mb/s" })), null, get("remote.mbps") || 30)));
+    return rows;
+  }
+
   function renderGeneral(panel) {
     const langRow = select("general.uiLanguage", LANGS.map((l) => ({ v: l, label: (l === lang ? L : names[l] || {})["language.name"] || l })), t("app.general.language"), "", (v) => setLanguage(v));
     langRow.querySelector(".dd").value = lang;
@@ -721,6 +865,7 @@
       row(t("app.general.theme"), "", themeChoices()),
       row(t("app.general.startup"), t("app.general.startup.desc"), startupSwitch()),
     ]));
+    panel.append(group(t("app.hotspot.title"), hotspotRows()), group(t("app.remote.title"), remoteRows()));
     // How NewLink starts SteamVR (src/service/steamvr.js): through Steam (its usual interface) or SteamVR's launcher.
     const launch = get("steamvr.launchMode") === "direct" ? "direct" : "steam";
     const launchRow = row(t("app.steamvr.launch"), "", null, { stack: true });
@@ -892,6 +1037,8 @@
     diagBusy = true;
     try { diag = await api.diagnostics(); } catch (e) { diag = { error: e.message || String(e) }; }
     diagBusy = false;
+    // No hybrid graphics found: the start-up check is not repeated for a week (runAtStart).
+    if (diag && diag.findings && !diag.findings.some((x) => x.id === "hybridGpu")) store.set("gpuCleanAt", Date.now());
     if (page === "settings" && tab === "diagnostics") renderSettings();
     renderGpuBanner();
   }
@@ -903,7 +1050,7 @@
     if (banner.hidden) return;
     banner.innerHTML = "";
     const text = el("div", "");
-    text.append(el("b", "", t(f.key, f.vars)), el("div", "", t(f.key + ".desc", f.vars)));
+    text.append(el("b", "", t(f.key, f.vars)), el("div", "desc", sentences(t(f.key + ".desc", f.vars))));
     const hide = el("button", "btn subtle", t("app.diag.ignore"));
     hide.type = "button";
     hide.addEventListener("click", () => {
@@ -1036,7 +1183,7 @@
     const p = get("game.foveaPreset");
     const f = p === "custom" ? { size: Number(get("game.foveaSize")) || 30, quality: Number(get("game.foveaQuality")) || 25 }
       : FOVEA_PRESETS[p] || FOVEA_PRESETS.balanced;
-    return sentSize(width, f);
+    return sentSize(width, { size: f.size, quality: Math.max(foveaMinQuality(), f.quality) });
   }
   const perfPresets = () => Object.fromEntries(RES.map(([id, w]) => [id, { width: w }]));
   const perfNum = (v) => Number(v).toLocaleString(document.documentElement.lang || "en", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
@@ -1161,6 +1308,8 @@
     { id: "welcome" },
     { id: "theme" },     // choices in the card: the window's theme
     { id: "startup" },   // and whether NewLink starts with Windows
+    { id: "audio" },     // the PC sound sent to the headset and where its microphone goes: automatic (the default)
+                         // or devices picked by hand
     { id: "nav", target: "#nav" },
     { id: "headset", page: "home", target: ".hero" },
     { id: "tiles", page: "home", target: "#tiles" },
@@ -1188,6 +1337,7 @@
   function closeGuide(completed) {
     if (guideStep < 0) return;
     guideStep = -1;
+    guideRefill = null;
     clearInterval(guideTimer);
     $("guide").hidden = true;
     document.querySelector(".stage").inert = false;
@@ -1228,6 +1378,13 @@
     extra.replaceChildren();
     if (step.id === "theme") { const fill = () => extra.replaceChildren(themeChoices(fill)); fill(); }
     if (step.id === "startup") extra.appendChild(row(t("app.general.startup"), "", startupSwitch()));
+    // The Audio tab's sound source and microphone rows, redrawn by renderAll after a change (a choice between
+    // automatic and by hand swaps the rows).
+    guideRefill = step.id !== "audio" ? null : () => {
+      extra.replaceChildren(group(t("app.audio.headset.title"), sourceRows()), group(t("app.audio.mic.title"), micRows()));
+    };
+    if (guideRefill) guideRefill();
+    $("guideCard").classList.toggle("wide", step.id === "audio");
     extra.hidden = !extra.childElementCount;
     $("guideSkip").textContent = t(last ? "app.guide.perf.later" : "app.guide.skip");
     $("guideBack").textContent = t("app.guide.back");
@@ -1350,7 +1507,7 @@
       const b = el("button", "preset hoverable" + (p.id === current ? " on" : ""));
       b.type = "button";
       const s = p.settings;
-      b.append(el("div", "name", t("preset." + p.base + ".name")), el("div", "desc", t(p.key + ".description")));
+      b.append(el("div", "name", t("preset." + p.base + ".name")), el("div", "desc", sentences(t(p.key + ".description"))));
       const chips = el("div", "chips");
       const res = s["game.resolution"];
       chips.append(el("span", "chip", t("app.res." + res) + " · " + s["game.bitrate." + res] + " Mb/s"),
@@ -1580,12 +1737,14 @@
       if (tl.wifi && !h.connection) add(t("app.home.link"), "Wi-Fi · " + tl.wifi.band + (tl.wifi.rssiDbm ? " · " + tl.wifi.rssiDbm + " dBm" : ""));
       if (tl.thermalStatus !== null && tl.thermalStatus !== undefined) add(t("app.home.heat"), t("app.home.heat." + Math.min(6, tl.thermalStatus)));
     };
-    if (h.connection) add(t("app.home.link"), (h.connection === "wifi" ? "Wi-Fi" : "USB") + (h.band ? " · " + h.band : ""));
+    if (h.connection) add(t("app.home.link"), (h.connection === "internet" ? "Internet" : h.connection === "usb" ? t("app.home.link.cable") : h.connection === "hotspot" ? t("app.home.link.hotspot") : "Wi-Fi") + (h.band ? " · " + h.band : ""));
     addTelemetry();
+    renderLinkMode(h);
     add("SteamVR", t("app.home.steamvr." + (h.steamvr || "stopped")));
     const batt = Number(h.battery);
     $("battRing").style.strokeDashoffset = String(113.1 * (1 - (Number.isFinite(batt) ? batt : 0) / 100));
-    $("battText").textContent = Number.isFinite(batt) ? batt + "%" + (h.charging ? "⚡" : "") : "—";
+    $("battText").textContent = Number.isFinite(batt) ? batt + "%" : "—";
+    $("battery").classList.toggle("charging", Number.isFinite(batt) && !!h.charging);   // bolt badge outside the ring (app.css)
     // NewLink's driver does not need the headset to start SteamVR: it waits for it.
     $("steamvrBtn").textContent = t(h.steamvr === "running" ? "app.home.restartSteamVR" : "app.home.launchSteamVR");
     if (h.steamvr !== "running") $("restartBanner").hidden = true;   // the next start takes everything
@@ -1643,8 +1802,66 @@
     }
   }
 
+  // ------------------------------------------------------------ Library (src/service/library.js)
+  function libraryAct(a) {
+    return Promise.resolve(api.library && api.library(a)).then((v) => {
+      if (v) setLibrary(v);
+      return v;
+    }).catch((e) => toast(t("app.toast.error", { msg: e.message || e })));
+  }
+  // Without the OpenXR runtime (an app built without build-app.ps1 -OpenXR), the Library tab is hidden.
+  function setLibrary(v) {
+    state.library = v;
+    document.querySelector('#nav .tab[data-page="library"]').hidden = v.runtime === false;
+    if (page === "library") { if (v.runtime === false) showPage("home"); else renderLibrary(); }
+  }
+  function renderLibrary() {
+    const lib = state.library;
+    const box = $("libraryList");
+    box.innerHTML = "";
+    if (!lib) return;
+    const button = (label, fn) => { const b = el("button", "btn subtle", label); b.type = "button"; b.addEventListener("click", fn); return b; };
+    if (lib.runtime === false) box.appendChild(el("div", "banner", t("app.library.noRuntime")));
+    const rows = lib.games.map((g) => {
+      // ⋯: hide or show it in the headset, take it out of the Library, change its image.
+      const control = dropdown([
+        { v: "hide", label: t(g.hidden ? "app.library.show" : "app.library.hide") },
+        { v: "cover", label: t("app.library.cover") },
+        g.ownCover ? { v: "cover-reset", label: t("app.library.coverReset") } : null,
+        { v: "remove", label: t("app.library.removeGame") },
+      ].filter(Boolean), "", t("app.library.options", { name: g.name }), { menu: "⋯", onPick: async (v) => {
+        if (v === "hide") return libraryAct({ action: "hide", id: g.id, hidden: !g.hidden });
+        if (v === "cover-reset") return libraryAct({ action: "cover-reset", id: g.id });
+        if (v === "remove") { if (await ask(t("app.library.removeConfirm", { name: g.name }))) libraryAct({ action: "remove", id: g.id }); return; }
+        const r = await libraryAct({ action: "cover", id: g.id });
+        if (r && r.coverError) toast(t("app.library.coverError"));
+      } });
+      const r = row(g.name, g.exe + (g.hidden ? " · " + t("app.library.hidden") : ""), control, { badge: t("app.library.source." + g.source) });
+      if (g.hidden) r.classList.add("library-hidden");
+      // Its cover (Steam's), or a question mark like in the headset.
+      let cover;
+      if (g.cover) { cover = el("img", "library-cover"); cover.src = g.cover; cover.alt = ""; }
+      else cover = el("div", "library-cover none", "?");
+      r.prepend(cover);
+      return r;
+    });
+    if (!rows.length) rows.push(row(t(lib.scanning ? "app.library.scanning" : "app.library.empty"), ""));
+    box.appendChild(group(t("app.library.games") + (lib.scanning && lib.games.length ? " · " + t("app.library.scanning") : ""), rows));
+    if (lib.folders.length) {
+      box.appendChild(group(t("app.library.folders"), lib.folders.map((f) =>
+        row(f, "", button(t("app.library.remove"), () => libraryAct({ action: "remove-folder", folder: f }))))));
+    }
+  }
+  $("libAddFolder").addEventListener("click", async () => {
+    const v = await libraryAct({ action: "add-folder" });
+    if (v && v.added !== undefined) toast(t("app.library.added", { n: v.added }));
+  });
+  $("libAddGame").addEventListener("click", () => libraryAct({ action: "add-game" }));
+  $("libScan").addEventListener("click", () => libraryAct({ action: "scan" }));
+
   // ------------------------------------------------------------ navigation and global rendering
   function showPage(p) {
+    if (p === "library") libraryAct({ action: "get" });
     page = p;
     for (const b of document.querySelectorAll("#nav .tab")) {
       if (b.dataset.page === p) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
@@ -1656,7 +1873,7 @@
 
   function renderAll() {
     renderGpuBanner();
-    for (const e of document.querySelectorAll("[data-i18n]")) e.textContent = t(e.dataset.i18n);
+    for (const e of document.querySelectorAll("[data-i18n]")) e.textContent = e.matches(".sub, .note") ? sentences(t(e.dataset.i18n)) : t(e.dataset.i18n);
     $("pageTitle").textContent = t("app.nav." + page);
     $("demoPill").hidden = !api.demo;
     $("guideBtn").title = t("app.guide.open");
@@ -1665,7 +1882,11 @@
     if (page === "home") { renderTiles(); renderPresets(); }
     if (page === "settings") renderSettings();
     if (page === "logger") renderLogger();
+    if (page === "library") renderLibrary();
+    if (guideRefill) guideRefill();   // the guide's Audio step shows the same settings
   }
+  // Redraws the getting-started guide's step content, set while that step is open (a var: renderAll can run first).
+  var guideRefill = null;
 
   function applyTheme() {
     // Themes renamed on 2026-11-28: the old "dark" is now "aurora", the old "midnight" is now "dark".
@@ -1700,6 +1921,8 @@
   document.getElementById("settingsTabs").addEventListener("click", (e) => {
     const b = e.target.closest("button"); if (!b) return;
     tab = b.dataset.tab; store.set("tab", tab); renderSettings();
+    // Devices installed or plugged in since NewLink started show when the tab opens.
+    if (tab === "audio") api.getState().then((s) => { state.audio = s.audio; if (page === "settings" && tab === "audio") renderSettings(); }).catch(() => {});
   });
   $("bodySwitch").addEventListener("change", (e) => apply({ "lab.bodyTracking": e.target.checked }));
   $("bodyQuick").addEventListener("click", (e) => {
@@ -1715,6 +1938,12 @@
     return true;
   };
   $("steamvrBtn").addEventListener("click", async () => {
+    const btn = $("steamvrBtn");
+    if (btn.dataset.busy) return;   // a restart takes up to 20 s: a second click would start a second one
+    btn.dataset.busy = "1";
+    try { await launchSteamVR(); } catch (e) { toast(t("app.toast.error", { msg: e.message || e })); } finally { delete btn.dataset.busy; }
+  });
+  async function launchSteamVR() {
     let r = await api.launchSteamVR();
     // Steam still believes SteamVR runs (a Steam bug): it ignores the request until Steam restarts.
     // With the auto relaunch option on, Steam restarts without asking, unless a Steam game would be closed.
@@ -1726,8 +1955,8 @@
     }
     if (r && r.reason && r.reason.startsWith("steam-")) return toast(t("app.steamvr.steamFailed"));
     if (r && (r.reason === "driver-off" || r.reason === "driver-safe-mode")) return toast(t(r.reason === "driver-off" ? "app.driver.off" : "app.driver.safeMode"));
-    if (!notYet(r)) toast(t(r.restarted ? "app.toast.steamvrRestarted" : "app.toast.steamvr"));
-  });
+    if (!notYet(r)) toast(t(r && r.restarted ? "app.toast.steamvrRestarted" : "app.toast.steamvr"));
+  }
   $("viewerBtn").addEventListener("click", async () => {
     const r = await api.openViewer();
     if (r && r.opened === false) toast(t(r.reason === "demo" ? "app.logger.demo" : r.reason === "not-installed" ? "app.logger.notInstalled" : "app.logger.notRunning"));
@@ -1751,8 +1980,13 @@
     for (const k of Object.keys(history)) { if (Number.isFinite(s[k])) { history[k].push(s[k]); if (history[k].length > 60) history[k].shift(); } }
     if (page === "home") renderTiles();
   });
-  api.on("headset", (h) => { state.headset = h; renderHeadset(); if (page === "home") renderTiles(); });
+  api.on("headset", (h) => {
+    const links = (x) => JSON.stringify([(x || {}).remote, (x || {}).hotspot]), were = links(state.headset);
+    state.headset = h; renderHeadset(); if (page === "home") renderTiles();
+    if (page === "settings" && tab === "general" && links(h) !== were) renderSettings();
+  });
   api.on("logger", (lg) => { state.logger = lg; if (page === "logger") renderLogger(); });
+  api.on("library", setLibrary);
   // Closing the window: close or restart NewLink; while SteamVR streams through NewLink's driver, also whether the
   // stream stops (close everything) or goes on (only the app).
   api.on("close-request", (req) => {
@@ -1787,7 +2021,7 @@
     if (!req) { box.hidden = true; return; }
     if (pairDismissed && !force) return;
     pairDismissed = false;
-    $("pairBody").textContent = t("app.pair.body", { name: req.name || "?" });
+    $("pairBody").textContent = t(req.internet ? "app.pair.body.internet" : "app.pair.body", { name: req.name || "?" });
     $("pairCode").setAttribute("aria-label", t("app.pair.code"));
     const err = $("pairError");
     err.hidden = req.state !== "wrong" && req.state !== "new-code";
@@ -1815,6 +2049,7 @@
   $("pairDialog").addEventListener("keydown", (e) => { if (e.key === "Escape") $("pairLater").click(); });
   api.on("pairing", (p) => {
     state.pairing = p.request;
+    if (p.state === "paired" || p.state === "ended") pairDismissed = false;   // "Later" was for that request only
     if (p.state === "paired") { $("pairDialog").hidden = true; toast(t("app.pair.done", { name: p.name || "" })); }
     else if (p.state === "ended") $("pairDialog").hidden = true;
     else openPairing(p.state === "new-code");
@@ -1848,8 +2083,12 @@
     const auto = LANGS.find((l) => l.toLowerCase().split("-")[0] === nav.split("-")[0]) || "en";
     await setLanguage(store.get("lang", auto));
     showPage(store.get("page", "home"));
+    libraryAct({ action: "get" });   // shows or hides the Library tab
     if (state.pairing) openPairing(true);
-    runDiagnostics();   // in the background: the home screen warns about hybrid graphics (renderGpuBanner)
+    // In the background, for the home screen's hybrid graphics warning (renderGpuBanner). The check takes several
+    // seconds of PowerShell: not at every start once the warning is hidden or the PC was found without hybrid graphics
+    // (the Diagnostics tab still runs it when opened).
+    if (!store.get("diagIgnored", []).includes("hybridGpu") && Date.now() - store.get("gpuCleanAt", 0) > 7 * 86400e3) runDiagnostics();
     // First start after a fresh install: the getting-started guide, which ends with the performance analysis;
     // otherwise the analysis alone is offered once.
     if (GUIDE.shouldShow(state.settings)) openGuide(); else offerPerformance();

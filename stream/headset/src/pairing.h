@@ -18,6 +18,8 @@ class Pairing {
   void Init(const std::string& files_dir);
   Id headset_id();
   bool Find(const Id& pc, Key* key);
+  std::string Name(const Id& pc);    // empty when it is not paired
+  std::vector<uint8_t> Keys();       // of every paired PC: 16 bytes of id, 32 of key
   void Store(const Id& pc, const Key& key, const std::string& name);   // replaces an older key for that PC
   void Remove(const Id& pc);
   // Counts the keys removed, so the stream (net.cpp) checks its PC only when one went.

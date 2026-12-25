@@ -36,7 +36,7 @@ class LiveStats {
   async readGpu() {
     if (this.hasNvidiaSmi === false) return NaN;
     const out = await run("nvidia-smi", ["--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"]);
-    this.hasNvidiaSmi = out !== "";
+    if (this.hasNvidiaSmi === null) this.hasNvidiaSmi = out !== "";   // one slow answer later does not end it
     const v = parseFloat(out);
     return Number.isFinite(v) ? v : NaN;
   }
@@ -46,7 +46,7 @@ class LiveStats {
     this.busy = true;
     try {
       const h = this.headset() || {};
-      const ip = /^\d{1,3}(\.\d{1,3}){3}$/.test(h.address || "") ? h.address : null;
+      const ip = /^\d{1,3}(\.\d{1,3}){3}$/.test(h.address || "") && !h.address.startsWith("127.") ? h.address : null;   // 127.: remote-link.js, not the headset
       const [ping, gpu] = await Promise.all([
         ip ? run("ping", ["-n", "1", "-w", "1000", ip], 3000).then(parsePing) : NaN,
         this.readGpu(),

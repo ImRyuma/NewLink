@@ -84,20 +84,42 @@ class LoggerControl {
     fs.renameSync(tmp, file);
   }
 
-  /** Starts recording unless a logger already runs (then it is left alone). */
+  /** Process id of the logger NewLink started, kept in a file: it outlives a NewLink that crashed or was ended. */
+  markerFile() { return path.join(this.dataDir(), "started-by-newlink.txt"); }
+  /** True when the logger NewLink started earlier (its marker) still runs. */
+  startedEarlier() {
+    try {
+      const pid = Number(fs.readFileSync(this.markerFile(), "utf8"));
+      if (!Number.isInteger(pid) || pid <= 0) return false;
+      process.kill(pid, 0);   // throws when no such process
+      return true;
+    } catch (_) { return false; }
+  }
+
+  /**
+   * Starts recording unless a logger already runs: one started by the user is left alone, one NewLink started
+   * before it crashed or was ended is NewLink's again (it stops with the switch and with NewLink).
+   */
   async start() {
     const exe = this.exe();
     if (!exe) return { ok: false, reason: "not-installed" };
-    if (await this.isRunning()) return { ok: true, already: true };
-    spawn(exe, [], { detached: true, stdio: "ignore", windowsHide: true, cwd: path.dirname(exe) }).unref();
+    if (await this.isRunning()) {
+      if (this.startedEarlier()) this.started = true;
+      return { ok: true, already: true };
+    }
+    const child = spawn(exe, [], { detached: true, stdio: "ignore", windowsHide: true, cwd: path.dirname(exe) });
+    child.unref();
     this.started = true;
+    try { fs.mkdirSync(this.dataDir(), { recursive: true }); fs.writeFileSync(this.markerFile(), String(child.pid || "")); } catch (_) { /* only the takeover after a crash is lost */ }
     return { ok: true };
   }
 
   /** Stops the logger only if NewLink started it; it closes the current session first. */
   async stop() {
-    if (!this.started) return { ok: true, skipped: true };
+    // Switched off right after a NewLink that crashed: start() never ran, the marker alone says whose logger it is.
+    if (!this.started && !((await this.isRunning()) && this.startedEarlier())) return { ok: true, skipped: true };
     this.started = false;
+    try { fs.unlinkSync(this.markerFile()); } catch (_) { /* none */ }
     await new Promise((resolve) => execFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", STOP_SCRIPT],
       { windowsHide: true, timeout: 10000 }, () => resolve()));
     return { ok: true };

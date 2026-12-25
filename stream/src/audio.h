@@ -26,8 +26,11 @@ inline void ScaleVolume(const int16_t* in, int16_t* out, size_t samples, int per
   }
 }
 
-// Input side of a virtual audio cable for the headset microphone: VB-Audio Virtual Cable ("CABLE Input") or
-// Virtual Audio Cable ("Line 1"). Empty if none is installed.
+// Output the headset microphone is played into, in this order: Voicemeeter's spare virtual input ("Voicemeeter AUX
+// Input", or VAIO3 on Potato; the user routes it to a B bus, whose "Voicemeeter Out Bn" apps record), Steam's own
+// Steam Streaming Microphone (installed with Steam, so nearly always there), VB-Audio Virtual Cable ("CABLE Input"),
+// Virtual Audio Cable ("Line 1"). Empty if none is installed. AudioPlayback takes off the +30 dB boost of Steam
+// Streaming Microphone's recording side.
 std::string FindVirtualCable();
 
 // 48 kHz stereo from one output's loopback packets: any channel layout mixed down to stereo (centre and surrounds at
@@ -98,9 +101,13 @@ class AudioPlayback {
   bool Start(const std::string& device_match, std::function<void(const std::string&)> log);
   void Stop();
   void Push(const int16_t* pcm, size_t frames);  // 48 kHz stereo
+  // Takes off the boost of the cable's recording side (cables that apply it: Steam Streaming Microphone); on by
+  // default, changed live.
+  void SetBoostCompensation(bool on) { compensate_ = on; }
 
  private:
   void Run();
+  std::atomic<bool> compensate_{true};
   std::string match_;
   std::function<void(const std::string&)> log_;
   std::atomic<bool> running_{false};

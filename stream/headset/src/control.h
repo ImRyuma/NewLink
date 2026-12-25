@@ -6,6 +6,8 @@
 #include <atomic>
 #include <cstdint>
 #include <chrono>
+#include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -23,13 +25,17 @@ class Control {
     uint32_t flags = 0;
     int64_t last_seen_ns = 0;
     bool last_used = false;   // the PC the headset reconnects to by itself
+    bool away = false;        // not heard here: found over the Internet
   };
   struct Snapshot {
-    std::vector<Pc> pcs;      // heard during the last few seconds, last used first
+    std::vector<Pc> pcs;      // heard during the last few seconds, last used first; then those with an Internet address
     bool has_last = false;    // a PC was used before
     std::string last_name;
     Pc wanted;                // the PC being connected to (id all zero: none)
     bool wanting = false;
+    int link = 0;             // nlc::Link of the PC connected, 0: none
+    int link_mode = 0;        // the nlc::Link the user allows, 0: automatic
+    bool remote = false;      // calling the wanted PC over the Internet, or connected to it that way
     bool connected = false;   // connected to a paired PC
     std::string connected_name;
     // A PC that is not paired yet asked to pair: the code to type in NewLink on that PC.
@@ -37,10 +43,21 @@ class Control {
     std::string pairing_code;
     std::string pairing_pc;
     bool pairing_wrong = false;   // the last code typed on the PC was wrong
+    // An address the user typed (CallAddress).
+    enum Call { kNoCall, kCalling, kCallCode /* pairing, above */, kUnreachable, kRefused } call = kNoCall;
+    std::string call_host;
     uint32_t flags = 0;       // PcFlags of the connected PC
     int launch_target = 0;    // last Launch sent, 0 when none is waiting
     int launch_result = -1;   // its nlc::Result, -1 while waiting
     int64_t launch_ns = 0;
+    struct Game {
+      uint32_t id;
+      std::string name;
+      std::shared_ptr<const std::vector<uint8_t>> cover;   // JPEG, once whole; null: none (yet)
+    };
+    std::vector<Game> library;   // the PC's Library (OpenXR games on NewLink's runtime)
+    bool has_lib_settings = false;   // the PC sent the Library's render settings
+    nlc::LibrarySettings lib_settings{};
   };
 
   ~Control() { Stop(); }
@@ -49,8 +66,16 @@ class Control {
   void Stop();
   Snapshot Get();
   void Choose(const Id& id);    // connect to this PC (becomes the last PC once connected)
+  void CallAddress(const std::string& host);   // a PC at this Internet address: known, or to be paired
+  void SetLinkMode(int mode);   // nlc::Link; leaves a connection made another way
+  // The way to the PC while its SteamVR runs, 0 when unknown: a stream made another way is dropped and comes back on it.
+  int driver_link() const { return driver_link_; }
   void ShowList();              // stop waiting for the last PC (the user wants another one)
   bool Launch(uint32_t target);
+  void ClearLaunch();   // nothing waited for any more: the VR view shows its home again
+  bool LaunchGame(uint32_t id);   // a Library game; its answer comes as launch_target nlc::kGame
+  void QuitGame();
+  void SetLibrarySettings(const nlc::LibrarySettings& s);   // kept here at once, sent to the PC
   // What this headset is and can do, sent to the PC after Hello (and now, when a PC is connected).
   void SetCapabilities(const nlc::Capabilities& c);
   // The headset's state and stream statistics, sent when a PC is connected (dropped otherwise). Both activities send
@@ -60,6 +85,13 @@ class Control {
 
  private:
   void UdpLoop();
+  void SetLinkModeLocked(int mode);
+  bool LinkAllowed(int link) const;   // under mu_: whether the wanted PC may be joined this way
+  void NoteDriverLink() { driver_link_ = authed_ && (flags_ & nlc::kSteamVrRunning) ? client_link_ : 0; }   // under mu_
+  void FollowRemote();   // calls the wanted PC over the Internet while it is not heard here (links.h)
+  void FollowCall();     // the address the user typed
+  void LoadRemote();
+  void SaveRemote();     // under mu_
   void TcpLoop();
   std::chrono::steady_clock::time_point vr_telemetry_{};   // last telemetry of the immersive activity, under mu_
   void Serve(int c);
@@ -80,6 +112,19 @@ class Control {
   bool wanting_ = false;
   Id wanted_{};
   int client_ = -1;             // under mu_
+  int client_link_ = 0;         // nlc::Link of client_
+  int link_mode_ = 0;
+  std::atomic<int> driver_link_{0};
+  int64_t wired_seen_ns_ = 0;   // the wanted PC heard over a cable
+  int64_t wanting_ns_ = 0;      // since when wanted_ is waited for
+  std::map<Id, nlc::Remote> remotes_;   // where the paired PCs are found away from home
+  bool remote_on_ = false;
+  int64_t calling_ns_ = 0;      // since when the Internet call has no answer
+  Id remote_id_{};
+  Snapshot::Call call_ = Snapshot::kNoCall;
+  bool call_new_ = false, call_open_ = false;   // to be started; started and not stopped yet (UdpLoop's thread)
+  std::string call_host_, call_code_;
+  bool call_wrong_ = false;
   bool authed_ = false;         // the PC on client_ proved it is paired
   Id pc_id_{};                  // the PC on client_
   uint8_t pc_nonce_[16] = {}, hs_nonce_[16] = {};
@@ -92,6 +137,10 @@ class Control {
   bool have_caps_ = false;
   int launch_target_ = 0, launch_result_ = -1;
   int64_t launch_ns_ = 0;
+  std::vector<Snapshot::Game> library_;
+  bool has_lib_settings_ = false;
+  nlc::LibrarySettings lib_settings_{};
+  std::map<uint32_t, std::vector<uint8_t>> covers_in_;   // covers still arriving, by game id
   std::atomic<bool> run_{false};
   std::atomic<int> udp_{-1}, listen_{-1};
   std::thread udp_thread_, tcp_thread_;

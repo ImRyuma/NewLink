@@ -264,6 +264,10 @@ void NewLinkLink::Loop() {
     setsockopt(s, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&nd), sizeof nd);
     int sndbuf = 4 << 20;
     setsockopt(s, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char*>(&sndbuf), sizeof sndbuf);
+    // A headset that vanished without closing (Wi-Fi lost, asleep): a send that makes no progress for 3 s ends the
+    // connection instead of holding the send lock, which SteamVR's own threads take too (haptics).
+    DWORD send_tmo = 3000;
+    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&send_tmo), sizeof send_tmo);
     if (!Authenticate(uintptr_t(s), LoadPairing())) {
       closesocket(s);
       for (int i = 0; i < 30 && running_; i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));

@@ -23,11 +23,14 @@ const VERSION = 2;
 const ANNOUNCE_PORT = 9946;
 const MAX_PAYLOAD = 4096;
 const T = { keepAlive: 0, hello: 1, status: 2, launch: 3, launchResult: 4, capabilities: 5, telemetry: 6,
-  auth: 7, authReply: 8, authConfirm: 9, pairStart: 10, pairChallenge: 11, pairConfirm: 12, pairResult: 13 };
+  auth: 7, authReply: 8, authConfirm: 9, pairStart: 10, pairChallenge: 11, pairConfirm: 12, pairResult: 13,
+  libraryList: 14, launchGame: 15, quitGame: 16, libraryCover: 17, librarySettings: 18, remote: 19, linkMode: 20 };
+const LINKS = ["auto", "usb", "hotspot", "wifi", "internet"];   // nl_control.h, Link
 const AUTH = { ok: 0, unknownPc: 1 };
 const PAIR = { paired: 0, wrongCode: 1, newCode: 2 };
-const FLAGS = { steamvrRunning: 1, streaming: 2 };
-const TARGET = { steamvr: 1, desktop: 2 };
+const FLAGS = { steamvrRunning: 1, streaming: 2, gameRunning: 4 };
+const TARGET = { steamvr: 1, desktop: 2, library: 3, game: 4 };
+const LIBRARY_ENTRY = 64, MAX_LIBRARY = Math.floor((4096 - 4) / LIBRARY_ENTRY);   // nl_control.h LibraryEntry, kMaxLibrary
 const RESULT = { started: 0, alreadyRunning: 1, failed: 2, unsupported: 3 };
 const ANNOUNCE_SIZE = 76, REQUEST_SIZE = 72, CAPABILITIES_SIZE = 220, TELEMETRY_SIZE = 52;
 // nl_control.h, Feature: OpenXR extensions (low 32 bits) and what the headset app does with the stream (high 32 bits).
@@ -55,6 +58,25 @@ function putString(buf, start, len, s) {
   b.copy(buf, start);
 }
 
+/** kLibraryList: the games' names, their index in `names` as id (at most MAX_LIBRARY). */
+function encodeLibrary(names) {
+  const n = Math.min(names.length, MAX_LIBRARY);
+  const b = Buffer.alloc(4 + n * LIBRARY_ENTRY);
+  b.writeUInt32LE(n, 0);
+  for (let i = 0; i < n; i++) { b.writeUInt32LE(i, 4 + i * LIBRARY_ENTRY); putString(b, 8 + i * LIBRARY_ENTRY, 60, names[i]); }
+  return b;
+}
+
+/** kLibraryCover messages for one game's cover (a JPEG): LibraryCover {id, total, offset}, then its bytes. */
+function encodeCover(id, jpeg) {
+  const step = MAX_PAYLOAD - 12, out = [];
+  for (let off = 0; off < jpeg.length; off += step) {
+    const part = jpeg.subarray(off, off + step);
+    out.push(Buffer.concat([u32s(id, jpeg.length, off), part]));
+  }
+  return out;
+}
+
 function encodeAnnounce(pcId, flags, name) {
   const b = Buffer.alloc(ANNOUNCE_SIZE);
   b.writeUInt32LE(PC_MAGIC, 0); b.writeUInt16LE(VERSION, 4);
@@ -64,7 +86,8 @@ function encodeAnnounce(pcId, flags, name) {
 function decodeRequest(b) {
   if (b.length < REQUEST_SIZE || b.readUInt32LE(0) !== HEADSET_MAGIC) return null;
   return { version: b.readUInt16LE(4), controlPort: b.readUInt16LE(6), pcId: Buffer.from(b.subarray(8, 24)),
-    headsetId: b.subarray(24, 40).toString("hex"), name: cString(b, 40, 32) };
+    headsetId: b.subarray(24, 40).toString("hex"), name: cString(b, 40, 32),
+    link: b.length > REQUEST_SIZE && b[REQUEST_SIZE] === 1 ? "usb" : null };   // absent from older headset apps
 }
 /** nlc::Capabilities, or null when too short or of an unknown version. Fields a later version appends are ignored. */
 function decodeCapabilities(b) {
@@ -160,7 +183,7 @@ function loadPcId(file = path.join(process.env.APPDATA || ".", "NewLink", "pc-id
  * ({name, headsetId, state, tries}): a headset that is not paired asks to pair, state "code" (its code is shown, ask
  * the user for it), "wrong" (the code typed was wrong, tries left), "new-code" (too many wrong codes: the headset shows
  * another), "paired" or "ended" (it left before); "capabilities" ({name, headsetId, capabilities}) and "telemetry"
- * ({name, headsetId, telemetry}), from paired headsets only.
+ * ({name, headsetId, telemetry}), from paired headsets only; "link-mode" ({headsetId, mode}): see setLinkMode.
  */
 class HeadsetControl extends EventEmitter {
   constructor(o) {
@@ -206,12 +229,20 @@ class HeadsetControl extends EventEmitter {
       this.toldVersion = true;
       return;
     }
-    const key = rinfo.address + ":" + r.controlPort;
+    this.connect({ address: rinfo.address, port: r.controlPort, name: r.name, headsetId: r.headsetId, link: r.link });
+  }
+
+  /** Connects to a headset: r {address, port, name, headsetId, link: "usb", "internet" (remote-link.js) or null}. */
+  connect(r) {
     if (this.peer) return;   // one headset at a time: the stream also serves one
-    const socket = net.connect({ host: rinfo.address, port: r.controlPort });
-    const peer = { socket, key, name: r.name, headsetId: r.headsetId, flags: -1, buf: Buffer.alloc(0), ready: false,
-      address: String(rinfo.address).replace(/^::ffff:/, ""), pcNonce: null, hsNonce: null, pairing: null };
+    const socket = net.connect({ host: r.address, port: r.port });
+    const peer = { socket, key: r.address + ":" + r.port, name: r.name, headsetId: r.headsetId, flags: -1, buf: Buffer.alloc(0), ready: false,
+      address: String(r.address).replace(/^::ffff:/, ""), link: r.link || null, pcNonce: null, hsNonce: null, pairing: null };
     this.peer = peer;
+    // Paired or not, a headset is done within minutes: a peer still unproven after 5 does not keep the only slot.
+    const unproven = setTimeout(() => { if (!peer.ready) socket.destroy(); }, 300000);
+    unproven.unref();
+    socket.on("close", () => clearTimeout(unproven));
     socket.setNoDelay(true);
     socket.setTimeout(10000, () => socket.destroy());   // the headset sends nothing for long only if it is gone
     socket.on("connect", () => {
@@ -262,11 +293,54 @@ class HeadsetControl extends EventEmitter {
     if (this.peer && this.peer.headsetId === headsetId) this.peer.socket.destroy();
   }
 
+  /**
+   * The Library's game names and covers (JPEG Buffers, or null: the headset shows a question mark), sent to the
+   * headset now and whenever they change (launchGame gets their index).
+   */
+  setLibrary(names, covers = [], render = null) {
+    this.library = names.slice();
+    this.render = render;
+    this.covers = covers.slice(0, MAX_LIBRARY);
+    const p = this.peer;
+    if (p && p.ready && !p.socket.destroyed) this.sendLibrary(p);
+  }
+
+  /** Where the headset finds this PC from elsewhere (remote-link.js): {host, port, fingerprint}, port 0 to forget; null: unchanged. */
+  setRemote(r) {
+    this.remote = r;
+    if (this.peer && this.peer.ready && !this.peer.socket.destroyed) this.sendRemote(this.peer);
+  }
+
+  /** The ways to this PC the headset may use (LINKS); the headset keeps the choice and answers with "link-mode". */
+  setLinkMode(mode) {
+    const p = this.peer, i = LINKS.indexOf(mode);
+    if (i < 0 || !p || !p.ready || p.socket.destroyed) return false;
+    p.socket.write(frame(T.linkMode, u32s(i)));
+    return true;
+  }
+
+  sendRemote(p) {
+    if (!this.remote) return;
+    const b = Buffer.alloc(128);
+    b.writeUInt16LE(this.remote.port, 0);
+    this.remote.fingerprint.copy(b, 4);
+    putString(b, 36, 92, this.remote.host);
+    p.socket.write(frame(T.remote, b));
+  }
+
+  sendLibrary(p) {
+    p.socket.write(frame(T.libraryList, encodeLibrary(this.library)));
+    if (this.render) p.socket.write(frame(T.librarySettings, u32s(this.render.eyeSize, this.render.mbps, this.render.audio ? 1 : 0)));
+    (this.covers || []).forEach((c, i) => { if (c) for (const m of encodeCover(i, c)) p.socket.write(frame(T.libraryCover, m)); });
+  }
+
   ready(peer) {
     peer.ready = true;
+    if (this.library) this.sendLibrary(peer);
+    this.sendRemote(peer);
     peer.pairing = null;
     this.o.log({ kind: "control-paired-headset", headset: peer.name });
-    this.emit("headset", { name: peer.name, headsetId: peer.headsetId, connected: true, address: peer.address });
+    this.emit("headset", { name: peer.name, headsetId: peer.headsetId, connected: true, address: peer.address, link: peer.link });
   }
 
   setPairing(peer, state, tries) {
@@ -282,8 +356,8 @@ class HeadsetControl extends EventEmitter {
       peer.hsNonce = Buffer.from(payload.subarray(4, 20));
       const key = this.o.pairing.get(peer.headsetId);
       if (result === AUTH.unknownPc || !key) {
-        // The headset forgot this PC (reinstalled app...): pair again.
-        if (key) this.o.pairing.remove(peer.headsetId);
+        // The headset forgot this PC (reinstalled app...): pair again. The key stays until the new pairing replaces
+        // it: this answer proves nothing, any device on the network can send it with a paired headset's id.
         this.o.log({ kind: "control-pairing", headset: peer.name, state: "forgotten-by-headset" });
         peer.pcNonce = crypto.randomBytes(16);
         peer.socket.write(frame(T.pairStart, peer.pcNonce));
@@ -346,16 +420,33 @@ class HeadsetControl extends EventEmitter {
       if (type >= T.auth && type <= T.pairResult) { this.onSecurity(peer, type, payload); continue; }
       if (!peer.ready) continue;   // nothing else before the headset is paired
       if (type === T.launch && payload.length >= 4) this.onLaunch(peer, payload.readUInt32LE(0));
+      if (type === T.launchGame && payload.length >= 4) this.onLaunchGame(peer, payload.readUInt32LE(0));
+      if (type === T.quitGame && this.o.quitGame) this.o.quitGame();
+      if (type === T.librarySettings && payload.length >= 12 && this.o.librarySettings) {
+        this.o.librarySettings({ eyeSize: payload.readUInt32LE(0), mbps: payload.readUInt32LE(4), audio: payload.readUInt32LE(8) !== 0 });
+      }
       if (type === T.capabilities) {
         const caps = decodeCapabilities(payload);
         if (caps) { peer.capabilities = caps; this.emit("capabilities", { name: peer.name, headsetId: peer.headsetId, capabilities: caps }); }
       }
+      if (type === T.linkMode && payload.length >= 4 && LINKS[payload.readUInt32LE(0)])
+        this.emit("link-mode", { headsetId: peer.headsetId, mode: LINKS[payload.readUInt32LE(0)] });
       if (type === T.telemetry) {
         const t = decodeTelemetry(payload);
         if (t) { peer.telemetry = t; this.emit("telemetry", { name: peer.name, headsetId: peer.headsetId, telemetry: t }); }
       }
       // anything else (keep-alive, newer messages): ignored
     }
+  }
+
+  async onLaunchGame(peer, index) {
+    let result = "unsupported";
+    if (this.o.launchGame) {
+      try { result = (await this.o.launchGame(index)) || "failed"; } catch (e) { result = "failed"; this.o.log({ kind: "control-error", where: "launchGame", message: e.message }); }
+    }
+    this.o.log({ kind: "control-launch-game", index, result });
+    if (!peer.socket.destroyed) peer.socket.write(frame(T.launchResult, u32s(TARGET.game, RESULT[result] !== undefined ? RESULT[result] : RESULT.failed)));
+    this.pushStatus();
   }
 
   async onLaunch(peer, target) {
@@ -372,5 +463,5 @@ class HeadsetControl extends EventEmitter {
   }
 }
 
-module.exports = { HeadsetControl, broadcastAddresses, loadPcId, encodeAnnounce, decodeRequest, decodeCapabilities, decodeTelemetry, FEATURES, CAPABILITIES_SIZE, TELEMETRY_SIZE,
+module.exports = { HeadsetControl, LINKS, broadcastAddresses, loadPcId, encodeAnnounce, encodeLibrary, encodeCover, MAX_LIBRARY, decodeRequest, decodeCapabilities, decodeTelemetry, FEATURES, CAPABILITIES_SIZE, TELEMETRY_SIZE,
   PC_MAGIC, HEADSET_MAGIC, ANNOUNCE_PORT, VERSION, T, AUTH, PAIR, FLAGS, TARGET, RESULT, ANNOUNCE_SIZE, REQUEST_SIZE, proof };

@@ -53,6 +53,7 @@ function fakeHeadset({ ask = true, key = KEY, code = "123456", version = hc.VERS
   function onMessage(m) {
     const proof = (k, label) => hc.proof(k, label, pcId, HEADSET_ID, pcNonce, hsNonce);
     if (m.type === hc.T.hello) pcId = m.payload.subarray(0, 16);
+    if (m.type === hc.T.linkMode) send(hc.T.linkMode, m.payload);
     if (m.type === hc.T.auth) {
       pcNonce = m.payload.subarray(0, 16); hsNonce = crypto.randomBytes(16);
       send(hc.T.authReply, got.key ? Buffer.concat([u32(hc.AUTH.ok), hsNonce, proof(got.key, "nlc-hs")])
@@ -119,6 +120,11 @@ module.exports = [
     try {
       c.start();
       await until(() => h.got.authed && h.got.messages.some((m) => m.type === hc.T.status));
+      const modes = [];
+      c.on("link-mode", (m) => modes.push(m.mode));
+      assert.ok(c.setLinkMode("usb") && !c.setLinkMode("carrier pigeon"));
+      await until(() => modes.length === 1);
+      assert.strictEqual(modes[0], "usb", "the headset's answer");
       const hello = h.got.messages.find((m) => m.type === hc.T.hello);
       assert.ok(hello.payload.subarray(0, 16).equals(Buffer.alloc(16, 9)));
       assert.strictEqual(hello.payload.subarray(20).toString("utf8").replace(/\0.*$/s, ""), "TEST-PC");
@@ -191,7 +197,7 @@ module.exports = [
     try {
       c.start();
       await until(() => events.includes("code"));
-      assert.strictEqual(store.get(HEADSET_ID.toString("hex")), null);
+      assert.notStrictEqual(store.get(HEADSET_ID.toString("hex")), null);   // kept until the new pairing replaces it
     } finally { c.stop(); h.close(); }
   }],
   ["a headset with another key is refused", async () => {
@@ -301,5 +307,19 @@ module.exports = [
       await until(() => got.length === 1);
       assert.strictEqual(got[0].telemetry.battery.percent, 76);
     } finally { c.stop(); h.close(); }
+  }],
+  ["encodes the Library as nl_control.h LibraryHeader + LibraryEntry, names cut on a character boundary", () => {
+    const b = hc.encodeLibrary(["Phasmophobia", "é".repeat(40)]);
+    assert.strictEqual(b.length, 4 + 2 * 64);
+    assert.deepStrictEqual([b.readUInt32LE(0), b.readUInt32LE(4), b.readUInt32LE(68)], [2, 0, 1]);
+    assert.strictEqual(b.subarray(8, 20).toString(), "Phasmophobia");
+    assert.strictEqual(b.subarray(72, 72 + 60).toString().replace(/\0+$/, ""), "é".repeat(29));
+    assert.strictEqual(hc.encodeLibrary(new Array(100).fill("x")).readUInt32LE(0), hc.MAX_LIBRARY);
+    // A cover in chunks that each fit a message: LibraryCover {id, total, offset} and bytes.
+    const jpeg = Buffer.alloc(9000, 7);
+    const parts = hc.encodeCover(3, jpeg);
+    assert.deepStrictEqual(parts.map((p) => [p.length <= 4096, p.readUInt32LE(0), p.readUInt32LE(4), p.readUInt32LE(8)]),
+      [[true, 3, 9000, 0], [true, 3, 9000, 4084], [true, 3, 9000, 8168]]);
+    assert.strictEqual(parts.reduce((n, p) => n + p.length - 12, 0), 9000);
   }],
 ];

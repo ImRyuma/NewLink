@@ -97,8 +97,9 @@ function steamThinksSteamVRRuns(run, steamUp) {
 
 // SteamVR companion apps (overlays and tools that live alongside SteamVR): Steam reports them as the running app,
 // sometimes long after SteamVR closed (OVR Toolkit's settings window keeps it set), but restarting Steam loses nothing
-// of a game. OVR Toolkit, OVR Advanced Settings, XSOverlay, fpsVR, Desktop+ (and SteamVR itself).
-const VR_COMPANION_APPS = new Set([1068820, 1009850, 1173510, 908520, 1494460, 250820]);
+// of a game. OVR Toolkit, OVR Advanced Settings, XSOverlay, fpsVR, Desktop+, VRCFaceTracking (SteamVR starts it and it
+// can stay open after SteamVR closed) and SteamVR itself.
+const VR_COMPANION_APPS = new Set([1068820, 1009850, 1173510, 908520, 1494460, 3329480, 250820]);
 
 /** True when Steam runs a game other than SteamVR or a SteamVR companion app (restarting Steam would close it). */
 function steamGameRunning(run) {

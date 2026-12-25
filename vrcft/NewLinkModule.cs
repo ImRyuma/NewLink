@@ -1,13 +1,16 @@
 // NewLink module for VRCFaceTracking: face and eye tracking from headsets streamed with NewLink (PICO 4 Pro /
-// Enterprise, Meta Quest Pro).
+// Enterprise, Meta Quest Pro, HTC VIVE with HTC's face and eye trackers).
 //
 // While SteamVR streams with face tracking on, NewLink's SteamVR driver sends the headset's face expression weights
 // to this PC, in PICO's face packet layout, on one of two local UDP ports (NewLink uses protocol 1):
 //   protocol 1 -> 127.0.0.1:29763, 896-byte packets: int64 timestamp, 72 float weights, zero padding;
 //   protocol 2 -> 127.0.0.1:29765, the same 896 bytes behind a 16-byte header (byte 2 = 2 for face data).
 // NewLink's own fields sit in the packet's reserved area (offset 380 of the 896 bytes; zero in PICO's packets):
-//   uint32 magic "NLFE", uint32 source (1 PICO, 2 Meta), uint32 flags (bit 1: eye directions valid), then each eye's
-//   direction (left, right; x right, y up, -z ahead). With source 2 the weights are Meta's 70 (XR_FB_face_tracking2).
+//   uint32 magic "NLFE", uint32 source (1 PICO, 2 Meta, 3 HTC), uint32 flags (bit 1: eye directions valid, bit 2: eye
+//   weights valid, bit 3: lip weights valid; bits 4 and 5:
+//   the packet carries the lower face, the eyes; neither: both), then each eye's direction (left, right; x right, y up, -z ahead). With
+//   source 2 the weights are Meta's 70 (XR_FB_face_tracking2); with source 3 HTC's 14 eye then 37 lip weights
+//   (XR_HTC_facial_tracking).
 // This module listens on both, so either protocol works. It does not look for a particular program: it is ready as soon
 // as VRCFaceTracking starts, and data flows whenever NewLink streams.
 //
@@ -61,14 +64,35 @@ namespace NewLinkVRCFT
             TongueOut = 68, TongueRetreat = 69;
     }
 
+    /// <summary>Indexes of HTC's weights (XR_HTC_facial_tracking), in packet order: XrEyeExpressionHTC, then
+    /// XrLipExpressionHTC from LipOffset.</summary>
+    internal static class H
+    {
+        public const int LeftBlink = 0, LeftWide = 1, RightBlink = 2, RightWide = 3, LeftSqueeze = 4, RightSqueeze = 5,
+            LeftDown = 6, RightDown = 7, LeftOut = 8, RightIn = 9, LeftIn = 10, RightOut = 11, LeftUp = 12, RightUp = 13;
+        public const int LipOffset = 14;
+        private const int L = LipOffset;
+        public const int JawRight = L + 0, JawLeft = L + 1, JawForward = L + 2, JawOpen = L + 3, MouthApeShape = L + 4,
+            MouthUpperRight = L + 5, MouthUpperLeft = L + 6, MouthLowerRight = L + 7, MouthLowerLeft = L + 8,
+            MouthUpperOverturn = L + 9, MouthLowerOverturn = L + 10, MouthPout = L + 11, MouthSmileRight = L + 12,
+            MouthSmileLeft = L + 13, MouthSadRight = L + 14, MouthSadLeft = L + 15, CheekPuffRight = L + 16,
+            CheekPuffLeft = L + 17, CheekSuck = L + 18, MouthUpperUpRight = L + 19, MouthUpperUpLeft = L + 20,
+            MouthLowerDownRight = L + 21, MouthLowerDownLeft = L + 22, MouthUpperInside = L + 23,
+            MouthLowerInside = L + 24, MouthLowerOverlay = L + 25, TongueLongStep1 = L + 26, TongueLongStep2 = L + 32;
+    }
+
     /// <summary>What a packet carries besides the weights (NewLink's fields in PICO's reserved area).</summary>
     internal struct FaceExtras
     {
         public const int Offset = 380;          // in the 896 bytes after the header
         public const uint Magic = 0x45464C4E;   // "NLFE"
-        public const uint SourcePico = 1, SourceMeta = 2;
+        public const uint SourcePico = 1, SourceMeta = 2, SourceHtc = 3;
+        public const uint FlagEyeDir = 1u << 1, FlagEyeWeights = 1u << 2, FlagLipWeights = 1u << 3;
+        public const uint FlagHasFace = 1u << 4, FlagHasEyes = 1u << 5;
         public uint Source;                     // SourcePico when the packet has no NewLink fields
-        public bool EyeDirValid;
+        public bool EyeDirValid, EyeWeightsValid, LipWeightsValid;
+        // What the packet carries, from NewLink's face tracking mode (both when the driver does not say).
+        public bool HasFace, HasEyes;
         public float LeftX, LeftY, LeftZ, RightX, RightY, RightZ;
     }
 
@@ -157,11 +181,17 @@ namespace NewLinkVRCFT
         /// <summary>NewLink's fields of a packet whose face data starts at `start` (PICO's packets have none).</summary>
         internal static FaceExtras ReadExtras(byte[] packet, int start)
         {
-            var e = new FaceExtras { Source = FaceExtras.SourcePico };
+            var e = new FaceExtras { Source = FaceExtras.SourcePico, HasFace = true, HasEyes = true };
             int at = start + FaceExtras.Offset;
             if (packet.Length < at + 36 || BitConverter.ToUInt32(packet, at) != FaceExtras.Magic) return e;
             e.Source = BitConverter.ToUInt32(packet, at + 4);
-            e.EyeDirValid = (BitConverter.ToUInt32(packet, at + 8) & 2) != 0;
+            uint flags = BitConverter.ToUInt32(packet, at + 8);
+            e.EyeDirValid = (flags & FaceExtras.FlagEyeDir) != 0;
+            if ((flags & (FaceExtras.FlagHasFace | FaceExtras.FlagHasEyes)) != 0)
+            {
+                e.HasFace = (flags & FaceExtras.FlagHasFace) != 0;
+                e.HasEyes = (flags & FaceExtras.FlagHasEyes) != 0;
+            }
             float F(int i) { float v = BitConverter.ToSingle(packet, at + 12 + i * 4); return float.IsFinite(v) ? v : 0f; }
             e.LeftX = F(0); e.LeftY = F(1); e.LeftZ = F(2); e.RightX = F(3); e.RightY = F(4); e.RightZ = F(5);
             return e;
@@ -393,14 +423,108 @@ namespace NewLinkVRCFT
         }
     }
 
+    /// <summary>Unified Expressions from HTC's eye and lip weights (VIVE face and eye trackers).</summary>
+    internal static class HtcMapping
+    {
+        private static void Set(UnifiedExpressionShape[] s, UnifiedExpressions e, float v) => Mapping.Set(s, e, v);
+
+        public static void Eyes(float[] h, UnifiedEyeData eye)
+        {
+            eye.Left.Openness = 1f - h[H.LeftBlink];
+            eye.Right.Openness = 1f - h[H.RightBlink];
+            // x to the user's right: for the left eye that is in (to the nose), for the right eye out.
+            eye.Left.Gaze.x = h[H.LeftIn] - h[H.LeftOut];
+            eye.Left.Gaze.y = h[H.LeftUp] - h[H.LeftDown];
+            eye.Right.Gaze.x = h[H.RightOut] - h[H.RightIn];
+            eye.Right.Gaze.y = h[H.RightUp] - h[H.RightDown];
+        }
+
+        public static void EyeShapes(float[] h, UnifiedExpressionShape[] s)
+        {
+            Set(s, UnifiedExpressions.EyeSquintLeft, h[H.LeftSqueeze]);
+            Set(s, UnifiedExpressions.EyeSquintRight, h[H.RightSqueeze]);
+            Set(s, UnifiedExpressions.EyeWideLeft, h[H.LeftWide]);
+            Set(s, UnifiedExpressions.EyeWideRight, h[H.RightWide]);
+        }
+
+        public static void FaceShapes(float[] h, UnifiedExpressionShape[] s)
+        {
+            Set(s, UnifiedExpressions.JawOpen, h[H.JawOpen]);
+            Set(s, UnifiedExpressions.JawLeft, h[H.JawLeft]);
+            Set(s, UnifiedExpressions.JawRight, h[H.JawRight]);
+            Set(s, UnifiedExpressions.JawForward, h[H.JawForward]);
+            // HTC's "ape shape" is the jaw dropped behind closed lips.
+            Set(s, UnifiedExpressions.MouthClosed, h[H.MouthApeShape]);
+
+            Set(s, UnifiedExpressions.CheekPuffLeft, h[H.CheekPuffLeft]);
+            Set(s, UnifiedExpressions.CheekPuffRight, h[H.CheekPuffRight]);
+            Set(s, UnifiedExpressions.CheekSuckLeft, h[H.CheekSuck]);
+            Set(s, UnifiedExpressions.CheekSuckRight, h[H.CheekSuck]);
+
+            Set(s, UnifiedExpressions.MouthUpperUpLeft, h[H.MouthUpperUpLeft]);
+            Set(s, UnifiedExpressions.MouthUpperUpRight, h[H.MouthUpperUpRight]);
+            Set(s, UnifiedExpressions.MouthUpperDeepenLeft, h[H.MouthUpperUpLeft]);
+            Set(s, UnifiedExpressions.MouthUpperDeepenRight, h[H.MouthUpperUpRight]);
+            Set(s, UnifiedExpressions.MouthLowerDownLeft, h[H.MouthLowerDownLeft]);
+            Set(s, UnifiedExpressions.MouthLowerDownRight, h[H.MouthLowerDownRight]);
+            Set(s, UnifiedExpressions.MouthUpperLeft, h[H.MouthUpperLeft]);
+            Set(s, UnifiedExpressions.MouthUpperRight, h[H.MouthUpperRight]);
+            Set(s, UnifiedExpressions.MouthLowerLeft, h[H.MouthLowerLeft]);
+            Set(s, UnifiedExpressions.MouthLowerRight, h[H.MouthLowerRight]);
+
+            Set(s, UnifiedExpressions.MouthCornerPullLeft, h[H.MouthSmileLeft]);
+            Set(s, UnifiedExpressions.MouthCornerSlantLeft, h[H.MouthSmileLeft]);
+            Set(s, UnifiedExpressions.MouthCornerPullRight, h[H.MouthSmileRight]);
+            Set(s, UnifiedExpressions.MouthCornerSlantRight, h[H.MouthSmileRight]);
+            Set(s, UnifiedExpressions.MouthFrownLeft, h[H.MouthSadLeft]);
+            Set(s, UnifiedExpressions.MouthFrownRight, h[H.MouthSadRight]);
+            Set(s, UnifiedExpressions.MouthRaiserLower, h[H.MouthLowerOverlay]);
+
+            Set(s, UnifiedExpressions.LipFunnelUpperLeft, h[H.MouthUpperOverturn]);
+            Set(s, UnifiedExpressions.LipFunnelUpperRight, h[H.MouthUpperOverturn]);
+            Set(s, UnifiedExpressions.LipFunnelLowerLeft, h[H.MouthLowerOverturn]);
+            Set(s, UnifiedExpressions.LipFunnelLowerRight, h[H.MouthLowerOverturn]);
+            foreach (var e in new[] { UnifiedExpressions.LipPuckerUpperLeft, UnifiedExpressions.LipPuckerUpperRight,
+                                      UnifiedExpressions.LipPuckerLowerLeft, UnifiedExpressions.LipPuckerLowerRight })
+                Set(s, e, h[H.MouthPout]);
+            Set(s, UnifiedExpressions.LipSuckUpperLeft, h[H.MouthUpperInside]);
+            Set(s, UnifiedExpressions.LipSuckUpperRight, h[H.MouthUpperInside]);
+            Set(s, UnifiedExpressions.LipSuckLowerLeft, h[H.MouthLowerInside]);
+            Set(s, UnifiedExpressions.LipSuckLowerRight, h[H.MouthLowerInside]);
+
+            Set(s, UnifiedExpressions.TongueOut, Math.Max(h[H.TongueLongStep1], h[H.TongueLongStep2]));
+        }
+    }
+
     public class NewLinkTrackingModule : ExtTrackingModule
     {
         private FaceReceiver _receiver;
         private readonly float[] _weights = new float[P.Count];
         private long _lastSequence;
-        private bool _eye, _expression, _announced;
+        private bool _eye, _expression, _announced, _mismatchLogged;
+        private (bool Eye, bool Expression)? _wanted;
 
-        public override (bool SupportsEye, bool SupportsExpression) Supported => (true, true);
+        /// <summary>
+        /// What NewLink's face tracking mode sends (faceTracking in %LOCALAPPDATA%\NewLink\driver-settings.txt: 1 face,
+        /// 2 eyes, 4 both). Read once: VRCFaceTracking asks a module what it provides only when it loads it. Off or
+        /// unknown: both, so that turning face tracking on later needs no restart.
+        /// </summary>
+        private (bool Eye, bool Expression) Wanted()
+        {
+            if (_wanted.HasValue) return _wanted.Value;
+            int mode = 0;
+            try
+            {
+                var file = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NewLink", "driver-settings.txt");
+                foreach (var line in File.ReadLines(file))
+                    if (line.StartsWith("faceTracking=", StringComparison.Ordinal)) int.TryParse(line.Substring(13).Trim(), out mode);
+            }
+            catch (Exception) { }   // no NewLink settings yet
+            _wanted = mode switch { 1 => (false, true), 2 => (true, false), _ => (true, true) };
+            return _wanted.Value;
+        }
+
+        public override (bool SupportsEye, bool SupportsExpression) Supported => Wanted();
 
         public override (bool eyeSuccess, bool expressionSuccess) Initialize(bool eyeAvailable, bool expressionAvailable)
         {
@@ -418,11 +542,14 @@ namespace NewLinkVRCFT
                 return (false, false);
             }
 
-            _eye = eyeAvailable;
-            _expression = expressionAvailable;
+            var wanted = Wanted();
+            _eye = eyeAvailable && wanted.Eye;
+            _expression = expressionAvailable && wanted.Expression;
             Logger.LogInformation("Listening for face data from NewLink on 127.0.0.1:{Raw} (protocol 1) and :{Header} (protocol 2). " +
                 "Data arrives while SteamVR streams with face tracking on in NewLink.", FaceReceiver.PortRaw, FaceReceiver.PortHeader);
-            return (eyeAvailable, expressionAvailable);
+            Logger.LogInformation("NewLink's face tracking mode: {Mode}.",
+                wanted.Eye && wanted.Expression ? "face and eyes" : wanted.Eye ? "eyes only" : "face only");
+            return (_eye, _expression);
         }
 
         public override void Update()
@@ -443,26 +570,45 @@ namespace NewLinkVRCFT
             {
                 _announced = true;
                 Logger.LogInformation("Receiving {Source} face data on port {Port}.",
-                    extras.Source == FaceExtras.SourceMeta ? "Meta" : "PICO", _receiver.LastPort);
+                    extras.Source == FaceExtras.SourceMeta ? "Meta" : extras.Source == FaceExtras.SourceHtc ? "HTC" : "PICO",
+                    _receiver.LastPort);
             }
 
+            // Only the parts the packet carries: the others are zero, not a face to show.
+            bool eye = _eye && extras.HasEyes, expression = _expression && extras.HasFace;
+            if (!_mismatchLogged && (eye != _eye || expression != _expression))
+            {
+                _mismatchLogged = true;
+                Logger.LogWarning("NewLink's face tracking mode changed since VRCFaceTracking started: restart VRCFaceTracking.");
+            }
             var data = UnifiedTracking.Data;
+            if (extras.Source == FaceExtras.SourceHtc)
+            {
+                // HTC's eye and lip trackers are separate devices: each half is applied only while it is valid.
+                if (_eye && extras.EyeWeightsValid)
+                {
+                    HtcMapping.Eyes(_weights, data.Eye);
+                    HtcMapping.EyeShapes(_weights, data.Shapes);
+                }
+                if (_expression && extras.LipWeightsValid) HtcMapping.FaceShapes(_weights, data.Shapes);
+                return;
+            }
             if (extras.Source == FaceExtras.SourceMeta)
             {
-                if (_eye)
+                if (eye)
                 {
                     MetaMapping.Eyes(_weights, extras, data.Eye);
                     MetaMapping.EyeShapes(_weights, data.Shapes);
                 }
-                if (_expression) MetaMapping.FaceShapes(_weights, data.Shapes);
+                if (expression) MetaMapping.FaceShapes(_weights, data.Shapes);
                 return;
             }
-            if (_eye)
+            if (eye)
             {
                 Mapping.Eyes(_weights, data.Eye);
                 Mapping.EyeShapes(_weights, data.Shapes);
             }
-            if (_expression) Mapping.FaceShapes(_weights, data.Shapes);
+            if (expression) Mapping.FaceShapes(_weights, data.Shapes);
         }
 
         public override void Teardown()

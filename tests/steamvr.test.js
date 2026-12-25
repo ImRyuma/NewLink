@@ -52,6 +52,7 @@ module.exports = [
     assert.strictEqual(steamGameRunning(reg("0x0")), false);
     assert.strictEqual(steamGameRunning(reg("0x3d3c4")), false, "250820 is SteamVR itself");
     assert.strictEqual(steamGameRunning(reg("0x104f14")), false, "OVR Toolkit (1068820) is a SteamVR companion app");
+    assert.strictEqual(steamGameRunning(reg("0x32cdc8")), false, "VRCFaceTracking (3329480) is a SteamVR companion app");
     assert.strictEqual(steamGameRunning(reg("0x6f8e6")), true);
   }],
 ];

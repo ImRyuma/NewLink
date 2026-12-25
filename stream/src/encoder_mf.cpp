@@ -252,6 +252,10 @@ bool MfEncoder::Open(IMFActivate* act, ID3D11Device* device, std::string* error)
     SetUi4(codec_.Get(), CODECAPI_AVEncCommonBufferSize, VbvBits(c.bitrate_kbps, c.fps));
     SetUi4(codec_.Get(), CODECAPI_AVEncMPVDefaultBPictureCount, 0);
     SetUi4(codec_.Get(), CODECAPI_AVEncMPVGOPSize, ULONG(c.fps) * 60);  // key frames on demand (TCP does not lose data)
+    // Gradual intra refresh heals a reference that differs between encoder and decoder without a key frame's spike
+    // (the key frame each minute stays as the fallback).
+    // shortcut: the value's meaning is undocumented (any nonzero value enables it); check on an Intel or AMD encoder.
+    if (SUCCEEDED(SetUi4(codec_.Get(), CODECAPI_AVEncVideoGradualIntraRefresh, 10))) name_ += ", intra refresh";
     SetUi4(codec_.Get(), CODECAPI_AVEncCommonQualityVsSpeed, 33);       // favour speed
     if (c.min_qp > 0 && FAILED(SetUi4(codec_.Get(), CODECAPI_AVEncVideoMinQP, ULONG(c.min_qp))))
       name_ += " (no QP floor)";

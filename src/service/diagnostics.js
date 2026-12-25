@@ -299,7 +299,7 @@ function summary(d, o = {}) {
   const wifi = h.telemetry && h.telemetry.wifi;
   return [
     `NewLink: ${(o.app && o.app.version) || "?"}; headset app ${h.appVersion || "not connected"}`,
-    `Headset: ${caps.system || h.name || "none"}${caps.runtime ? `, runtime ${caps.runtime.name} ${caps.runtime.version || ""}` : ""}` +
+    `Headset: ${caps.system || h.name || "none"}${caps.model && caps.model !== caps.system ? ` (${caps.model})` : ""}${caps.runtime ? `, runtime ${caps.runtime.name} ${caps.runtime.version || ""}` : ""}` +
       (wifi && wifi.mhz ? `, Wi-Fi ${(wifi.mhz / 1000).toFixed(1)} GHz ${wifi.rssiDbm} dBm, link ${wifi.txMbps || "?"} Mb/s` : ""),
     `PC: ${(d.cpu || []).map((c) => c.name).join(", ") || "?"}, ${d.ramGb || "?"} GB RAM; ${gpus || "no GPU found"}` +
       (d.battery ? `; laptop ${d.battery.onMains ? "on mains power" : "ON BATTERY"} (${d.battery.percent} %)` : "") +

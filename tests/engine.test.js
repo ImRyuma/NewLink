@@ -98,6 +98,8 @@ module.exports = [
     assert.deepStrictEqual(parseKeyValues(fs.readFileSync(session, "utf8")), { at: "1700000000", pid: String(process.pid), headset: "PICO 4 Pro" });
     writeSession({ name: "PICO 4 Pro", address: "192.168.1.64" }, session, () => 1700000000000);
     assert.strictEqual(parseKeyValues(fs.readFileSync(session, "utf8")).address, "192.168.1.64", "where the driver connects");
+    writeSession({ name: "VIVE XR Series", model: "VIVE XR Series" }, session, () => 1700000000000);
+    assert.strictEqual(parseKeyValues(fs.readFileSync(session, "utf8")).model, "VIVE XR Series", "the driver's controllers");
     writeSession(null, session);
     assert.ok(!fs.existsSync(session), "cleared when the headset leaves");
   }],
@@ -172,7 +174,7 @@ module.exports = [
   ["turns the streaming tab into the NewLink driver's settings", () => {
     const game = { resolution: "hd", bitrate: { hd: 150 }, codec: "hevc", sharpenRate: 65, colorMode: "hsv1_4" };
     assert.deepStrictEqual(newlinkStreamSettings(game, RESOLUTIONS),
-      { eyeSize: 2208, encodeSize: 0, bitrateKbps: 75000, adaptiveBitrate: 1, foveaGaze: 0, codec: "hevc", tenBit: 1, colorMode: "hsv1_4", sharpenPercent: 65, saturationPercent: 140, superResolution: "ngsr" },
+      { eyeSize: 2208, encodeSize: 0, bitrateKbps: 75000, adaptiveBitrate: 1, frameSync: 1, foveaGaze: 0, codec: "hevc", tenBit: 1, colorMode: "hsv1_4", sharpenPercent: 65, saturationPercent: 140, superResolution: "ngsr" },
       "super resolution keeps the full picture and sharpens it in the headset");
     assert.strictEqual(newlinkStreamSettings(Object.assign({}, game, { edgeCompression: true }), RESOLUTIONS).encodeSize, 1632);
     assert.strictEqual(newlinkStreamSettings(Object.assign({}, game, { edgeCompression: true, resolution: "ultra" }), RESOLUTIONS).encodeSize, 1920,
@@ -180,30 +182,35 @@ module.exports = [
     assert.strictEqual(newlinkStreamSettings(Object.assign({}, game, { edgeCompression: true, resolution: "uhd" }), RESOLUTIONS).encodeSize, 2208,
       "at most what the headset decodes");
     const plain = newlinkStreamSettings({ resolution: "sd", bitrate: {}, codec: "avc", colorMode: "weird" }, RESOLUTIONS);
-    assert.deepStrictEqual(plain, { eyeSize: 1920, encodeSize: 0, bitrateKbps: 30000, adaptiveBitrate: 1, foveaGaze: 0, codec: "h264", tenBit: 0, colorMode: "default", sharpenPercent: 0, saturationPercent: 140, superResolution: "ngsr" });
+    assert.deepStrictEqual(plain, { eyeSize: 1920, encodeSize: 0, bitrateKbps: 30000, adaptiveBitrate: 1, frameSync: 1, foveaGaze: 0, codec: "h264", tenBit: 0, colorMode: "default", sharpenPercent: 0, saturationPercent: 140, superResolution: "ngsr" });
     assert.strictEqual(newlinkStreamSettings({}, RESOLUTIONS).sharpenPercent, 0, "off unless set");
     assert.strictEqual(newlinkStreamSettings({ sharpenRate: 140 }, RESOLUTIONS).sharpenPercent, 100);
     assert.strictEqual(newlinkStreamSettings({ adaptiveBitrate: false }, RESOLUTIONS).adaptiveBitrate, 0, "adaptive bitrate turned off");
+    assert.strictEqual(newlinkStreamSettings({ frameSync: false }, RESOLUTIONS).frameSync, 0, "frame sync turned off");
     assert.strictEqual(newlinkStreamSettings({ superResolutionMode: "gsr" }, RESOLUTIONS).superResolution, "gsr");
     assert.strictEqual(newlinkStreamSettings({ superResolutionMode: "off" }, RESOLUTIONS).superResolution, "off");
     assert.strictEqual(newlinkStreamSettings({ superResolutionMode: "weird" }, RESOLUTIONS).superResolution, "ngsr", "NGSR unless GSR or off");
     const fov = newlinkStreamSettings(Object.assign({}, game, { foveated: true }), RESOLUTIONS);
-    assert.deepStrictEqual([fov.encodeSize, fov.foveaGaze], [1632, 1], "the foveated encoder compresses like the edges, and follows the eyes");
-    assert.strictEqual(fov.warpEdgePercent, 25, "the border quality goes to the driver, which sizes the zone 1:1");
-    const light = newlinkStreamSettings(Object.assign({}, game, { foveated: true, foveaPreset: "light", foveaSize: 60 }), RESOLUTIONS);
+    assert.deepStrictEqual([fov.encodeSize, fov.foveaGaze], [1904, 1], "the foveated encoder compresses like the edges, and follows the eyes");
+    assert.strictEqual(fov.warpEdgePercent, 60, "the border quality goes to the driver (at least 60 % following the eyes), which sizes the zone 1:1");
+    const light = newlinkStreamSettings(Object.assign({}, game, { edgeCompression: true, foveaPreset: "light", foveaSize: 60 }), RESOLUTIONS);
     assert.deepStrictEqual([light.encodeSize, light.warpEdgePercent], [1472, 15], "a preset ignores the sliders");
-    const sharp = newlinkStreamSettings(Object.assign({}, game, { foveated: true, foveaPreset: "sharp" }), RESOLUTIONS);
+    const lightGaze = newlinkStreamSettings(Object.assign({}, game, { foveated: true, foveaPreset: "light" }), RESOLUTIONS);
+    assert.deepStrictEqual([lightGaze.encodeSize, lightGaze.warpEdgePercent], [1856, 60], "following the eyes, the borders keep 60 %");
+    const lowGaze = newlinkStreamSettings(Object.assign({}, game, { foveated: true, foveaPreset: "custom", foveaSize: 30, foveaQuality: 10 }), RESOLUTIONS);
+    assert.strictEqual(lowGaze.warpEdgePercent, 60, "a custom border quality below 60 % is raised while following the eyes");
+    const sharp = newlinkStreamSettings(Object.assign({}, game, { edgeCompression: true, foveaPreset: "sharp" }), RESOLUTIONS);
     assert.deepStrictEqual([sharp.encodeSize, sharp.warpEdgePercent], [1888, 45], "the sharpest preset encodes more");
-    assert.strictEqual(newlinkStreamSettings(Object.assign({}, game, { foveated: true, foveaPreset: "nope" }), RESOLUTIONS).encodeSize, 1632,
+    assert.strictEqual(newlinkStreamSettings(Object.assign({}, game, { edgeCompression: true, foveaPreset: "nope" }), RESOLUTIONS).encodeSize, 1632,
       "an unknown preset is the balanced one");
     assert.strictEqual(fov.warpCurve, undefined, "only the linear fall: no curve setting");
-    const big = newlinkStreamSettings(Object.assign({}, game, { foveated: true, foveaPreset: "custom", foveaSize: 50, foveaQuality: 50 }), RESOLUTIONS);
+    const big = newlinkStreamSettings(Object.assign({}, game, { edgeCompression: true, foveaPreset: "custom", foveaSize: 50, foveaQuality: 50 }), RESOLUTIONS);
     assert.deepStrictEqual([big.encodeSize, big.warpEdgePercent], [1936, 50], "a larger zone and more quality outside encode more pixels");
     const small = newlinkStreamSettings(Object.assign({}, game, { edgeCompression: true, foveaPreset: "custom", foveaSize: 15, foveaQuality: 10 }), RESOLUTIONS);
     assert.deepStrictEqual([small.encodeSize, small.warpEdgePercent], [1376, 10], "a small zone and little quality outside encode fewer");
-    const odd = newlinkStreamSettings(Object.assign({}, game, { foveated: true, resolution: "ultra", foveaPreset: "custom", foveaSize: 500, foveaQuality: "x" }), RESOLUTIONS);
+    const odd = newlinkStreamSettings(Object.assign({}, game, { edgeCompression: true, resolution: "ultra", foveaPreset: "custom", foveaSize: 500, foveaQuality: "x" }), RESOLUTIONS);
     assert.deepStrictEqual([odd.encodeSize, odd.warpEdgePercent], [2112, 25], "out-of-range sliders are clamped (a 50 % zone)");
-    const half = newlinkStreamSettings(Object.assign({}, game, { foveated: true, foveaPreset: "custom", foveaSize: 17.5, foveaQuality: 25 }), RESOLUTIONS);
+    const half = newlinkStreamSettings(Object.assign({}, game, { edgeCompression: true, foveaPreset: "custom", foveaSize: 17.5, foveaQuality: 25 }), RESOLUTIONS);
     assert.strictEqual(half.encodeSize, 1536, "the zone keeps its half percent (35 % shown)");
     assert.strictEqual(plain.warpEdgePercent, undefined, "no border quality without compression");
     assert.strictEqual(newlinkStreamSettings({ codec: "av1" }, RESOLUTIONS).codec, "hevc", "an older AV1 choice falls back to HEVC");
@@ -236,18 +243,25 @@ module.exports = [
     const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "nl-live-")), "NewLink", "stream-live.txt");
     const v = newlinkStreamSettings({ colorMode: "hsv1_4", saturation: 165, sharpenRate: 70 }, RESOLUTIONS);
     assert.ok(writeStreamLive(v, file));
-    assert.strictEqual(fs.readFileSync(file, "utf8"), "colorMode=hsv1_4\nsaturationPercent=165\nsuperResolution=ngsr\nsharpenPercent=70\nadaptiveBitrate=1\nfoveaGaze=0\nbitrateKbps=50000\nencodeSize=0\n");
+    assert.strictEqual(fs.readFileSync(file, "utf8"), "colorMode=hsv1_4\nsaturationPercent=165\nsuperResolution=ngsr\nsharpenPercent=70\nadaptiveBitrate=1\nfoveaGaze=0\nbitrateKbps=50000\nencodeSize=0\nframeSync=1\n");
     assert.ok(LIVE_KEYS.includes("game.bitrate") && LIVE_KEYS.includes("game.foveated") && !LIVE_KEYS.includes("game.resolution"), "presets apply live, the render resolution does not");
-    assert.ok(LIVE_KEYS.includes("game.superResolutionMode") && LIVE_KEYS.includes("game.colorMode") && LIVE_KEYS.includes("audio.micVolume") && LIVE_KEYS.includes("game.adaptiveBitrate"));
+    assert.ok(LIVE_KEYS.includes("game.superResolutionMode") && LIVE_KEYS.includes("game.colorMode") && LIVE_KEYS.includes("audio.micVolume") && LIVE_KEYS.includes("game.adaptiveBitrate") && LIVE_KEYS.includes("game.frameSync"));
+    assert.ok(writeStreamLive({ faceTracking: 2, micDevice: "", bodyTrackers: "waist", refreshRate: 90 }, file));
+    assert.strictEqual(fs.readFileSync(file, "utf8"), "faceTracking=2\nbodyTrackers=waist\nmicDevice=auto\n",
+      "face mode, body points and microphone output live, refresh rate not");
+    assert.ok(writeStreamLive({ bodyTrackers: "" }, file));
+    assert.strictEqual(fs.readFileSync(file, "utf8"), "bodyTrackers=none\n", "no body point: none, not a missing key");
+    assert.ok(LIVE_KEYS.includes("lab.faceTrackingMode") && LIVE_KEYS.includes("engine.micDevice") && LIVE_KEYS.includes("lab.bodyTracking"));
   }],
   ["turns the tracking tab into the NewLink driver's face and body settings", () => {
     const { newlinkTrackingSettings } = require("../src/service/engine.js");
-    assert.deepStrictEqual(newlinkTrackingSettings({}), { handTracking: 0, handSmoothing: 30, handSeparateRing: 1, faceTracking: 0, faceSend: 1, faceProtocol: 1, bodyTrackers: "" });
+    assert.deepStrictEqual(newlinkTrackingSettings({}), { handTracking: 0, handSmoothing: 30, handSeparateRing: 1, faceTracking: 0, faceProtocol: 1, bodyTrackers: "" });
     assert.deepStrictEqual(newlinkTrackingSettings({
       lab: { faceTrackingMode: 4, faceTrackingTransferProtocol: 2, bodyTracking: true },
       bodyPoints: { ankles: true, waist: true, knees: false },
-    }), { handTracking: 0, handSmoothing: 30, handSeparateRing: 1, faceTracking: 4, faceSend: 1, faceProtocol: 1, bodyTrackers: "waist,ankles" });
-    assert.strictEqual(newlinkTrackingSettings({ lab: { faceTrackingSend: false } }).faceSend, 0, "toggle off");
+    }), { handTracking: 0, handSmoothing: 30, handSeparateRing: 1, faceTracking: 4, faceProtocol: 1, bodyTrackers: "waist,ankles" });
+    assert.strictEqual(newlinkTrackingSettings({ lab: { faceTrackingMode: 2 } }).faceTracking, 2, "eyes only");
+    assert.strictEqual(newlinkTrackingSettings({ lab: { faceTrackingMode: 3 } }).faceTracking, 0, "unknown mode");
     assert.strictEqual(newlinkTrackingSettings({ game: { handTracking: true } }).handTracking, 1, "hand tracking on");
     assert.strictEqual(newlinkTrackingSettings({ game: { handSmoothing: 140 } }).handSmoothing, 100, "smoothing capped");
     assert.strictEqual(newlinkTrackingSettings({ lab: { faceTrackingTransferProtocol: 0, bodyTracking: false },
@@ -255,14 +269,14 @@ module.exports = [
   }],
   ["turns the audio tab into the NewLink driver's volumes", () => {
     const { newlinkAudioSettings, writeStreamLive } = require("../src/service/engine.js");
-    assert.deepStrictEqual(newlinkAudioSettings({}), { headsetVolume: 100, micVolume: 100, micNoiseSuppression: 1, micEnabled: 1, audioDevice: "" });
-    assert.deepStrictEqual(newlinkAudioSettings({ headsetVolume: 140, micVolume: 250, micDenoise: false, source: "off", micEnabled: false }),
-      { headsetVolume: 100, micVolume: 200, micNoiseSuppression: 0, micEnabled: 0, audioDevice: "off" });
+    assert.deepStrictEqual(newlinkAudioSettings({}), { headsetVolume: 100, micVolume: 100, micNoiseSuppression: 1, micEnabled: 1, micBoostCompensation: 1, audioDevice: "" });
+    assert.deepStrictEqual(newlinkAudioSettings({ headsetVolume: 140, micVolume: 250, micDenoise: false, source: "off", micEnabled: false, micBoostFix: false }),
+      { headsetVolume: 100, micVolume: 200, micNoiseSuppression: 0, micEnabled: 0, micBoostCompensation: 0, audioDevice: "off" });
     assert.strictEqual(newlinkAudioSettings({ source: "auto" }).audioDevice, "");
     assert.strictEqual(newlinkAudioSettings({ source: " Speakers (USB) | Line 1 |" }).audioDevice, "Speakers (USB)|Line 1");
     const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "nl-live-")), "NewLink", "stream-live.txt");
     assert.ok(writeStreamLive(newlinkAudioSettings({ headsetVolume: 40, micVolume: 150 }), file));
-    assert.strictEqual(fs.readFileSync(file, "utf8"), "headsetVolume=40\nmicVolume=150\nmicNoiseSuppression=1\nmicEnabled=1\naudioSource=auto\n");
+    assert.strictEqual(fs.readFileSync(file, "utf8"), "headsetVolume=40\nmicVolume=150\nmicNoiseSuppression=1\nmicEnabled=1\nmicBoostCompensation=1\naudioSource=auto\n");
     assert.ok(writeStreamLive(newlinkAudioSettings({ source: "Speakers (USB)|Line 1" }), file));
     assert.ok(fs.readFileSync(file, "utf8").includes("audioSource=Speakers (USB)|Line 1\n"));
   }],

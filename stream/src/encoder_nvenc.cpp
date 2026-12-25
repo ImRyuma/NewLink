@@ -144,9 +144,22 @@ bool NvencEncoder::Init(ID3D11Device* device, const EncoderConfig& c, std::strin
     rc.enableMinQP = 1;
     rc.minQP.qpInterP = rc.minQP.qpInterB = rc.minQP.qpIntra = uint32_t(c.min_qp);
   }
+  // Intra refresh: every 90 frames, 10 frames each re-encode a tenth of the picture without references. With key
+  // frames only on demand, a reference that differs between encoder and decoder (seen once: one eye turned magenta
+  // with the stream complete) otherwise stayed until reconnecting; it now heals within about a second.
+  NV_ENC_CAPS_PARAM ir_cap{};
+  ir_cap.version = NV_ENC_CAPS_PARAM_VER;
+  ir_cap.capsToQuery = NV_ENC_CAPS_SUPPORT_INTRA_REFRESH;
+  int intra_refresh = 0;
+  if (api_->f.nvEncGetEncodeCaps(enc_, codec, &ir_cap, &intra_refresh) != NV_ENC_SUCCESS) intra_refresh = 0;
   if (c.hevc) {
     rc.qpMapMode = NV_ENC_QP_MAP_DELTA;   // all zeros (no zone): the rate control's own QP
     NV_ENC_CONFIG_HEVC& h = cfg.encodeCodecConfig.hevcConfig;
+    if (intra_refresh) {
+      h.enableIntraRefresh = 1;
+      h.intraRefreshPeriod = 90;
+      h.intraRefreshCnt = 10;
+    }
     h.idrPeriod = cfg.gopLength;
     h.repeatSPSPPS = 1;
     h.chromaFormatIDC = 1;
@@ -155,6 +168,11 @@ bool NvencEncoder::Init(ID3D11Device* device, const EncoderConfig& c, std::strin
     Bt709(h.hevcVUIParameters);
   } else {
     NV_ENC_CONFIG_H264& h = cfg.encodeCodecConfig.h264Config;
+    if (intra_refresh) {
+      h.enableIntraRefresh = 1;
+      h.intraRefreshPeriod = 90;
+      h.intraRefreshCnt = 10;
+    }
     h.idrPeriod = cfg.gopLength;
     h.repeatSPSPPS = 1;
     h.chromaFormatIDC = 1;
@@ -200,7 +218,8 @@ bool NvencEncoder::Init(ID3D11Device* device, const EncoderConfig& c, std::strin
   qp_map_.assign(size_t(map_w_) * size_t(map_h_), 0);
   zone_dirty_ = true;
   name_ = std::string("NVIDIA NVENC ") + (c.hevc ? (ten ? "HEVC Main10" : "HEVC") : "H.264") + " P" +
-          std::to_string(preset) + (done_event_ ? ", async" : "");
+          std::to_string(preset) + (done_event_ ? ", async" : "") +
+          (intra_refresh ? ", intra refresh" : "");
   return true;
 }
 

@@ -86,6 +86,22 @@ class FramePacer {
 #endif
   }
 
+  // Whether the game keeps up with the headset: SteamVR presented at least 95 % of the vsyncs over the last second
+  // (back to no under 85 %). The headset's phase is only worth following then. A game far below the refresh rate (a
+  // heavy VRChat world) misses its vsync anyway, and following the headset while it did made it slower still (19
+  // pictures per second instead of 26 on an RTX 4070 Laptop) and jerky; a steady clock does not.
+  bool GameKeepsUp(uint64_t presents, int64_t now_ns, int64_t period_ns) {
+    if (!window_ns_) { window_ns_ = now_ns; window_presents_ = presents; return keeps_up_; }
+    const int64_t span = now_ns - window_ns_;
+    if (span < 1000000000) return keeps_up_;
+    const double ratio = double(presents - window_presents_) * double(period_ns) / double(span);
+    if (ratio < 0.85) keeps_up_ = false;
+    else if (ratio >= 0.95) keeps_up_ = true;
+    window_ns_ = now_ns;
+    window_presents_ = presents;
+    return keeps_up_;
+  }
+
   int64_t offset_ns() const {
     std::lock_guard<std::mutex> l(mu_);
     return offset_ns_;
@@ -119,6 +135,10 @@ class FramePacer {
   int64_t offset_ns_ = 0;
   std::atomic<bool> locked_{false};
   bool ever_locked_ = false;
+  // GameKeepsUp (vsync thread only).
+  int64_t window_ns_ = 0;
+  uint64_t window_presents_ = 0;
+  bool keeps_up_ = true;
 };
 
 }  // namespace newlink

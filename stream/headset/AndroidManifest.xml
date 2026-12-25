@@ -4,8 +4,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:metavr="http://schemas.meta.com/metavr-sdk"
     package="io.github.imryuma.newlink"
-    android:versionCode="54"
-    android:versionName="0.1.53"
+    android:versionCode="64"
+    android:versionName="0.1.63"
     android:installLocation="auto">
 
   <!-- minSdk 29: PICO 4 runs Android 10. targetSdk 34: Meta Horizon Store requires 34 for new apps (2026). Checked for
@@ -51,6 +51,8 @@
     <intent>
       <action android:name="org.khronos.openxr.OpenXRRuntimeService" />
     </intent>
+    <!-- Android's USB network sharing screen (Links.java). -->
+    <package android:name="com.android.settings" />
   </queries>
 
   <application
@@ -68,15 +70,17 @@
     <!-- Meta Horizon OS: the headsets the app runs on. -->
     <meta-data android:name="com.oculus.supportedDevices" android:value="quest2|questpro|quest3|quest3s" />
     <!-- HTC VIVE: the VIVE library lists apps with these (the values ALVR's single APK uses on VIVE Focus 3 and XR
-         Elite). The stream needs a 6DoF headset; controllers or hands are both fine. -->
+         Elite). The stream needs a 6DoF headset; two, one or no controller (hands only, "0") are all fine, as in
+         HTC's own streaming app. -->
     <meta-data android:name="minWaveSDKVersion" android:value="1" />
-    <meta-data android:name="com.htc.vr.content.NumController" android:value="1,2" />
+    <meta-data android:name="com.htc.vr.content.NumController" android:value="0,1,2" />
     <meta-data android:name="com.htc.vr.content.NumDoFController" android:value="3,6DoF" />
     <meta-data android:name="com.htc.vr.content.NumDoFHmd" android:value="6DoF" />
     <!-- Home: a floating window in the PICO home (PICO's 2D shell), with the PC list, the choice between SteamVR and
          the desktop, and the PC's desktop itself. -->
     <activity
         android:name="android.app.NativeActivity"
+        android:theme="@android:style/Theme.Translucent.NoTitleBar"
         android:exported="true"
         android:launchMode="singleTask"
         android:resizeableActivity="true"
@@ -114,6 +118,8 @@
         <category android:name="android.intent.category.DEFAULT" />
         <category android:name="org.khronos.openxr.intent.category.IMMERSIVE_HMD" />
         <category android:name="com.oculus.intent.category.VR" />
+        <!-- HTC VIVE (Wave runtime): the category its documentation gives VR activities. Not yet checked on a VIVE. -->
+        <category android:name="com.htc.intent.category.VRAPP" />
       </intent-filter>
     </activity>
   </application>

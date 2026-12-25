@@ -175,6 +175,15 @@ bool ShouldActivate(bool started_by_newlink, std::string* why) {
   return false;
 }
 
+// The model of the headset connected to the NewLink app now, from its session (empty when stale or not given).
+std::string SessionModel() {
+  const auto session = ReadKeyValues(NewLinkDir().empty() ? std::string() : NewLinkDir() + "session.txt");
+  const auto at = session.find("at"), model = session.find("model");
+  if (at == session.end() || model == session.end()) return std::string();
+  const long long age = static_cast<long long>(std::time(nullptr)) - std::atoll(at->second.c_str());
+  return age >= -60 && age <= kSessionMaxAgeSec ? model->second : std::string();
+}
+
 // For the PC app: whether this driver took the headset in the SteamVR that runs now (engine.js readDriverActive).
 void WriteDriverStatus(bool active) {
   if (NewLinkDir().empty()) return;
@@ -217,7 +226,10 @@ bool Has(const std::string& s, const char* part) { return s.find(part) != std::s
 // SteamVR device, whose name, icons, IPD and projection follow the headset connected (Hmd::Retarget).
 enum Family { kPico = 0, kQuest = 1, kVive = 2, kFamilyCount };
 struct FamilyInfo {
-  const char* hmd_model;
+  const char* hmd_serial;   // the headset device's serial number, chosen when SteamVR starts
+  const char* hmd_default;  // its model name when the headset reported none
+  const char* tracking_system;   // shared by the headset and its controllers, hands and trackers (Space Calibrator)
+  const char* hand_serial[2];    // the hands that replace the controllers put down
   const char* serial[2];   // left, right
   const char* manufacturer;
   const char* controller_type;
@@ -230,15 +242,15 @@ struct FamilyInfo {
 // Quest: the Touch render models and input profile of SteamVR's own Oculus driver, which ship with SteamVR; games
 // have bindings for them. The controller poses are already in the Touch frame (GripToTouchPose, server.cpp).
 // VIVE (Focus 3, XR Elite, Focus Vision: one controller for all three): its buttons are laid out like Touch, so it
-// uses the Touch controller type and input profile, and games' Touch bindings apply. Not checked on a VIVE yet: the
-// render model is a stand-in (SteamVR's Quest 3 Touch Plus) until NewLink's own Focus 3 models are converted from the
-// WebXR Input Profiles (htc-vive-focus-3), and the grip offset is PICO's (docs/adding-a-headset.md).
+// uses the Touch controller type and input profile, and games' Touch bindings apply. The render models are the Focus 3
+// ones SteamVR ships in its Steam Link driver (vrlink), drawn in the same frame as its Touch models. The grip offset
+// is ALVR's (docs/adding-a-headset.md).
 constexpr FamilyInfo kFamilies[kFamilyCount] = {
-    {"PICO (NewLink)", {"NewLink-Left", "NewLink-Right"}, "PICO", "pico_controller",
+    {"PICO-HMD", "PICO 4", "pico", {"PICO-HandLeft", "PICO-HandRight"}, {"PICO-Left", "PICO-Right"}, "PICO", "pico_controller",
      "{newlink}/input/newlink_pico_controller_profile.json"},
-    {"Quest (NewLink)", {"NewLink-Quest-Left", "NewLink-Quest-Right"}, "Oculus", "oculus_touch",
+    {"Oculus-HMD", "Meta Quest", "oculus", {"Oculus-HandLeft", "Oculus-HandRight"}, {"Oculus-Left", "Oculus-Right"}, "Oculus", "oculus_touch",
      "{oculus}/input/touch_profile.json"},
-    {"VIVE (NewLink)", {"NewLink-VIVE-Left", "NewLink-VIVE-Right"}, "HTC", "oculus_touch",
+    {"VIVE-HMD", "VIVE", "vive", {"VIVE-HandLeft", "VIVE-HandRight"}, {"VIVE-Left", "VIVE-Right"}, "HTC", "oculus_touch",
      "{oculus}/input/touch_profile.json"},
 };
 const char* const kFamilyNames[kFamilyCount] = {"PICO", "Quest", "VIVE"};
@@ -249,6 +261,27 @@ Family FamilyOf(const std::string& model) {
   if (Has(m, "vive") || Has(m, "htc")) return kVive;
   return kPico;   // unknown: PICO, as before
 }
+// The headset device's name in SteamVR and in tools such as Space Calibrator, which show the model and the serial
+// number: the headset's own name ("Meta Quest Pro", "PICO 4 Pro", "VIVE Focus Vision"), as its maker's software
+// names it, never "NewLink". The model comes from the headset's ro.product.model ("Quest Pro", "PICO 4 Pro").
+std::string HmdName(const std::string& model) {
+  std::string m = model;
+  while (!m.empty() && std::isspace((unsigned char)m.back())) m.pop_back();
+  while (!m.empty() && std::isspace((unsigned char)m.front())) m.erase(m.begin());
+  const Family f = FamilyOf(m);
+  if (m.empty()) return kFamilies[f].hmd_default;
+  const std::string l = Lower(m);
+  switch (f) {
+    case kQuest:
+      if (Has(l, "meta") || Has(l, "oculus")) return m;
+      return l == "quest" ? "Oculus Quest" : "Meta " + m;   // the first Quest was Oculus's
+    case kVive:
+      return Has(l, "vive") ? m : "VIVE " + m;
+    default:
+      return Has(l, "pico") ? m : "PICO " + m;
+  }
+}
+
 // NewLink's icon drawings (make_icons.py): one set per headset look, each with that headset's controllers. The Quest 1
 // uses the Quest 2's. Every VIVE (Focus 3, XR Elite, Focus Vision) has its own headset and the Focus 3's controllers,
 // which they share.
@@ -283,19 +316,25 @@ ControllerLook LookOf(const std::string& model, int side) {
     else if (Has(m, "quest 2") || Has(m, "quest2")) name = "Quest 2", rm = "oculus_quest2_controller_";
     return {std::string(name) + " (" + Hand + " Controller)", rm + hand, IconSetFor(model)};
   }
-  if (FamilyOf(model) == kVive)   // stand-in render model, see kFamilies
-    return {"VIVE Focus 3 (" + Hand + " Controller)", "oculus_quest_plus_controller_" + hand, IconSetFor(model)};
+  if (FamilyOf(model) == kVive)
+    return {"VIVE Focus 3 (" + Hand + " Controller)", "{vrlink}vive_focus3_controller_" + hand, IconSetFor(model)};
   const bool ultra = Has(m, "ultra");
   return {std::string(ultra ? "PICO 4 Ultra" : "PICO 4") + " (" + Hand + " Controller)",
           std::string("{newlink}newlink_") + (ultra ? "pico4ultra" : "pico4") + "_controller_" + hand, IconSetFor(model)};
 }
 
-// The last headset model connected, kept in the settings: SteamVR starts with that headset's devices. Drivers older
-// than the headset switch kept only "iconSet".
+// The headset SteamVR starts with (its devices and controllers): the one connected to the NewLink app now (its
+// session, fresh), else the last one connected (kept in the settings; drivers older than the headset switch kept only
+// "iconSet"), else Touch controllers, which every game has bindings for. A wrong guess leaves greyed controllers in
+// SteamVR for the session: it cannot remove a device.
 std::string LastModel() {
+  const std::string now = SessionModel();
+  if (!now.empty()) return now;
   const std::string m = StateString("headsetModel");
   if (!m.empty()) return m;
-  return StateString("iconSet") == "pico4ultra" ? "PICO 4 Ultra" : "PICO 4";
+  const std::string icons = StateString("iconSet");
+  if (!icons.empty()) return icons == "pico4ultra" ? "PICO 4 Ultra" : "PICO 4";
+  return "Meta Quest";
 }
 
 int SettingInt(const char* key, int def) {
@@ -364,12 +403,12 @@ class Hmd : public ITrackedDeviceServerDriver, public IVRDisplayComponent, publi
     id_ = id;
     PropertyContainerHandle_t c = VRProperties()->TrackedDeviceToPropertyContainer(id);
     const std::string model = LastModel();
-    VRProperties()->SetStringProperty(c, Prop_ModelNumber_String, kFamilies[FamilyOf(model)].hmd_model);
-    VRProperties()->SetStringProperty(c, Prop_ManufacturerName_String, "NewLink");
-    // Same tracking system as the controllers and body trackers ("oculus", as Virtual Desktop and Quest Link name
-    // theirs): Space Calibrator calibrates per tracking system, so the headset and controllers must be in one, and
-    // calibrations made under those streamers then carry over.
-    VRProperties()->SetStringProperty(c, Prop_TrackingSystemName_String, "oculus");
+    VRProperties()->SetStringProperty(c, Prop_ModelNumber_String, HmdName(model).c_str());
+    VRProperties()->SetStringProperty(c, Prop_ManufacturerName_String, kFamilies[FamilyOf(model)].manufacturer);
+    // Its maker's tracking system ("pico", "oculus" as Quest Link names it, "vive"), shared with its controllers,
+    // hands and trackers: Space Calibrator calibrates per tracking system and lists the devices of each under its
+    // name, so a PICO headset and its controllers show as PICO, a Quest and its Touch controllers as Oculus.
+    VRProperties()->SetStringProperty(c, Prop_TrackingSystemName_String, kFamilies[FamilyOf(model)].tracking_system);
     VRProperties()->SetStringProperty(c, Prop_RenderModelName_String, "generic_hmd");
     SetStatusIcons(c, IconSetFor(model), "headset");
     VRProperties()->SetFloatProperty(c, Prop_UserIpdMeters_Float, s_->ipd());
@@ -465,7 +504,9 @@ class Hmd : public ITrackedDeviceServerDriver, public IVRDisplayComponent, publi
   void Retarget(const std::string& model) {
     if (id_ == k_unTrackedDeviceIndexInvalid) return;
     PropertyContainerHandle_t c = VRProperties()->TrackedDeviceToPropertyContainer(id_);
-    VRProperties()->SetStringProperty(c, Prop_ModelNumber_String, kFamilies[FamilyOf(model)].hmd_model);
+    VRProperties()->SetStringProperty(c, Prop_ModelNumber_String, HmdName(model).c_str());
+    VRProperties()->SetStringProperty(c, Prop_ManufacturerName_String, kFamilies[FamilyOf(model)].manufacturer);
+    VRProperties()->SetStringProperty(c, Prop_TrackingSystemName_String, kFamilies[FamilyOf(model)].tracking_system);
     SetStatusIcons(c, IconSetFor(model), "headset");
     VRProperties()->SetFloatProperty(c, Prop_UserIpdMeters_Float, s_->ipd());
     newlink::Fov f[2] = {s_->fov(0), s_->fov(1)};
@@ -540,10 +581,12 @@ class Hmd : public ITrackedDeviceServerDriver, public IVRDisplayComponent, publi
     if (it == sets_.end()) return;
     auto set = it->second;
     for (auto x : set->handle) sets_.erase(x);
+    forget_views_ = true;
   }
   void DestroyAllSwapTextureSets(uint32_t pid) override {
     std::lock_guard<std::mutex> l(mu_);
     for (auto it = sets_.begin(); it != sets_.end();) it = it->second->pid == pid ? sets_.erase(it) : std::next(it);
+    forget_views_ = true;
   }
   void GetNextSwapTextureSetIndex(SharedTextureHandle_t h[2], uint32_t (*idx)[2]) override {
     std::lock_guard<std::mutex> l(mu_);
@@ -587,6 +630,7 @@ class Hmd : public ITrackedDeviceServerDriver, public IVRDisplayComponent, publi
       layer_count_ = 0;
     }
     if (count == 0) return;
+    presents_++;
     if (fov_ok) FollowRenderFov(fov);
     ID3D11Device* dev = s_->device();
     ComPtr<IDXGIKeyedMutex> km;
@@ -599,6 +643,7 @@ class Hmd : public ITrackedDeviceServerDriver, public IVRDisplayComponent, publi
       if (sync_tex_) sync_tex_.As(&km);
     }
     if (km && km->AcquireSync(0, 100) != S_OK) return;
+    if (forget_views_.exchange(false)) s_->ForgetViews();   // a closed application's textures are let go
     s_->SubmitFrame(layers, count, pose);
     if (km) km->ReleaseSync(0);
   }
@@ -650,9 +695,17 @@ class Hmd : public ITrackedDeviceServerDriver, public IVRDisplayComponent, publi
     // The vsync follows the headset's frames (FramePacer), or a steady clock with frameSync off.
     newlink::SetStreamingThread(THREAD_PRIORITY_TIME_CRITICAL, L"NewLink vsync");
     int64_t next = newlink::FramePacer::Now();
+    bool followed = true;
     while (running_) {
       int64_t period = s_->frame_period_ns();
-      next = s_->frame_sync() ? s_->pacer().Next(next, period) : next + period;
+      // After a stall (PC asleep, debugger) the clock starts again from now instead of firing every missed vsync.
+      if (newlink::FramePacer::Now() - next > 4 * period) next = newlink::FramePacer::Now();
+      const bool follow = s_->frame_sync() && s_->pacer().GameKeepsUp(presents_, newlink::FramePacer::Now(), period);
+      if (follow != followed && s_->frame_sync())
+        Log(follow ? "frame timing: the game keeps up again, following the headset's frames"
+                   : "frame timing: the game is below the refresh rate, steady clock until it keeps up");
+      followed = follow;
+      next = follow ? s_->pacer().Next(next, period) : next + period;
       newlink::FramePacer::SleepUntil(next);
       VRServerDriverHost()->VsyncEvent(0);
     }
@@ -663,8 +716,10 @@ class Hmd : public ITrackedDeviceServerDriver, public IVRDisplayComponent, publi
   int eye_, fps_;
   uint32_t id_ = k_unTrackedDeviceIndexInvalid;
   std::atomic<bool> running_{false};
+  std::atomic<uint64_t> presents_{0};   // Present calls with a frame, for FramePacer::GameKeepsUp
   std::thread vsync_;
   std::mutex mu_;
+  std::atomic<bool> forget_views_{false};
   std::map<SharedTextureHandle_t, std::shared_ptr<SwapSet>> sets_;
   static constexpr int kMaxLayers = 8;
   StreamServer::FrameLayer layers_[kMaxLayers];
@@ -710,20 +765,20 @@ struct BodyPoint {
   const char* role;     // SteamVR tracker role; empty: none
 };
 constexpr BodyPoint kBodyPoints[] = {
-    {"waist", 0, "NewLink-Waist", "TrackerRole_Waist"},
-    {"chest", 9, "NewLink-Chest", "TrackerRole_Chest"},
-    {"hips", 1, "NewLink-LeftHip", ""},
-    {"hips", 2, "NewLink-RightHip", ""},
-    {"knees", 4, "NewLink-LeftKnee", "TrackerRole_LeftKnee"},
-    {"knees", 5, "NewLink-RightKnee", "TrackerRole_RightKnee"},
-    {"ankles", 7, "NewLink-LeftFoot", "TrackerRole_LeftFoot"},
-    {"ankles", 8, "NewLink-RightFoot", "TrackerRole_RightFoot"},
-    {"shoulders", 16, "NewLink-LeftShoulder", "TrackerRole_LeftShoulder"},
-    {"shoulders", 17, "NewLink-RightShoulder", "TrackerRole_RightShoulder"},
-    {"elbows", 18, "NewLink-LeftElbow", "TrackerRole_LeftElbow"},
-    {"elbows", 19, "NewLink-RightElbow", "TrackerRole_RightElbow"},
-    {"wrists", 20, "NewLink-LeftWrist", "TrackerRole_LeftWrist"},
-    {"wrists", 21, "NewLink-RightWrist", "TrackerRole_RightWrist"},
+    {"waist", 0, "PICO-Waist", "TrackerRole_Waist"},
+    {"chest", 9, "PICO-Chest", "TrackerRole_Chest"},
+    {"hips", 1, "PICO-LeftHip", ""},
+    {"hips", 2, "PICO-RightHip", ""},
+    {"knees", 4, "PICO-LeftKnee", "TrackerRole_LeftKnee"},
+    {"knees", 5, "PICO-RightKnee", "TrackerRole_RightKnee"},
+    {"ankles", 7, "PICO-LeftFoot", "TrackerRole_LeftFoot"},
+    {"ankles", 8, "PICO-RightFoot", "TrackerRole_RightFoot"},
+    {"shoulders", 16, "PICO-LeftShoulder", "TrackerRole_LeftShoulder"},
+    {"shoulders", 17, "PICO-RightShoulder", "TrackerRole_RightShoulder"},
+    {"elbows", 18, "PICO-LeftElbow", "TrackerRole_LeftElbow"},
+    {"elbows", 19, "PICO-RightElbow", "TrackerRole_RightElbow"},
+    {"wrists", 20, "PICO-LeftWrist", "TrackerRole_LeftWrist"},
+    {"wrists", 21, "PICO-RightWrist", "TrackerRole_RightWrist"},
 };
 
 class BodyTracker : public ITrackedDeviceServerDriver {
@@ -732,9 +787,9 @@ class BodyTracker : public ITrackedDeviceServerDriver {
   EVRInitError Activate(uint32_t id) override {
     id_ = id;
     PropertyContainerHandle_t c = VRProperties()->TrackedDeviceToPropertyContainer(id);
-    VRProperties()->SetStringProperty(c, Prop_ModelNumber_String, "NewLink body tracker");
-    VRProperties()->SetStringProperty(c, Prop_ManufacturerName_String, "NewLink");
-    VRProperties()->SetStringProperty(c, Prop_TrackingSystemName_String, "oculus");   // same space as the headset
+    VRProperties()->SetStringProperty(c, Prop_ModelNumber_String, "PICO Motion Tracker");
+    VRProperties()->SetStringProperty(c, Prop_ManufacturerName_String, "PICO");
+    VRProperties()->SetStringProperty(c, Prop_TrackingSystemName_String, kFamilies[kPico].tracking_system);   // PICO's
     // Its own input profile, with no buttons and no priority: with the Vive Tracker's (priority 6, the only profile
     // that has one), SteamVR's binding window for an app picked "Vive Tracker (Chest)" over the controllers.
     VRProperties()->SetStringProperty(c, Prop_ControllerType_String, "newlink_body_tracker");
@@ -750,12 +805,12 @@ class BodyTracker : public ITrackedDeviceServerDriver {
   void* GetComponent(const char*) override { return nullptr; }
   void DebugRequest(const char*, char* r, uint32_t n) override { if (n) r[0] = 0; }
   DriverPose_t GetPose() override {
-    TrackedPose t = s_->body_joint(p_.joint);
+    TrackedPose t = enabled_ ? s_->body_joint(p_.joint) : TrackedPose{};
     // Shown as switched off once the joint has had no valid pose for a moment (Motion Trackers off, body tracking
     // stopped): games such as VRChat then leave full body tracking instead of keeping trackers frozen in place.
     const auto now = std::chrono::steady_clock::now();
     if (t.valid) last_valid_ = now;
-    const bool connected = last_valid_.time_since_epoch().count() != 0 && now - last_valid_ < std::chrono::milliseconds(1500);
+    const bool connected = enabled_ && last_valid_.time_since_epoch().count() != 0 && now - last_valid_ < std::chrono::milliseconds(1500);
     if (connected != connected_) {
       connected_ = connected;
       Log(std::string("body tracker ") + p_.serial + (connected ? " on" : " off"));
@@ -771,10 +826,14 @@ class BodyTracker : public ITrackedDeviceServerDriver {
     if (id_ != k_unTrackedDeviceIndexInvalid)
       VRServerDriverHost()->TrackedDevicePoseUpdated(id_, GetPose(), sizeof(DriverPose_t));
   }
+  const BodyPoint& point() const { return p_; }
+  // A point turned off in NewLink: SteamVR cannot remove a device, so it shows as switched off until SteamVR stops.
+  void set_enabled(bool on) { enabled_ = on; }
 
  private:
   StreamServer* s_;
   BodyPoint p_;
+  std::atomic<bool> enabled_{true};
   uint32_t id_ = k_unTrackedDeviceIndexInvalid;
   std::chrono::steady_clock::time_point last_valid_{};   // last valid pose of the joint (GetPose)
   bool connected_ = false;
@@ -800,7 +859,7 @@ class Controller : public ITrackedDeviceServerDriver {
     VRProperties()->SetStringProperty(c, Prop_ManufacturerName_String, f.manufacturer);
     VRProperties()->SetStringProperty(c, Prop_ControllerType_String, f.controller_type);
     VRProperties()->SetStringProperty(c, Prop_InputProfilePath_String, f.input_profile);
-    VRProperties()->SetStringProperty(c, Prop_TrackingSystemName_String, "oculus");   // the headset's tracking system
+    VRProperties()->SetStringProperty(c, Prop_TrackingSystemName_String, f.tracking_system);   // its headset's
     std::string model;
     {
       std::lock_guard<std::mutex> g(model_mu_);
@@ -1046,14 +1105,16 @@ class Provider : public IServerTrackedDeviceProvider {
     s.audio_device = SettingString("audioDevice", "");
     s.mic_device = SettingString("micDevice", "");
     s.mic_noise_suppression = SettingInt("micNoiseSuppression", 1) != 0;
+    s.mic_boost_compensation = SettingInt("micBoostCompensation", 1) != 0;
     s.headset_volume_pct = std::clamp(SettingInt("headsetVolume", 100), 0, 100);
     s.mic_volume_pct = std::clamp(SettingInt("micVolume", 100), 0, 200);
     s.mic_enabled = SettingInt("micEnabled", 1) != 0;
-    // Face tracking: PICO Connect's modes (0 off, 1 face, 4 face and eyes) and transfer protocols (1, 2; the OSC one,
-    // 0, is not done by this driver: VRCFaceTracking's port then).
+    // Face tracking: 0 off, 1 face, 2 eyes, 4 face and eyes (1 and 4 are PICO Connect's values), and PICO Connect's
+    // transfer protocols (1, 2; the OSC one, 0, is not done by this driver: VRCFaceTracking's port then).
     const int face = SettingInt("faceTracking", 0);
-    if (face == 1 || face == 4) s.face_flags = nlp::kTrackFace | (face == 4 ? nlp::kTrackEyes : 0u);
-    if (SettingInt("faceSend", 1) != 0) s.tracking |= s.face_flags;
+    if (face == 1 || face == 4) s.face_flags |= nlp::kTrackFace;
+    if (face == 2 || face == 4) s.face_flags |= nlp::kTrackEyes;
+    s.tracking |= s.face_flags;
     // Hand tracking: a controller put down is replaced by the hand the headset tracks.
     s.hand_tracking = SettingInt("handTracking", 0) != 0;
     if (s.hand_tracking) s.tracking |= nlp::kTrackHands;
@@ -1062,10 +1123,8 @@ class Provider : public IServerTrackedDeviceProvider {
     s.face_header = SettingInt("faceProtocol", 1) == 2;
     s.face_port = s.face_header ? 29765 : 29763;
     // Body points ("waist,knees,ankles"): one SteamVR tracker each, from the headset's body tracking.
-    const std::string points = "," + SettingString("bodyTrackers", "") + ",";
-    for (const BodyPoint& b : kBodyPoints)
-      if (points.find("," + std::string(b.name) + ",") != std::string::npos) body_points_.push_back(&b);
-    if (!body_points_.empty()) s.tracking |= nlp::kTrackBody;
+    const std::string body_points = SettingString("bodyTrackers", "");
+    if (!body_points.empty()) s.tracking |= nlp::kTrackBody;
     // Foveated encoding: with edge compression, the sharp centre zone follows the eyes (headsets with eye tracking).
     s.fovea_gaze = SettingInt("foveaGaze", 1) != 0;
     if (s.fovea_gaze && s.Warp().on) s.tracking |= nlp::kTrackGaze;
@@ -1091,9 +1150,11 @@ class Provider : public IServerTrackedDeviceProvider {
     }
     server_->Start();
     hmd_ = std::make_unique<Hmd>(server_.get(), s.eye_size, s.fps);
-    VRServerDriverHost()->TrackedDeviceAdded("NewLink-HMD", TrackedDeviceClass_HMD, hmd_.get());
-    // The controllers of the last headset connected; another headset's are added when it connects (RunFrame).
+    // The serial number follows the last headset's maker ("Oculus-HMD", "PICO-HMD"); SteamVR cannot rename a device,
+    // so after a switch to another maker's headset it changes at SteamVR's next start (the model name changes at once).
     model_ = LastModel();
+    VRServerDriverHost()->TrackedDeviceAdded(kFamilies[FamilyOf(model_)].hmd_serial, TrackedDeviceClass_HMD, hmd_.get());
+    // The controllers of the last headset connected; another headset's are added when it connects (RunFrame).
     family_ = FamilyOf(model_);
     AddControllers(Family(family_.load()), model_);
     // The hands that replace the controllers put down (hand tracking on when SteamVR starts).
@@ -1106,15 +1167,9 @@ class Provider : public IServerTrackedDeviceProvider {
           std::lock_guard<std::mutex> g(ctrl_mu_);
           ctrl_.push_back(std::move(c));
         }
-        VRServerDriverHost()->TrackedDeviceAdded(i == 0 ? "NewLink-HandLeft" : "NewLink-HandRight", TrackedDeviceClass_Controller, p);
+        VRServerDriverHost()->TrackedDeviceAdded(kFamilies[family_.load()].hand_serial[i], TrackedDeviceClass_Controller, p);
       }
-    for (const BodyPoint* b : body_points_) {
-      // Its role, as SteamVR's "Manage trackers" would set it (steamvr.vrsettings, trackers section).
-      if (*b->role) VRSettings()->SetString("trackers", (std::string("/devices/newlink/") + b->serial).c_str(), b->role);
-      body_.push_back(std::make_unique<BodyTracker>(server_.get(), *b));
-      VRServerDriverHost()->TrackedDeviceAdded(b->serial, TrackedDeviceClass_GenericTracker, body_.back().get());
-    }
-    if (!body_points_.empty()) Log("body tracking: " + std::to_string(body_points_.size()) + " trackers");
+    SetBodyPoints(body_points);
     running_ = true;
     tracker_ = std::thread([this] { TrackingLoop(); });
     Log("driver started (eye " + std::to_string(s.eye_size) + " px, " + std::to_string(s.fps) + " Hz, " +
@@ -1164,6 +1219,11 @@ class Provider : public IServerTrackedDeviceProvider {
       headset_gen_ = server_->headset_generation();
       const std::string model = server_->headset_model();
       if (!model.empty()) SwitchHeadset(model);
+    }
+    // NewLink changed the body points while SteamVR runs (StreamServer::ApplyLive).
+    if (server_ && server_->body_generation() != body_gen_) {
+      body_gen_ = server_->body_generation();
+      SetBodyPoints(server_->body_trackers());
     }
     VREvent_t e;
     while (VRServerDriverHost()->PollNextEvent(&e, sizeof e)) {
@@ -1232,19 +1292,49 @@ class Provider : public IServerTrackedDeviceProvider {
     }
   }
 
+  std::vector<BodyTracker*> BodyTrackers() {
+    std::lock_guard<std::mutex> g(body_mu_);
+    std::vector<BodyTracker*> v;
+    for (auto& b : body_) v.push_back(b.get());
+    return v;
+  }
+
+  // Body points ("waist,knees,ankles", empty: none): one SteamVR tracker each, from the headset's body tracking. The
+  // trackers missing are added (also while SteamVR runs), those of the points left out switched off.
+  void SetBodyPoints(const std::string& names) {
+    const std::string points = "," + names + ",";
+    const std::vector<BodyTracker*> have = BodyTrackers();
+    int on = 0, added = 0;
+    for (const BodyPoint& b : kBodyPoints) {
+      const bool want = points.find("," + std::string(b.name) + ",") != std::string::npos;
+      on += want;
+      BodyTracker* t = nullptr;
+      for (BodyTracker* h : have)
+        if (std::strcmp(h->point().serial, b.serial) == 0) t = h;
+      if (t) { t->set_enabled(want); continue; }
+      if (!want) continue;
+      // Its role, as SteamVR's "Manage trackers" would set it (steamvr.vrsettings, trackers section).
+      if (*b.role) VRSettings()->SetString("trackers", (std::string("/devices/newlink/") + b.serial).c_str(), b.role);
+      auto u = std::make_unique<BodyTracker>(server_.get(), b);
+      BodyTracker* p = u.get();
+      {
+        std::lock_guard<std::mutex> g(body_mu_);
+        body_.push_back(std::move(u));
+      }
+      VRServerDriverHost()->TrackedDeviceAdded(b.serial, TrackedDeviceClass_GenericTracker, p);
+      added++;
+    }
+    if (on || !have.empty())
+      Log("body tracking: " + std::to_string(on) + " trackers on" + (added ? ", " + std::to_string(added) + " added" : ""));
+  }
+
   void TrackingLoop() {
     uint64_t gen = ~0ull;
-    int idle = 0;
     while (running_) {
-      uint64_t g = server_->tracking_generation();
-      if (g != gen || ++idle >= 10) {  // on each tracking update, or every 10 ms without one
-        gen = g;
-        idle = 0;
-        if (hmd_) hmd_->UpdatePose();
-        for (Controller* c : Controllers()) c->Update();
-        for (auto& b : body_) b->Update();
-      }
-      Sleep(1);
+      gen = server_->WaitTracking(gen, 10);   // on each tracking update, or every 10 ms without one
+      if (hmd_) hmd_->UpdatePose();
+      for (Controller* c : Controllers()) c->Update();
+      for (BodyTracker* b : BodyTrackers()) b->Update();
     }
   }
   uint64_t headset_gen_ = 0;   // StreamServer::headset_generation already handled (RunFrame)
@@ -1257,8 +1347,10 @@ class Provider : public IServerTrackedDeviceProvider {
   // Each family's left and right controllers added so far, and the hands (hand tracking). Only ever grows: SteamVR
   // keeps the devices until it stops.
   std::vector<std::unique_ptr<Controller>> ctrl_;
-  std::vector<const BodyPoint*> body_points_;
+  std::mutex body_mu_;
+  // The body trackers added so far; only ever grows, like ctrl_.
   std::vector<std::unique_ptr<BodyTracker>> body_;
+  uint64_t body_gen_ = 0;   // StreamServer::body_generation already handled (RunFrame)
   std::thread tracker_;
   bool active_ = false;   // this SteamVR is NewLink's (ShouldActivate); otherwise nothing was added or started
   std::atomic<bool> running_{false};

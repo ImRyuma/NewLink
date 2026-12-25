@@ -40,7 +40,7 @@ const LEGACY_OVERRIDES = [
 // (moved to its state file by the driver itself) and settings only set by hand for development. Every other key is a
 // stream setting older versions wrote there: removed once NewLink's own settings file exists.
 const SECTION_KEEP = new Set(["enable", "blocked_by_safe_mode", "forcedAt", "forcedDriverBefore", "headsetFov", "headsetModel",
-  "iconSet", "headsetHost", "frameSync", "universeId", "alwaysActivate", "warpCenterPercent", "warpEdgePercent"]);
+  "iconSet", "headsetHost", "universeId", "alwaysActivate", "warpCenterPercent", "warpEdgePercent"]);
 
 /** NewLink's own folder, %LOCALAPPDATA%\NewLink, shared with the driver. */
 const dataDir = () => path.join(process.env.LOCALAPPDATA || "", "NewLink");
@@ -88,8 +88,9 @@ function writeSession(headset, file = sessionFile(), now = Date.now) {
   try {
     if (!headset) { fs.rmSync(file, { force: true }); return true; }
     // address: where the driver connects (out, like the control channel: no firewall rule needed).
+    // model: the headset's recognised name, so that SteamVR starts with its maker's controllers.
     writeAtomic(file, keyValueText({ at: Math.floor(now() / 1000), pid: process.pid, headset: headset.name || "",
-      address: headset.address || undefined }));
+      address: headset.address || undefined, model: headset.model || undefined }));
     return true;
   } catch (_) { return false; }
 }
@@ -308,10 +309,10 @@ function applyEngine(on, o = {}) {
 }
 
 // Settings the NewLink driver reads when SteamVR starts.
-const NEWLINK_KEYS = ["game.resolution", "game.bitrate", "game.adaptiveBitrate", "game.foveated", "game.foveaPreset", "game.foveaSize", "game.foveaQuality", "game.codec", "game.tenBit", "game.sharpenRate",
+const NEWLINK_KEYS = ["game.resolution", "game.bitrate", "game.adaptiveBitrate", "game.frameSync", "game.foveated", "game.foveaPreset", "game.foveaSize", "game.foveaQuality", "game.codec", "game.tenBit", "game.sharpenRate",
   "game.edgeCompression", "game.colorMode", "game.saturation", "game.superResolutionMode", "audio.headsetVolume", "audio.micVolume", "audio.micDenoise",
-  "audio.micEnabled", "audio.source", "game.handTracking", "game.handSmoothing", "game.handSeparateRing",
-  "lab.faceTrackingMode", "lab.faceTrackingSend", "lab.bodyTracking", "bodyPoints"];
+  "audio.micEnabled", "audio.micBoostFix", "audio.source", "game.handTracking", "game.handSmoothing", "game.handSeparateRing",
+  "lab.faceTrackingMode", "lab.bodyTracking", "bodyPoints"];
 
 /**
  * The driver_newlink values that follow the streaming tab: per-eye render size from the resolution preset, the
@@ -336,6 +337,10 @@ const NEWLINK_KEYS = ["game.resolution", "game.bitrate", "game.adaptiveBitrate",
 // zone already looked like most of the view in a PICO 4 Pro).
 const FOVEA_SIZE = { def: 30, min: 15, max: 50 };
 const FOVEA_QUALITY = { def: 25, min: 10, max: 70 };
+// While the zone follows the eyes, the borders keep at least this quality: as the zone moves, what it leaves turns
+// blurred and what it reaches sharp, and PICO's coarse gaze never puts it exactly where one looks. Below 60 % that
+// showed as the view sliding or being resized (PICO 4 Pro, eye-look weights, zone gliding with the eyes, 2026-12-11).
+const FOVEA_GAZE_MIN_QUALITY = 60;
 // Keep in step with app/ui/app.js FOVEA_PRESETS. "balanced" is the tuned default.
 const FOVEA_PRESETS = {
   light: { size: 20, quality: 15 },
@@ -348,12 +353,13 @@ const ENCODE_MAX = 2208;
 const pctIn = (v, r) => { const n = Number(v); return Number.isFinite(n) ? Math.round(Math.min(r.max, Math.max(r.min, n))) : r.def; };
 /** The sharp zone's size and the border quality in percent: the preset's, or the custom mode's. */
 function foveaValues(game = {}) {
-  if (game.foveaPreset === "custom") {
+  const f = game.foveaPreset === "custom"
     // The size to the half percent: the app's slider moves by 2.5 (5 % shown).
-    return { size: Math.round(Math.min(FOVEA_SIZE.max, Math.max(FOVEA_SIZE.min, Number(game.foveaSize))) * 2) / 2 || FOVEA_SIZE.def,
-      quality: pctIn(game.foveaQuality, FOVEA_QUALITY) };
-  }
-  return Object.assign({}, FOVEA_PRESETS[game.foveaPreset] || FOVEA_PRESETS.balanced);
+    ? { size: Math.round(Math.min(FOVEA_SIZE.max, Math.max(FOVEA_SIZE.min, Number(game.foveaSize))) * 2) / 2 || FOVEA_SIZE.def,
+      quality: pctIn(game.foveaQuality, FOVEA_QUALITY) }
+    : Object.assign({}, FOVEA_PRESETS[game.foveaPreset] || FOVEA_PRESETS.balanced);
+  if (game.foveated) f.quality = Math.max(f.quality, FOVEA_GAZE_MIN_QUALITY);
+  return f;
 }
 function warpEncodeSize(eyeSize, game = {}) {
   const f = foveaValues(game), zone = f.size / 100, quality = f.quality / 100;
@@ -371,6 +377,8 @@ function newlinkStreamSettings(game = {}, widths = {}) {
     encodeSize: game.edgeCompression || game.foveated ? warpEncodeSize(eyeSize, game) : 0,
     bitrateKbps: Math.round(mbps * 1000 / 2),
     adaptiveBitrate: game.adaptiveBitrate === false ? 0 : 1,   // up to bitrateKbps, on unless turned off, applied at once
+    // SteamVR's vsync follows the headset's frames while the game keeps up; on unless turned off, applied at once.
+    frameSync: game.frameSync === false ? 0 : 1,
     foveaGaze: game.foveated ? 1 : 0,   // the sharp zone follows the eyes; live while the size stays
     codec: game.codec === "avc" ? "h264" : "hevc",
     // HEVC Main10: smoother gradients in dark scenes at the same cost; on unless turned off, 8-bit if the GPU refuses.
@@ -393,8 +401,9 @@ function newlinkStreamSettings(game = {}, widths = {}) {
 
 /**
  * The driver_newlink values that follow the audio tab: the volume of the PC sound sent to the
- * headset (0..100 %), of the headset microphone played to Windows (0..200 %, above 100 louder) and the headset's
- * noise suppressor (NewLink's headset app; its echo canceller always runs).
+ * headset (0..100 %), of the headset microphone played to Windows (0..200 %, above 100 louder), the headset's
+ * noise suppressor (NewLink's headset app; its echo canceller always runs) and the correction of a virtual cable's
+ * recording boost (Steam Streaming Microphone: +30 dB).
  * @param {object} audio  settings.audio
  */
 function newlinkAudioSettings(audio = {}) {
@@ -404,6 +413,7 @@ function newlinkAudioSettings(audio = {}) {
     micVolume: pct(audio.micVolume, 200),
     micNoiseSuppression: audio.micDenoise === false ? 0 : 1,
     micEnabled: audio.micEnabled === false ? 0 : 1,   // shared with the headset menu's microphone button
+    micBoostCompensation: audio.micBoostFix === false ? 0 : 1,
     audioDevice: audioDevice(audio.source),
   };
 }
@@ -437,7 +447,7 @@ function audioDevice(source) {
 const BODY_POINTS = ["waist", "chest", "hips", "knees", "ankles", "shoulders", "elbows", "wrists"];
 
 /**
- * The driver_newlink values that follow the tracking tab: face tracking mode (0 off, 1 face, 4 face and eyes; the
+ * The driver_newlink values that follow the tracking tab: face tracking mode (0 off, 1 face, 2 eyes, 4 face and eyes; the
  * face goes to NewLink's VRCFaceTracking module on port 29763) and the body points that get a SteamVR tracker
  * ("waist,knees,ankles", empty: none).
  * @param {object} settings  the settings ({lab, bodyPoints})
@@ -450,8 +460,7 @@ function newlinkTrackingSettings(settings = {}) {
     handTracking: game.handTracking ? 1 : 0,   // controllers put down become the tracked hands
     handSmoothing: smoothing(game.handSmoothing),   // 0..100 %, applied at once
     handSeparateRing: game.handSeparateRing === false ? 0 : 1,   // on unless turned off, applied at once
-    faceTracking: mode === 1 || mode === 4 ? mode : 0,
-    faceSend: lab.faceTrackingSend === false ? 0 : 1,   // the toggle: on unless turned off, applied at once
+    faceTracking: [1, 2, 4].includes(mode) ? mode : 0,
     faceProtocol: 1,
     bodyTrackers: lab.bodyTracking ? BODY_POINTS.filter((p) => points[p]).join(",") : "",
   };
@@ -471,17 +480,17 @@ function setStreamStopped(stopped, file = streamStopFile()) {
 }
 
 // Settings the running NewLink driver applies at once (StreamServer::ApplyLive): colours, sharpening, super resolution,
-// bitrate, the encoded size and sharp zone (so the streaming presets), volumes, hands. The others (render resolution,
-// codec, refresh rate, face and body tracking...) need SteamVR to restart.
-const LIVE_KEYS = ["game.colorMode", "game.saturation", "game.superResolutionMode", "game.adaptiveBitrate", "game.sharpenRate",
+// bitrate, the encoded size and sharp zone (so the streaming presets), volumes, microphone output, hands, face and body
+// tracking. The others (render resolution, codec, 10-bit, refresh rate) need SteamVR to restart.
+const LIVE_KEYS = ["game.colorMode", "game.saturation", "game.superResolutionMode", "game.adaptiveBitrate", "game.frameSync", "game.sharpenRate",
   "game.bitrate", "game.foveated", "game.edgeCompression", "game.foveaPreset", "game.foveaSize", "game.foveaQuality",
-  "audio.headsetVolume", "audio.micVolume", "audio.micDenoise", "audio.micEnabled", "audio.source", "game.handTracking", "game.handSmoothing",
-  "game.handSeparateRing", "lab.faceTrackingSend"];
+  "audio.headsetVolume", "audio.micVolume", "audio.micDenoise", "audio.micEnabled", "audio.micBoostFix", "audio.source", "game.handTracking", "game.handSmoothing",
+  "game.handSeparateRing", "lab.faceTrackingMode", "lab.bodyTracking", "bodyPoints", "engine.micAuto", "engine.micDevice"];
 // The same in the driver's own names: the values written to the live file (writeStreamLive). A change to any other
 // driver value waits for SteamVR to restart.
 const LIVE_DRIVER_KEYS = ["colorMode", "saturationPercent", "superResolution", "sharpenPercent", "headsetVolume", "micVolume",
-  "micNoiseSuppression", "micEnabled", "audioSource", "faceSend", "handTracking", "handSmoothing", "handSeparateRing", "adaptiveBitrate",
-  "foveaGaze", "bitrateKbps", "encodeSize", "warpEdgePercent"];
+  "micNoiseSuppression", "micEnabled", "micBoostCompensation", "audioSource", "handTracking", "handSmoothing", "handSeparateRing", "adaptiveBitrate",
+  "foveaGaze", "bitrateKbps", "encodeSize", "warpEdgePercent", "faceTracking", "bodyTrackers", "micDevice", "frameSync"];
 
 /**
  * Hands the stream settings to the running NewLink driver: SteamVR rewrites its own settings file when it exits, so
@@ -493,8 +502,11 @@ const streamLiveFile = () => path.join(process.env.LOCALAPPDATA || "", "NewLink"
 function writeStreamLive(values, file = streamLiveFile()) {
   try {
     const keys = LIVE_DRIVER_KEYS;
-    // The sound source goes as "auto" (an empty value reads as a missing key).
-    const v = values.audioDevice === undefined ? values : Object.assign({ audioSource: values.audioDevice || "auto" }, values);
+    // The sound source and the microphone output go as "auto", no body point as "none" (an empty value reads as a
+    // missing key).
+    let v = values.audioDevice === undefined ? values : Object.assign({ audioSource: values.audioDevice || "auto" }, values);
+    if (v.micDevice === "") v = Object.assign({}, v, { micDevice: "auto" });
+    if (v.bodyTrackers === "") v = Object.assign({}, v, { bodyTrackers: "none" });
     const text = keys.filter((k) => v[k] !== undefined).map((k) => `${k}=${v[k]}\n`).join("");
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, text);

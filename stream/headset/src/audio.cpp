@@ -21,7 +21,9 @@ constexpr size_t Ms(int ms) { return size_t(nlp::kAudioRate) * size_t(ms) / 1000
 }  // namespace
 
 bool AudioOut::Start() {
+  std::lock_guard<std::recursive_mutex> life(life_mu_);
   Stop();
+  wanted_ = true;
   {
     std::lock_guard<std::mutex> l(mu_);
     ring_.assign(kRingFrames * 2, 0);
@@ -54,6 +56,8 @@ bool AudioOut::Start() {
 }
 
 void AudioOut::Stop() {
+  std::lock_guard<std::recursive_mutex> life(life_mu_);
+  wanted_ = false;
   if (stream_) {
     AAudioStream_requestStop(stream_);
     AAudioStream_close(stream_);
@@ -67,7 +71,10 @@ int AudioOut::buffered_ms() {
 }
 
 void AudioOut::Push(const int16_t* pcm, size_t frames) {
-  if (restart_.exchange(false)) Start();  // the output device went away (e.g. headphones): reopen
+  if (restart_.exchange(false)) {  // the output device went away (e.g. headphones): reopen, unless stopped meanwhile
+    std::lock_guard<std::recursive_mutex> life(life_mu_);
+    if (wanted_) Start();
+  }
   std::lock_guard<std::mutex> l(mu_);
   if (ring_.empty()) return;
   if (size_ + frames > Ms(kMaxMs)) {
@@ -93,6 +100,8 @@ aaudio_data_callback_result_t AudioOut::OnData(AAudioStream*, void* user, void* 
   auto* self = static_cast<AudioOut*>(user);
   int16_t* out = static_cast<int16_t*>(data);
   std::unique_lock<std::mutex> l(self->mu_, std::try_to_lock);  // never wait in the audio callback
+  // Push holds the lock a few microseconds, 100 times a second: a short spin instead of a burst of silence.
+  for (int i = 0; i < 2000 && !l.owns_lock(); i++) l.try_lock();
   if (!l.owns_lock() || self->ring_.empty()) {
     std::memset(out, 0, size_t(frames) * 4);
     return AAUDIO_CALLBACK_RESULT_CONTINUE;
@@ -164,7 +173,7 @@ void Microphone::Stop() {
     AAudioStream_close(stream_);
     stream_ = nullptr;
   }
-  run_ = false;
+  { std::lock_guard<std::mutex> l(mu_); run_ = false; }
   cv_.notify_all();
   if (sender_.joinable()) sender_.join();
   queue_.clear();

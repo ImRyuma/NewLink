@@ -1,11 +1,13 @@
 // newlink_desktop: the PC side of the NewLink headset app's desktop mode. Captures one PC screen (DXGI desktop
 // duplication), encodes it with the GPU's HEVC encoder and sends it to the headset app over the NewLink protocol
 // (nl_protocol.h, StreamConfig.mode = kModeDesktop), with the PC's sound. The headset shows it on a virtual screen and
-// sends where its controller ray points (kPointer): this program moves the mouse there and clicks.
+// sends where its controller ray points (kPointer): this program moves the mouse there and clicks, and types what its
+// on-screen keyboard sends (kKeyPress), never logged. The headset microphone comes back (kMicrophone) and plays into a
+// virtual audio cable, as in SteamVR mode.
 //
 // Started by the NewLink PC app when the headset asks for the desktop (control channel, Launch kDesktop):
 //   newlink_desktop.exe --host <headset IP> [--screen N] [--bitrate kbps] [--fps N] [--audio "" | off | <device>]
-//                       [--parent <pid>]
+//                       [--mic "" | off | <device>] [--parent <pid>]
 // It ends when the headset leaves desktop mode or disconnects, or when the parent process ends.
 // SPDX-License-Identifier: GPL-3.0-or-later
 #ifndef WIN32_LEAN_AND_MEAN
@@ -15,6 +17,9 @@
 #include <d3d11.h>
 #include <dxgi1_2.h>
 #include <wrl/client.h>
+
+#include "keys.h"
+#include "runtime_stream.h"
 
 #include <algorithm>
 #include <atomic>
@@ -84,6 +89,7 @@ class Desktop {
  public:
   struct Options {
     std::string host, audio;
+    std::string mic;        // the headset microphone's output: "" the first virtual audio cable, "off", or a name
     std::string snapshot;   // test: write the first converted picture's brightness here (PGM) and stop
     int screen = 0, bitrate_kbps = 30000, fps = 60;
     DWORD parent = 0;
@@ -98,16 +104,22 @@ class Desktop {
   void OnMessage(uint8_t type, const uint8_t* data, size_t size);
   void Pointer(const nlp::Pointer& p);
   bool Snapshot(ID3D11Texture2D* nv12);
+  ID3D11Texture2D* WithCursor();   // last_ with the mouse cursor drawn on it (the capture leaves it out)
 
   Options o_;
   newlink::NewLinkLink link_;
   newlink::AudioCapture audio_;
+  newlink::AudioPlayback mic_;
+  std::string mic_name_;   // where the headset microphone plays (MicOutput); "" none: the headset does not send it
   std::vector<Screen> screens_;
   int index_ = 0;
   ComPtr<ID3D11Device> device_;
   ComPtr<ID3D11DeviceContext> ctx_;
   ComPtr<IDXGIOutputDuplication> dup_;
   ComPtr<ID3D11Texture2D> last_;
+  ComPtr<ID3D11Texture2D> shown_;   // GDI-compatible copy of last_ the cursor is drawn on (null: no cursor)
+  POINT cursor_{-1, -1};            // where the cursor was last drawn, desktop coordinates
+  HCURSOR cursor_shape_ = nullptr;
   std::unique_ptr<newlink::Nv12Converter> conv_;
   std::unique_ptr<newlink::MfEncoder> enc_;
   RECT rect_{};   // the screen shown, desktop coordinates (cfg_mu_)
@@ -116,14 +128,20 @@ class Desktop {
   nlp::StreamConfig cfg_{};
   nlp::DesktopInfo info_{};
   std::atomic<bool> connected_{false}, was_connected_{false}, quit_{false}, key_{true}, resend_{false};
+  std::atomic<int64_t> lost_ms_{0};   // when the headset's connection went (it may come back: window to VR)
   std::atomic<uint32_t> command_{0}, command_screen_{0};
   uint32_t buttons_ = 0, audio_seq_ = 0;
   std::atomic<int> volume_{100};   // PC sound sent to the headset, percent (NewLink's audio tab, ReadVolume)
+  std::atomic<int> mic_volume_{100};   // headset microphone, percent (up to 200), and its mute: the same tab
+  std::atomic<bool> mic_enabled_{true};
   void ReadVolume();
 };
 
-// The headset volume set in NewLink's audio tab: the app keeps it in the file the SteamVR driver watches too
-// (engine.js writeStreamLive, "headsetVolume=N" line), so that it changes while the desktop is shown.
+// The headset and microphone volumes and the microphone mute set in NewLink's audio tab (or the headset menu): the app
+// keeps them in the file the SteamVR driver watches too (engine.js writeStreamLive, "key=N" lines), so that they change
+// while the desktop is shown.
+// shortcut: the microphone's output device is read once (--mic), its noise suppression and boost fix keep their
+// defaults; read them here too if they must change while the desktop is shown.
 void Desktop::ReadVolume() {
   char dir[MAX_PATH] = "";
   const DWORD n = GetEnvironmentVariableA("LOCALAPPDATA", dir, MAX_PATH);
@@ -133,10 +151,14 @@ void Desktop::ReadVolume() {
   char buf[1024];
   const std::string text = "\n" + std::string(buf, std::fread(buf, 1, sizeof buf - 1, f));
   std::fclose(f);
-  const size_t at = text.find("\nheadsetVolume=");
-  if (at == std::string::npos) return;
-  const int v = std::clamp(std::atoi(text.c_str() + at + 15), 0, 100);
-  if (v != volume_) { volume_ = v; Log("desktop: headset volume " + std::to_string(v) + "%"); }
+  auto value = [&text](const std::string& key) {   // -1: not in the file
+    const size_t at = text.find("\n" + key + "=");
+    return at == std::string::npos ? -1 : std::max(0, std::atoi(text.c_str() + at + key.size() + 2));
+  };
+  const int v = value("headsetVolume"), mv = value("micVolume"), me = value("micEnabled");
+  if (v >= 0 && std::min(v, 100) != volume_) { volume_ = std::min(v, 100); Log("desktop: headset volume " + std::to_string(volume_) + "%"); }
+  if (mv >= 0 && std::min(mv, 200) != mic_volume_) { mic_volume_ = std::min(mv, 200); Log("desktop: microphone volume " + std::to_string(mic_volume_) + "%"); }
+  if (me >= 0 && (me != 0) != mic_enabled_) { mic_enabled_ = me != 0; Log(mic_enabled_ ? "desktop: microphone on" : "desktop: microphone muted"); }
 }
 
 bool Desktop::OpenScreen(int index) {
@@ -146,6 +168,7 @@ bool Desktop::OpenScreen(int index) {
   const Screen& s = screens_[size_t(index_)];
   dup_.Reset();
   last_.Reset();
+  shown_.Reset();
   enc_.reset();
   conv_.reset();
   ctx_.Reset();
@@ -196,6 +219,12 @@ bool Desktop::OpenScreen(int index) {
     return false;
   }
   conv_->SetRotation(turn);
+  // The cursor is drawn with GDI, which needs a BGRA texture made for it.
+  // shortcut: no cursor on rotated screens (its position would need turning too) nor HDR formats; add when asked.
+  td.MiscFlags = D3D11_RESOURCE_MISC_GDI_COMPATIBLE;
+  if (turn != D3D11_VIDEO_PROCESSOR_ROTATION_IDENTITY || td.Format != DXGI_FORMAT_B8G8R8A8_UNORM ||
+      FAILED(device_->CreateTexture2D(&td, nullptr, &shown_)))
+    Log("desktop: the cursor is not drawn on this screen");
   if (turn != D3D11_VIDEO_PROCESSOR_ROTATION_IDENTITY) Log("desktop: rotated screen, captured at " + std::to_string(cap_w) + "x" + std::to_string(cap_h));
   newlink::EncoderConfig ec;
   ec.width = enc_w_;
@@ -218,7 +247,7 @@ bool Desktop::OpenScreen(int index) {
     cfg_.output_size = uint32_t(enc_w_);
     cfg_.fps = float(o_.fps);
     cfg_.bitrate_kbps = uint32_t(o_.bitrate_kbps);
-    cfg_.audio = o_.audio == "off" ? 0 : nlp::kAudioToHeadset;
+    cfg_.audio = (o_.audio == "off" ? 0 : nlp::kAudioToHeadset) | (mic_name_.empty() ? 0 : nlp::kMicToPc);
     cfg_.color_mode = nlp::kColorNatural;
     cfg_.sharpen = 1;   // 0 %: text is sharp already
     cfg_.mode = nlp::kModeDesktop;
@@ -234,16 +263,17 @@ bool Desktop::OpenScreen(int index) {
 }
 
 bool Desktop::Capture(int timeout_ms) {
-  if (!dup_) return false;
-  DXGI_OUTDUPL_FRAME_INFO fi;
+  DXGI_OUTDUPL_FRAME_INFO fi{};
   ComPtr<IDXGIResource> res;
-  HRESULT hr = dup_->AcquireNextFrame(UINT(std::max(0, timeout_ms)), &fi, &res);
+  HRESULT hr = dup_ ? dup_->AcquireNextFrame(UINT(std::max(0, timeout_ms)), &fi, &res) : DXGI_ERROR_ACCESS_LOST;
   if (hr == DXGI_ERROR_WAIT_TIMEOUT) return false;
   if (FAILED(hr)) {
-    // Access lost: mode change, a full-screen app, the lock screen or UAC's secure desktop. Open the screen again.
-    Log("desktop: capture lost, reopening");
+    // Access lost: mode change, a full-screen app, the lock screen or UAC's secure desktop. Open the screen again,
+    // once a second for as long as Windows refuses (the lock screen stays up).
+    const bool retry = !dup_;
+    if (!retry) Log("desktop: capture lost, reopening");
     dup_.Reset();
-    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    std::this_thread::sleep_for(std::chrono::milliseconds(retry ? 1000 : 200));
     if (OpenScreen(index_)) resend_ = true;
     return false;
   }
@@ -252,6 +282,38 @@ bool Desktop::Capture(int timeout_ms) {
   if (updated && SUCCEEDED(res.As(&tex))) ctx_->CopyResource(last_.Get(), tex.Get());
   dup_->ReleaseFrame();
   return updated;
+}
+
+ID3D11Texture2D* Desktop::WithCursor() {
+  CURSORINFO ci{sizeof ci};
+  if (!shown_ || !GetCursorInfo(&ci)) return last_.Get();
+  cursor_ = ci.ptScreenPos;
+  cursor_shape_ = ci.hCursor;
+  ctx_->CopyResource(shown_.Get(), last_.Get());
+  if (!(ci.flags & CURSOR_SHOWING) || !ci.hCursor) return shown_.Get();
+  RECT r;
+  {
+    std::lock_guard<std::mutex> l(cfg_mu_);
+    r = rect_;
+  }
+  ComPtr<IDXGISurface1> surface;
+  HDC dc = nullptr;
+  if (FAILED(shown_.As(&surface)) || FAILED(surface->GetDC(FALSE, &dc))) return last_.Get();
+  ICONINFO ii{};
+  if (GetIconInfo(ci.hCursor, &ii)) {
+    DrawIconEx(dc, ci.ptScreenPos.x - r.left - LONG(ii.xHotspot), ci.ptScreenPos.y - r.top - LONG(ii.yHotspot),
+               ci.hCursor, 0, 0, 0, nullptr, DI_NORMAL);
+    if (ii.hbmMask) DeleteObject(ii.hbmMask);
+    if (ii.hbmColor) DeleteObject(ii.hbmColor);
+  }
+  surface->ReleaseDC(nullptr);
+  return shown_.Get();
+}
+
+// The cursor moved or changed shape since it was last drawn: a new picture is worth sending.
+bool CursorChanged(POINT drawn, HCURSOR shape) {
+  CURSORINFO ci{sizeof ci};
+  return GetCursorInfo(&ci) && (ci.ptScreenPos.x != drawn.x || ci.ptScreenPos.y != drawn.y || ci.hCursor != shape);
 }
 
 void Desktop::SendConfig() {
@@ -324,6 +386,14 @@ void Desktop::OnMessage(uint8_t type, const uint8_t* data, size_t size) {
         Pointer(p);
       }
       break;
+    case nlp::kKeyPress:
+      if (size >= sizeof(nlp::KeyPress)) {
+        nlp::KeyPress k;
+        std::memcpy(&k, data, sizeof k);
+        auto in = newlink::KeyInputs(k, GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), nullptr)));
+        if (!in.empty()) SendInput(UINT(in.size()), in.data(), sizeof(INPUT));
+      }
+      break;
     case nlp::kDesktopCommand:
       if (size >= sizeof(uint32_t)) {   // headset apps before 0.1.9 send the command alone
         nlp::DesktopCommand c{};
@@ -332,6 +402,13 @@ void Desktop::OnMessage(uint8_t type, const uint8_t* data, size_t size) {
         command_ = c.command;
       }
       break;
+    case nlp::kMicrophone: {   // to the virtual audio cable, which apps record as a microphone
+      std::vector<int16_t> st = MicStereo(data, size);
+      const int v = mic_enabled_ ? mic_volume_.load() : 0;   // muted: silence keeps the cable's playback steady
+      if (v != 100) newlink::ScaleVolume(st.data(), st.data(), st.size(), v);
+      if (!st.empty()) mic_.Push(st.data(), st.size() / 2);
+      break;
+    }
     default: break;
   }
 }
@@ -360,10 +437,11 @@ bool Desktop::Snapshot(ID3D11Texture2D* nv12) {
 }
 
 int Desktop::Run() {
+  if (o_.snapshot.empty()) mic_name_ = MicOutput(o_.mic);   // before OpenScreen, which tells the headset
   if (!OpenScreen(o_.screen)) return 1;
   if (!o_.snapshot.empty()) {
     for (int i = 0; i < 50 && !Capture(100); i++) {}
-    ID3D11Texture2D* nv12 = conv_->Convert(last_.Get());
+    ID3D11Texture2D* nv12 = conv_->Convert(WithCursor());
     bool ok = nv12 && Snapshot(nv12);
     Log(ok ? "desktop: snapshot written" : "desktop: snapshot failed");
     return ok ? 0 : 1;
@@ -373,7 +451,7 @@ int Desktop::Run() {
   link_.on_connection([this](bool up) {
     connected_ = up;
     if (up) { was_connected_ = true; resend_ = true; }
-    else if (was_connected_) quit_ = true;   // the headset left: desktop mode is over
+    else lost_ms_ = NowMs();
   });
   if (!link_.Start()) { Log("desktop: network unavailable"); return 1; }
   if (o_.audio != "off")
@@ -385,6 +463,8 @@ int Desktop::Run() {
       newlink::ScaleVolume(pcm, reinterpret_cast<int16_t*>(m.data() + sizeof h), frames * 2, volume_);
       link_.Send(nlp::kAudio, m.data(), m.size());
     }, Log);
+  if (!mic_name_.empty()) mic_.Start(mic_name_, Log);
+  Log("desktop: headset microphone " + (mic_name_.empty() ? std::string("off (no virtual audio cable)") : "to " + mic_name_));
   HANDLE parent = o_.parent ? OpenProcess(SYNCHRONIZE, FALSE, o_.parent) : nullptr;
   const int64_t period = 1000 / std::max(10, o_.fps);
   const int64_t started = NowMs();
@@ -395,6 +475,9 @@ int Desktop::Run() {
   while (!quit_) {
     if (parent && WaitForSingleObject(parent, 0) == WAIT_OBJECT_0) { Log("desktop: NewLink closed"); break; }
     if (!was_connected_ && NowMs() - started > 30000) { Log("desktop: the headset did not connect"); break; }
+    // The headset left without a word (network, app closed): over unless it is back soon. Its window hands the
+    // desktop to the VR view ("Big screen") this way, without closing it.
+    if (was_connected_ && !connected_ && NowMs() - lost_ms_ > 20000) { Log("desktop: the headset left"); break; }
     if (NowMs() - last_volume >= 500) { last_volume = NowMs(); ReadVolume(); }
     const uint32_t cmd = command_.exchange(0);
     if (cmd == nlp::kDesktopQuit) { Log("desktop: closed from the headset"); break; }
@@ -409,13 +492,14 @@ int Desktop::Run() {
     // Up to fps pictures per second while the screen changes; one every second while it does not, so that a
     // picture lost on the way does not stay wrong.
     fresh |= Capture(int(std::max<int64_t>(1, last_sent + period - now)));
+    fresh |= shown_ && CursorChanged(cursor_, cursor_shape_);
     if (!connected_ || !last_ || !enc_) continue;
     const int64_t t = NowMs();
     if (t - last_sent < period) continue;
     const bool key = key_.exchange(false);
     if (!fresh && !key && t - last_sent < 1000) continue;
     fresh = false;
-    ID3D11Texture2D* nv12 = conv_->Convert(last_.Get());
+    ID3D11Texture2D* nv12 = conv_->Convert(WithCursor());
     if (!nv12 || !enc_->Encode(nv12, int64_t(frame) * 10000000 / o_.fps, key, out)) { key_ = true; continue; }
     nlp::VideoHeader vh{};
     vh.eye = 0;
@@ -426,6 +510,7 @@ int Desktop::Run() {
     last_sent = t;
   }
   audio_.Stop();
+  mic_.Stop();
   link_.Stop();
   if (parent) CloseHandle(parent);
   return 0;
@@ -436,15 +521,30 @@ int Desktop::Run() {
 int main(int argc, char** argv) {
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);   // physical pixels everywhere
   Desktop::Options o;
+  RuntimeStreamOptions r;   // --runtime 1: stream NewLink's OpenXR runtime instead of the screen (runtime_stream.cpp)
+  bool runtime = false, bitrate_set = false;
   for (int i = 1; i + 1 < argc; i += 2) {
     std::string k = argv[i], v = argv[i + 1];
     if (k == "--host") o.host = v;
     else if (k == "--screen") o.screen = std::atoi(v.c_str());
-    else if (k == "--bitrate") o.bitrate_kbps = std::clamp(std::atoi(v.c_str()), 2000, 200000);
-    else if (k == "--fps") o.fps = std::clamp(std::atoi(v.c_str()), 10, 120);
+    else if (k == "--bitrate") { o.bitrate_kbps = std::clamp(std::atoi(v.c_str()), 2000, 200000); bitrate_set = true; }
+    else if (k == "--fps") r.fps = o.fps = std::clamp(std::atoi(v.c_str()), 10, 120);
     else if (k == "--audio") o.audio = v;
+    else if (k == "--mic") r.mic = o.mic = v;
     else if (k == "--parent") o.parent = DWORD(std::strtoul(v.c_str(), nullptr, 10));
     else if (k == "--snapshot") o.snapshot = v;
+    else if (k == "--runtime") runtime = v != "0";
+    else if (k == "--eye-size") r.eye_size = std::clamp(std::atoi(v.c_str()), 512, 4096) / 16 * 16;
+    else if (k == "--encode-size") r.encode_size = std::clamp(std::atoi(v.c_str()), 0, 4096) / 16 * 16;
+    else if (k == "--warp-edge") r.warp_edge_pct = std::clamp(std::atoi(v.c_str()), 0, 100);
+  }
+  if (runtime && !o.host.empty()) {
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    r.host = o.host;
+    r.audio = o.audio;
+    r.parent = o.parent;
+    if (bitrate_set) r.bitrate_kbps = o.bitrate_kbps;
+    return RunRuntimeStream(r);
   }
   if (o.host.empty() && o.snapshot.empty()) { Log("usage: newlink_desktop --host <headset IP> [--screen N] [--bitrate kbps] [--fps N]"); return 2; }
   CoInitializeEx(nullptr, COINIT_MULTITHREADED);

@@ -18,10 +18,12 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cstddef>
 #include <cstdlib>
 #include <cmath>
 #include <cstring>
+#include <strings.h>
 #include <unistd.h>
 #include <ctime>
 #include <map>
@@ -38,6 +40,7 @@
 #include "decoder.h"
 #include "net.h"
 #include "panel.h"
+#include "links.h"
 #include "scene.h"
 #include "shared.h"
 #include "xr_vendor.h"
@@ -73,14 +76,26 @@ XrPosef Compose(const XrPosef& a, const XrPosef& b) {  // b expressed in a's fra
   XrVector3f t = Rotate(a.orientation, b.position);
   return {Mul(a.orientation, b.orientation), {a.position.x + t.x, a.position.y + t.y, a.position.z + t.z}};
 }
+// The controllers' models (assets/controllers) for a headset model (ro.product.model), chosen as the driver chooses
+// its render models (LookOf, stream/driver/driver.cpp): unknown headsets are taken for PICO.
+const char* ControllerModel(std::string m) {
+  for (char& c : m) c = char(std::tolower((unsigned char)c));
+  auto has = [&](const char* s) { return m.find(s) != std::string::npos; };
+  if (has("vive") || has("htc")) return "htc-vive-focus-3";
+  if (has("quest") || has("oculus") || has("meta")) {
+    if (has("pro")) return "meta-quest-touch-pro";
+    if (has("quest 3") || has("quest3")) return "meta-quest-touch-plus";   // 3 and 3S
+    if (has("quest 2") || has("quest2")) return "oculus-touch-v3";
+    return "oculus-touch-v2";   // Quest 1
+  }
+  return has("ultra") ? "pico-4u" : "pico-4";
+}
 void PutPose(float* out, const XrPosef& p) {
   out[0] = p.orientation.x; out[1] = p.orientation.y; out[2] = p.orientation.z; out[3] = p.orientation.w;
   out[4] = p.position.x; out[5] = p.position.y; out[6] = p.position.z;
 }
 XrPosef GetPose(const float* in) { return {{in[0], in[1], in[2], in[3]}, {in[4], in[5], in[6]}}; }
 
-// Android permissions through JNI (a native activity has no Java code of its own).
-constexpr const char* kMicPermission = "android.permission.RECORD_AUDIO";
 // How far the shader's sharpened edges may overshoot the range of their four neighbours, times that range. 0 clamps
 // them inside it (no halo, but fine detail barely gains contrast); a quarter was the sharpest without visible halos.
 constexpr float kSharpOvershoot = 0.25f;
@@ -90,45 +105,44 @@ constexpr const char* kPicoEyePermission = "com.picovr.permission.EYE_TRACKING";
 // Meta's (Quest Pro face cameras and eye tracker), runtime permissions too.
 constexpr const char* kMetaFacePermission = "com.oculus.permission.FACE_TRACKING";
 constexpr const char* kMetaEyePermission = "com.oculus.permission.EYE_TRACKING";
-bool HasPermission(JNIEnv* env, jobject activity, const char* name) {
-  jclass cls = env->GetObjectClass(activity);
-  jmethodID check = env->GetMethodID(cls, "checkSelfPermission", "(Ljava/lang/String;)I");
-  jstring p = env->NewStringUTF(name);
-  bool ok = check && env->CallIntMethod(activity, check, p) == 0;  // PackageManager.PERMISSION_GRANTED
-  env->DeleteLocalRef(p);
-  env->DeleteLocalRef(cls);
-  if (env->ExceptionCheck()) env->ExceptionClear();
-  return ok;
-}
 bool HasMicPermission(JNIEnv* env, jobject activity) { return HasPermission(env, activity, kMicPermission); }
-// Asks for those of `names` not granted yet, in one request (the headset shows one dialog after the other).
-void RequestPermissions(JNIEnv* env, jobject activity, std::initializer_list<const char*> names) {
-  std::vector<const char*> missing;
-  for (const char* n : names)
-    if (!HasPermission(env, activity, n)) missing.push_back(n);
-  if (missing.empty()) return;
-  jclass cls = env->GetObjectClass(activity);
-  jmethodID req = env->GetMethodID(cls, "requestPermissions", "([Ljava/lang/String;I)V");
-  jclass str = env->FindClass("java/lang/String");
-  jobjectArray arr = env->NewObjectArray(jsize(missing.size()), str, nullptr);
-  for (size_t i = 0; i < missing.size(); i++) {
-    jstring p = env->NewStringUTF(missing[i]);
-    env->SetObjectArrayElement(arr, jsize(i), p);
-    env->DeleteLocalRef(p);
-    LOGI("asking for %s", missing[i]);
-  }
-  if (req) env->CallVoidMethod(activity, req, arr, 1);
-  if (env->ExceptionCheck()) env->ExceptionClear();
-  env->DeleteLocalRef(arr);
-  env->DeleteLocalRef(str);
-  env->DeleteLocalRef(cls);
-}
 
+// Edge compression is undone per vertex of a grid (uniform grid = n, n x n quads) instead of per pixel: the picture
+// is then read at an interpolated position the GPU can fetch ahead (computed in the fragment shader, a dependent
+// read). On a PICO 4 at 2048 px the app's GPU frame went from 5.4 to 2.2-4.9 ms (490 MHz), and PICO's runtime, which
+// had dropped its super resolution most of the time above about 5 ms, kept it on (2026-12-18). The warp is smooth
+// (its slope is continuous), so a 64 x 64 grid stays within a tenth of a pixel of it. grid = 0: one triangle.
 const char* kVs = R"(#version 300 es
-out vec2 uv;
+uniform int grid;
+uniform highp vec4 warp;
+uniform highp vec3 fovea;
+out highp vec2 uv;
+out highp vec2 at;   // where uv lies in the (edge-compressed) picture
+
+// Where a point of the full picture lies in the edge-compressed picture, per axis, the centre zone at c
+// (EdgeWarp::Forward).
+highp float Warp1(highp float x, highp float c) {
+  highp float h = warp.x, k = warp.y, e = fovea.z;
+  highp float s = x < c ? -1.0 : 1.0;
+  highp float q = (e * k - k) / (2.0 * ((s > 0.0 ? 1.0 - c : c) - h));
+  highp float d = abs(x - c), t = max(d - h, 0.0);
+  highp float g = k * min(d, h) + k * t + q * t * t;
+  return (k * h + k * (c - h) * (1.0 + e) * 0.5 + s * g) * warp.w;
+}
+highp vec2 Warp(highp vec2 p) { return warp.y > 0.0 ? vec2(Warp1(p.x, fovea.x), Warp1(p.y, fovea.y)) : p; }
+
 void main() {
-  vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+  highp vec2 p;
+  if (grid == 0) {
+    p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+  } else {
+    int q = gl_VertexID / 6, v = gl_VertexID - q * 6;
+    // Two triangles per quad: corners (0,0) (1,0) (0,1), then (1,0) (1,1) (0,1).
+    int cx = (v == 1 || v == 3 || v == 4) ? 1 : 0, cy = (v == 2 || v == 4 || v == 5) ? 1 : 0;
+    p = vec2(float(q - (q / grid) * grid + cx), float(q / grid + cy)) / float(grid);
+  }
   uv = vec2(p.x, 1.0 - p.y);   // picture row 0 is the top, GL's y = 0 is the bottom
+  at = grid == 0 ? uv : Warp(uv);
   gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
 })";
 // The decoded picture holds sRGB-encoded values and the swapchain is sRGB: decode to linear, the GPU re-encodes.
@@ -162,19 +176,8 @@ uniform float saturation;  // saturated mode: factor on the HSV saturation (PICO
 // pixel of a 1472 px picture and more than a pixel of a 2208 px one. Each screen pixel then sampled between two
 // picture pixels, or skipped one: the whole picture came out blurred.
 in highp vec2 uv;
+in highp vec2 at;   // edge compression undone per vertex (kVs)
 out vec4 color;
-
-// Where a point of the full picture lies in the edge-compressed picture, per axis, the centre zone at c
-// (EdgeWarp::Forward).
-highp float Warp1(highp float x, highp float c) {
-  highp float h = warp.x, k = warp.y, e = fovea.z;
-  highp float s = x < c ? -1.0 : 1.0;
-  highp float q = (e * k - k) / (2.0 * ((s > 0.0 ? 1.0 - c : c) - h));
-  highp float d = abs(x - c), t = max(d - h, 0.0);
-  highp float g = k * min(d, h) + k * t + q * t * t;
-  return (k * h + k * (c - h) * (1.0 + e) * 0.5 + s * g) * warp.w;
-}
-highp vec2 Warp(highp vec2 p) { return warp.y > 0.0 ? vec2(Warp1(p.x, fovea.x), Warp1(p.y, fovea.y)) : p; }
 
 #ifdef UPSCALE
 float Luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
@@ -279,7 +282,6 @@ void main() {
 #ifdef UPSCALE
   vec3 c = Upscale();
 #else
-  highp vec2 at = Warp(uv);
   vec3 c = texture(tex, at).rgb;
   // Full strength in the middle, none towards the borders: there the lens and the compositor shrink the picture the
   // most, and the detail the sharpening adds turns into sparkling pixels (seen at the top of the view on a PICO 4
@@ -306,6 +308,8 @@ void main() {
   }
   color = vec4(l, 1.0);
 })";
+
+constexpr int kWarpGrid = 64;   // quads per side when edge compression is undone (kVs)
 
 struct Swapchain {
   XrSwapchain handle = XR_NULL_HANDLE;
@@ -354,6 +358,15 @@ class App {
   void ReapRetired(bool wait);   // gives back the retired pictures the GPU is done with (all of them with wait)
   std::vector<RetiredVideo> retired_;
   nlp::Tracking ReadTracking(XrTime target, XrTime display, const XrSpaceLocation& head, const XrSpaceVelocity& head_vel);
+  // HTC's runtime gives velocities in another frame than the poses (as ALVR found): on HTC headsets they are worked
+  // out from the pose `space` has a little after `time` instead. False when that later pose is not known.
+  bool VelocityFromPoses(XrSpace space, XrTime time, const XrPosef& now, float linear[3], float angular[3]);
+  bool htc_ = false;   // an HTC VIVE headset (ro.product.manufacturer)
+  // HTC: the head pose sent to the PC, `ahead_ns` after the display time, worked out here from the head's motion over
+  // the 10 ms before the display time instead of asked of the runtime for that later time: a VIVE XR Elite showed wide
+  // black edges on fast turns. Velocities from the same motion. False: not known.
+  bool PredictHead(XrTime display, int64_t ahead_ns, const XrSpaceLocation& head, XrSpaceLocation* out,
+                   XrSpaceVelocity* vel);
   void UpdatePrediction(const XrFrameState& fs);
   bool UpdatePanel(nlp::Tracking& t, const XrSpaceLocation& head, bool streaming);
   void PlacePanel(const XrPosef& head);
@@ -387,6 +400,8 @@ class App {
   bool Desktop() const { return cfg_.mode == nlp::kModeDesktop; }
   void PlaceDesktop(const XrPosef& head);
   void UpdateDesktopPointer(const nlp::Tracking& t, float dt);
+  bool UpdateDesktopBar(nlp::Tracking& t);   // true: the ray is on the bar, not on the screen
+  bool TestClick(float* u, float* v);
   void DrawDesktop();
   void SendInfoIfChanged(const XrView* views, const XrFrameState& fs);
   void OnMessage(uint8_t type, const uint8_t* data, size_t size);
@@ -516,9 +531,9 @@ class App {
   int gaze_log_state_ = -100;
   uint32_t gaze_log_n_ = 0;
   uint32_t fovea_tint_ = 0;   // test tint of the sharp zone, percent (debug.newlink.fovea_tint)
-  uint32_t gaze_gain_ = 100;     // percent on the eye-look weights' reach (debug.newlink.gaze_gain)
+  uint32_t gaze_gain_ = 100;     // percent on the eye-look angles (debug.newlink.gaze_gain)
   bool look_init_ = false;
-  float look_x_ = 0, look_y_ = 0;   // smoothed eye-look weights
+  float look_x_ = 0, look_y_ = 0;   // smoothed eye-look yaw and pitch, radians
   void SendGaze(XrTime time);
   // Development test, without a PC: `setprop debug.newlink.tracking <TrackingFlags>` runs the face, eye and hand
   // trackers as a stream would ask, and logs what they give once per second. 0 or unset: off.
@@ -561,8 +576,12 @@ class App {
   BodyFace body_face_;   // face and body tracking for the PC (StreamConfig.tracking)
   std::atomic<int64_t> tracking_request_{-1};   // kTrackingRequest not applied yet (-1: none)
   bool panel_ok_ = false, panel_shown_ = false, menu_open_ = false;
+  bool recenter_flip_ = false;   // nlp::kHeadRecenter, flipped by the menu's Recenter button
+  bool library_settings_ = false;   // the Library's settings screen is open
+  int library_page_ = 0;
   Swapchain panel_sc_;
   XrPosef panel_pose_{{0, 0, 0, 1}, {0, 1.5f, -2}};
+  XrPosef grid_inv_{{0, 0, 0, 1}, {0, 0, 0}};   // base space -> floor grid anchored under the user (PlacePanel)
   int ray_hand_ = 1;              // hand whose ray points at the panel (the last one that pressed its trigger)
   bool ray_hit_ = false;
   XrVector3f ray_from_{}, ray_to_{};
@@ -573,8 +592,10 @@ class App {
   // Desktop mode
   Swapchain desktop_sc_;
   XrPosef desktop_pose_{{0, 0, 0, 1}, {0, 1.5f, -2}};
-  bool desktop_placed_ = false, recenter_desktop_ = false;
-  static constexpr float kDesktopMetersWide = 2.2f;
+  bool desktop_placed_ = false, bar_shown_ = false;
+  XrPosef bar_pose_{{0, 0, 0, 1}, {0, 1, -2}};   // the bar under the virtual screen (UpdateDesktopBar)
+  float BarHigh() const { return Panel::kMetersHigh * float(panel_.DesktopStrip()) / Panel::kHeight; }
+  float DesktopMetersWide() const { return float(menu_settings_.desktop_size) / 100.0f; }
   std::mutex desktop_mu_;
   nlp::DesktopInfo desktop_info_{};
   nlp::Pointer pointer_sent_{-1, -1, 0, 0, 0};
@@ -583,6 +604,7 @@ class App {
   int64_t last_frame_ns_ = 0;
   Swapchain ray_sc_[2];           // the ray over the virtual screen, transparent elsewhere
   XrPosef ray_eye_[2] = {};
+  GLuint ray_depth_[2] = {};       // depth of the controller models in ray_sc_
   XrFovf ray_fov_[2] = {};
   // Statistics
   std::atomic<uint32_t> frames_received_{0};
@@ -593,6 +615,10 @@ class App {
   uint64_t last_decode_ns_ = 0, last_bytes_ = 0;
   int64_t last_stats_ns_ = 0;
   int64_t last_key_request_ns_ = 0;   // network thread
+  // A decoder that refuses every picture (seen when PICO's settings open over the stream: one eye's decoder stops
+  // for good and the picture freezes) is restarted, with the other one, by the render thread.
+  uint32_t refused_in_a_row_[2] = {0, 0};   // network thread
+  std::atomic<bool> restart_decoders_{false};
 };
 
 bool App::InitEgl() {
@@ -656,6 +682,7 @@ void App::FillCapabilities() {
   char prop[PROP_VALUE_MAX] = {};
   __system_property_get("ro.product.manufacturer", prop);
   std::snprintf(caps_.manufacturer, sizeof caps_.manufacturer, "%s", prop);
+  htc_ = !strcasecmp(prop, "HTC");
   prop[0] = 0;
   __system_property_get("ro.product.model", prop);
   std::snprintf(caps_.model, sizeof caps_.model, "%s", prop);
@@ -727,9 +754,7 @@ bool App::InitXr() {
   for (auto& e : exts) list += std::string(e.extensionName) + " ";
   xr_ = nlv::PickExtensions(exts, &enable);
   // What this app does with the stream, whatever the runtime.
-  caps_.features = xr_.features | nlc::kFeatEdgeWarp | nlc::kFeatColorModes | nlc::kFeatAudioOut | nlc::kFeatMicrophone |
-                   nlc::kFeatSharpen | nlc::kFeatSaturation |
-                   (xr_.pico_layer_settings ? nlc::kFeatSuperResolution : 0) | nlc::kFeatAudioSettings;
+  caps_.features = xr_.features | kAppFeatures | (xr_.pico_layer_settings ? nlc::kFeatSuperResolution : 0);
   body_face_.PickExtensions(exts, &enable);
   for (auto& e : exts)
     if (!std::strcmp(e.extensionName, XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME)) {
@@ -810,6 +835,9 @@ bool App::InitXr() {
   if (body_face_.pico_face_available()) caps_.features |= nlc::kFeatFaceTrackingPico;
   if (!body_face_.fb_face_available()) caps_.features &= ~nlc::kFeatFaceTrackingFb;   // listed but not usable
   if (body_face_.fb_eyes_available()) caps_.features |= nlc::kFeatEyeGaze;
+  // HTC: the face needs HTC's face or eye tracker plugged in; its eye weights also give the foveated encoder a gaze.
+  if (!body_face_.htc_face_available()) caps_.features &= ~nlc::kFeatFaceTrackingHtc;   // listed but no tracker
+  if (body_face_.htc_eye_available()) caps_.features |= nlc::kFeatEyeGaze;
   if (!body_face_.hands_available()) caps_.features &= ~nlc::kFeatHandTracking;   // listed but not usable
   FillCapabilities();
 
@@ -992,16 +1020,15 @@ void App::SendGaze(XrTime time) {
   }
   float lx, ly;
   if (!source && body_face_.ReadEyeLook(&lx, &ly)) {
-    // The weights rarely reach 1 (about 0.5 looking well aside): weight 1 taken as 55 degrees sideways, 50 up or down,
-    // which lets the zone reach the edges of the view. `setprop debug.newlink.gaze_gain <percent>` scales both.
-    // PICO renews them some 6 times a second: followed smoothly (time constant 60 ms) rather than in jumps.
+    // Angles calibrated on PICO's own gaze (BodyFace::ReadEyeLook). `setprop debug.newlink.gaze_gain <percent>` scales
+    // both. PICO renews them some 20 times a second: followed smoothly (time constant 60 ms) rather than in jumps.
     const float gain = gaze_gain_ / 100.0f;
-    const float tx = std::max(-1.2f, std::min(1.2f, lx * gain)), ty = std::max(-1.2f, std::min(1.2f, ly * gain));
+    const float tx = std::max(-1.0f, std::min(1.0f, lx * gain)), ty = std::max(-1.0f, std::min(1.0f, ly * gain));
     const float a = look_init_ ? 1.0f - std::exp(-1.0f / (std::max(30.0f, refresh_hz_) * 0.06f)) : 1.0f;
     look_init_ = true;
     look_x_ += (tx - look_x_) * a;
     look_y_ += (ty - look_y_) * a;
-    const float yaw = look_x_ * 0.96f, pitch = look_y_ * 0.87f;
+    const float yaw = look_x_, pitch = look_y_;
     g.dir[0] = std::sin(yaw) * std::cos(pitch);
     g.dir[1] = std::sin(pitch);
     g.dir[2] = -std::cos(yaw) * std::cos(pitch);
@@ -1209,11 +1236,28 @@ bool App::UpdateVideo(int eye, uint32_t min_frame, uint32_t keep) {
 
 void App::ApplyPendingConfig() {
   nlp::StreamConfig c;
+  const bool restart = restart_decoders_.exchange(false);
   {
     std::lock_guard<std::mutex> l(cfg_mu_);
-    if (!cfg_pending_) return;
+    if (!cfg_pending_ && !restart) return;
+    c = cfg_pending_ ? pending_cfg_ : cfg_;
     cfg_pending_ = false;
-    c = pending_cfg_;
+  }
+  if (restart) {
+    LOGI("stream: a decoder stopped taking pictures, restarting the decoders");
+    video_ready_ = false;   // a full restart below, not the same-format shortcut
+  }
+  // The PC sends its configuration again for colours, sharpening, the field of view...: with the same picture format
+  // the decoders keep running (restarting them blanked the picture and closed the menu). Not after a disconnection,
+  // which clears video_ready_: a PC that comes back starts its frames again.
+  if (video_ready_ && c.mode == cfg_.mode && c.codec == cfg_.codec && c.width == cfg_.width && c.height == cfg_.height &&
+      c.fps == cfg_.fps && c.output_size == cfg_.output_size && c.warp_center == cfg_.warp_center &&
+      c.warp_edge == cfg_.warp_edge && c.super_resolution == cfg_.super_resolution) {
+    cfg_ = c;
+    want_audio_ = c.audio;
+    body_face_.Configure(c.tracking);
+    RememberGazeWanted(c.tracking);
+    return;
   }
   video_ready_ = false;
   std::lock_guard<std::mutex> l(dec_mu_);
@@ -1261,7 +1305,12 @@ void App::ApplyPendingConfig() {
   const bool compositor_sr = smaller && !warp_.on && PicoSuperResolution();
   const int out_w = smaller && !compositor_sr ? int(c.output_size) : int(c.width);
   const int out_h = smaller && !compositor_sr ? int(c.output_size) : int(c.height);
-  if (out_w != swapchains_[0].width || out_h != swapchains_[0].height) CreateSwapchains(out_w, out_h);
+  if ((out_w != swapchains_[0].width || out_h != swapchains_[0].height) && !CreateSwapchains(out_w, out_h)) {
+    // A size the runtime refuses: back to its own, without video, instead of drawing into no swapchain.
+    LOGE("stream: no %dx%d swapchain on this headset", out_w, out_h);
+    CreateSwapchains(int(rec_width_), int(rec_height_));
+    return;
+  }
   if (compositor_sr) LOGI("upscaling %ux%u to %u per eye: PICO compositor, %s", c.width, c.height, c.output_size, pico_sr_ == 2 ? "NGSR" : "GSR");
   else if (warp_.on)
     LOGI("edge compression: %ux%u expanded to %dx%d per eye, centre at %.0f%% density%s", c.width, c.height, out_w, out_h,
@@ -1282,10 +1331,11 @@ void App::OnMessage(uint8_t type, const uint8_t* data, size_t size) {
   switch (type) {
     case nlp::kStreamConfig:
       if (size >= offsetof(nlp::StreamConfig, mode) + sizeof(uint32_t)) {
-        // The desktop shows in the window now: a desktop streamer that reached this activity is told to stop.
+        // The desktop shows in the window, and here only when the window handed it over ("Big screen"): any other
+        // desktop streamer that reached this activity is told to stop.
         uint32_t mode = 0;
         std::memcpy(&mode, data + offsetof(nlp::StreamConfig, mode), sizeof mode);
-        if (mode == nlp::kModeDesktop) {
+        if (mode == nlp::kModeDesktop && control_.Get().launch_target != nlc::kDesktop) {
           LOGI("stream: a desktop stream reached the SteamVR activity, closing it");
           nlp::DesktopCommand dc{nlp::kDesktopQuit};
           net_.Send(nlp::kDesktopCommand, &dc, sizeof dc);
@@ -1323,7 +1373,13 @@ void App::OnMessage(uint8_t type, const uint8_t* data, size_t size) {
       if (h.eye > 1) break;
       frames_received_++;
       std::lock_guard<std::mutex> l(dec_mu_);
-      if (video_ready_ && !decoders_[h.eye].Submit(h, data + sizeof h, size - sizeof h)) {
+      const bool taken = !video_ready_ || decoders_[h.eye].Submit(h, data + sizeof h, size - sizeof h);
+      refused_in_a_row_[h.eye] = taken ? 0 : refused_in_a_row_[h.eye] + 1;
+      if (refused_in_a_row_[h.eye] >= 45) {   // half a second of refusals
+        refused_in_a_row_[h.eye] = 0;
+        restart_decoders_ = true;
+      }
+      if (!taken) {
         // Dropped (decoder busy): the next frames refer to it, so ask for a key frame, at most every 200 ms.
         int64_t now = NowNs();
         if (now - last_key_request_ns_ > 200000000) {
@@ -1420,6 +1476,34 @@ void App::SendInfoIfChanged(const XrView* views, const XrFrameState& fs) {
 // Called once per display frame, after the pictures are updated: when a new picture is shown, its pose was sampled
 // for pose_time = (display time then + horizon then); it is on screen at this display time, so the full pipeline
 // latency is (display time - pose_time + horizon). The horizon follows it, smoothed.
+void TurnRate(const XrPosef& from, const XrPosef& to, float dt, float linear[3], float angular[3]);
+bool App::VelocityFromPoses(XrSpace space, XrTime time, const XrPosef& now, float linear[3], float angular[3]) {
+  constexpr XrTime kStep = 10'000'000;   // 10 ms
+  XrSpaceLocation later{XR_TYPE_SPACE_LOCATION};
+  const XrSpaceLocationFlags ok = XR_SPACE_LOCATION_ORIENTATION_VALID_BIT | XR_SPACE_LOCATION_POSITION_VALID_BIT;
+  if (XR_FAILED(xrLocateSpace(space, base_space_, time + kStep, &later)) || (later.locationFlags & ok) != ok)
+    return false;
+  TurnRate(now, later.pose, kStep * 1e-9f, linear, angular);
+  return true;
+}
+
+// Velocities of a motion from `from` to `to` in `dt` seconds: linear, and the turn in the base space
+// (to * inverse(from)) as an axis scaled by its rate in radians per second.
+void TurnRate(const XrPosef& from, const XrPosef& to, float dt, float linear[3], float angular[3]) {
+  linear[0] = (to.position.x - from.position.x) / dt;
+  linear[1] = (to.position.y - from.position.y) / dt;
+  linear[2] = (to.position.z - from.position.z) / dt;
+  const XrQuaternionf& a = to.orientation;
+  const XrQuaternionf b{-from.orientation.x, -from.orientation.y, -from.orientation.z, from.orientation.w};
+  float d[4] = {a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y, a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+                a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w, a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z};
+  if (d[3] < 0) for (float& x : d) x = -x;   // the short way round
+  const float sin_half = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+  const float angle = 2.0f * std::atan2(sin_half, d[3]);
+  const float k = sin_half > 1e-6f ? angle / sin_half / dt : 2.0f / dt;
+  for (int i = 0; i < 3; i++) angular[i] = d[i] * k;
+}
+
 void App::UpdatePrediction(const XrFrameState& fs) {
   const FramePose& p = video_[0].pose;
   if (!video_[0].image || p.frame == last_shown_frame_ || p.pose_time <= 0) return;
@@ -1442,12 +1526,42 @@ void App::UpdatePrediction(const XrFrameState& fs) {
   horizon_ns_ = std::min<int64_t>(100000000, latency_ns_ * int64_t(predict_pct_) / 100);
 }
 
+bool App::PredictHead(XrTime display, int64_t ahead_ns, const XrSpaceLocation& head, XrSpaceLocation* out,
+                      XrSpaceVelocity* vel) {
+  constexpr XrTime kStep = 10'000'000;   // 10 ms
+  const XrSpaceLocationFlags ok = XR_SPACE_LOCATION_ORIENTATION_VALID_BIT | XR_SPACE_LOCATION_POSITION_VALID_BIT;
+  XrSpaceLocation before{XR_TYPE_SPACE_LOCATION};
+  if ((head.locationFlags & ok) != ok || XR_FAILED(xrLocateSpace(view_space_, base_space_, display - kStep, &before)) ||
+      (before.locationFlags & ok) != ok)
+    return false;
+  float lin[3], ang[3];
+  TurnRate(before.pose, head.pose, kStep * 1e-9f, lin, ang);
+  const float s = float(ahead_ns) * 1e-9f;
+  XrSpaceLocation p = head;
+  p.pose.position = {head.pose.position.x + lin[0] * s, head.pose.position.y + lin[1] * s,
+                     head.pose.position.z + lin[2] * s};
+  // The turn of `s` seconds at this rate, applied in the base space (turn * orientation).
+  const float w = std::sqrt(ang[0] * ang[0] + ang[1] * ang[1] + ang[2] * ang[2]), half = 0.5f * w * s;
+  const float k = w > 1e-6f ? std::sin(half) / w : 0.5f * s;
+  const XrQuaternionf r{ang[0] * k, ang[1] * k, ang[2] * k, std::cos(half)}, &q = head.pose.orientation;
+  p.pose.orientation = {r.w * q.x + r.x * q.w + r.y * q.z - r.z * q.y, r.w * q.y - r.x * q.z + r.y * q.w + r.z * q.x,
+                        r.w * q.z + r.x * q.y - r.y * q.x + r.z * q.w, r.w * q.w - r.x * q.x - r.y * q.y - r.z * q.z};
+  p.next = nullptr;
+  *out = p;
+  *vel = XrSpaceVelocity{XR_TYPE_SPACE_VELOCITY};
+  vel->velocityFlags = XR_SPACE_VELOCITY_LINEAR_VALID_BIT | XR_SPACE_VELOCITY_ANGULAR_VALID_BIT;
+  vel->linearVelocity = {lin[0], lin[1], lin[2]};
+  vel->angularVelocity = {ang[0], ang[1], ang[2]};
+  return true;
+}
+
 nlp::Tracking App::ReadTracking(XrTime target, XrTime display, const XrSpaceLocation& head,
                                  const XrSpaceVelocity& head_vel) {
   nlp::Tracking t{};
   t.time = target;
   const XrSpaceLocationFlags pose_ok = XR_SPACE_LOCATION_ORIENTATION_VALID_BIT | XR_SPACE_LOCATION_POSITION_VALID_BIT;
   if ((head.locationFlags & pose_ok) == pose_ok) t.head_flags |= 1;
+  if (recenter_flip_) t.head_flags |= nlp::kHeadRecenter;
   // Tracking statistics: frames where the runtime only estimates the head (not tracked), and the largest change of
   // head position between two frames.
   if (!(head.locationFlags & XR_SPACE_LOCATION_POSITION_TRACKED_BIT)) head_untracked_++;
@@ -1525,6 +1639,8 @@ nlp::Tracking App::ReadTracking(XrTime target, XrTime display, const XrSpaceLoca
           std::memcpy(c.linear_velocity, &v.linearVelocity, 12);
           std::memcpy(c.angular_velocity, &v.angularVelocity, 12);
         }
+        if (htc_ && VelocityFromPoses(grip_space_[h], display, l.pose, c.linear_velocity, c.angular_velocity))
+          c.flags |= 4;
       }
       XrSpaceLocation la{XR_TYPE_SPACE_LOCATION};
       if (XR_SUCCEEDED(xrLocateSpace(aim_space_[h], base_space_, display, &la))) PutPose(c.aim, la.pose);
@@ -1535,11 +1651,19 @@ nlp::Tracking App::ReadTracking(XrTime target, XrTime display, const XrSpaceLoca
       hs.swap(haptics_);
     }
     for (auto& hp : hs) {
-      if (hp.hand > 1) continue;
+      // The values come from the PC as SteamVR gives them; HTC's runtime aborts the app on some of them.
+      if (hp.hand > 1 || !std::isfinite(hp.amplitude) || !std::isfinite(hp.duration_s) || !std::isfinite(hp.frequency))
+        continue;
+      static int logged = 0;
+      if (logged < 20) {
+        ++logged;
+        LOGI("haptics: hand %d, amplitude %.3f, %.4f s, %.1f Hz", hp.hand, hp.amplitude, hp.duration_s, hp.frequency);
+      }
       XrHapticVibration vib{XR_TYPE_HAPTIC_VIBRATION};
-      vib.amplitude = hp.amplitude;
-      vib.duration = hp.duration_s > 0 ? XrDuration(hp.duration_s * 1e9) : XR_MIN_HAPTIC_DURATION;
-      vib.frequency = hp.frequency > 0 ? hp.frequency : XR_FREQUENCY_UNSPECIFIED;
+      vib.amplitude = std::clamp(hp.amplitude, 0.0f, 1.0f);
+      if (vib.amplitude <= 0) continue;
+      vib.duration = hp.duration_s > 0 ? XrDuration(std::min(hp.duration_s, 2.0f) * 1e9) : XR_MIN_HAPTIC_DURATION;
+      vib.frequency = hp.frequency > 0 && hp.frequency <= 500 ? hp.frequency : XR_FREQUENCY_UNSPECIFIED;
       XrHapticActionInfo hi{XR_TYPE_HAPTIC_ACTION_INFO};
       hi.action = a_haptic_;
       hi.subactionPath = hand_path_[hp.hand];
@@ -1558,6 +1682,10 @@ void App::PlacePanel(const XrPosef& head) {
   float yaw = std::atan2(-f.x, -f.z);
   panel_pose_.orientation = {0, std::sin(yaw / 2), 0, std::cos(yaw / 2)};
   panel_pose_.position = {head.position.x + 2.0f * f.x, head.position.y - 0.15f, head.position.z + 2.0f * f.z};
+  // The floor grid starts under the feet, its lines along the gaze: the stage origin is wherever the boundary put it.
+  grid_inv_.orientation = {0, -panel_pose_.orientation.y, 0, panel_pose_.orientation.w};
+  XrVector3f o = Rotate(grid_inv_.orientation, {head.position.x, 0, head.position.z});
+  grid_inv_.position = {-o.x, 0, -o.z};
 }
 
 // Shows the panel when no picture comes from the PC, or as a menu over the game (long press on the left menu
@@ -1594,7 +1722,8 @@ bool App::UpdatePanel(nlp::Tracking& t, const XrSpaceLocation& head, bool stream
       menu_primed = true;
     }
   }
-  if (!streaming) menu_open_ = false;
+  if (!streaming || Desktop()) menu_open_ = false;   // the desktop has its bar instead
+  if (!net_.connected() || !Desktop()) panel_.HideKeyboard();
   if (!menu_open_ && now < menu_forward_until_ns_) left.buttons |= nlp::kBtnMenu;
 
   bool shown = panel_ok_ && (!streaming || menu_open_);
@@ -1606,25 +1735,8 @@ bool App::UpdatePanel(nlp::Tracking& t, const XrSpaceLocation& head, bool stream
   // Ray of the hand that last pressed its trigger.
   bool click = UpdateTriggers(t);
   float u = -1, v = -1;
-  // Test hook: `setprop debug.newlink.click <n>:<x>:<y>` clicks at panel pixel (x, y) once per new n.
-  static char last_click[PROP_VALUE_MAX] = "";
-  static int64_t last_click_check_ns = 0;
   float test_u = -1, test_v = -1;
-  if (now - last_click_check_ns > 200000000) {
-    last_click_check_ns = now;
-    char p[PROP_VALUE_MAX] = "";
-    int n = 0, x = 0, y = 0;
-    static bool primed = false;   // a value left from an earlier run does not click
-    if (__system_property_get("debug.newlink.click", p) > 0 && std::strcmp(p, last_click) != 0) {
-      std::strcpy(last_click, p);
-      if (primed && std::sscanf(p, "%d:%d:%d", &n, &x, &y) == 3) {
-        test_u = float(x) / Panel::kWidth;
-        test_v = float(y) / Panel::kHeight;
-        LOGI("test click at %d,%d", x, y);
-      }
-    }
-    primed = true;
-  }
+  TestClick(&test_u, &test_v);
   const nlp::ControllerState& c = t.hand[ray_hand_];
   if (c.flags & 2) {
     float dist = 1.5f;
@@ -1642,14 +1754,18 @@ bool App::UpdatePanel(nlp::Tracking& t, const XrSpaceLocation& head, bool stream
   }
   m.stream_on = stream_on_;
   m.vr_activity = true;
+  m.vr_home = VrHome();
   m.desktop = Desktop() && streaming;
   {
     std::lock_guard<std::mutex> l(desktop_mu_);
     m.desktop_screen = int(desktop_info_.screen);
     m.desktop_screens = int(desktop_info_.screen_count);
   }
+  m.desktop_size = menu_settings_.desktop_size;
   m.streaming = streaming;
   m.menu_open = menu_open_;
+  m.library_settings = library_settings_;
+  m.library_page = library_page_;
   m.eye_width = int(cfg_.width);
   m.fps = refresh_hz_;
   m.mbps = stat_mbps_;
@@ -1675,33 +1791,43 @@ bool App::UpdatePanel(nlp::Tracking& t, const XrSpaceLocation& head, bool stream
   switch (a.kind) {
     case PanelAction::kChoose: control_.Choose(a.pc); break;
     case PanelAction::kShowList: control_.ShowList(); break;
+    case PanelAction::kLinkMode: control_.SetLinkMode(a.value); break;
+    case PanelAction::kCallAddress: control_.CallAddress(a.text); break;
     case PanelAction::kLaunchSteamVr:
-      // Starts SteamVR if it is not open yet; either way its picture is now welcome.
-      if (!(m.ctl.flags & nlc::kSteamVrRunning)) control_.Launch(nlc::kSteamVr);
+      // Starts SteamVR if it is not open yet (an open one: the PC stops the Library's runtime server, which would
+      // hold the stream); either way its picture is now welcome.
+      control_.Launch(nlc::kSteamVr);
       StartStream();
       break;
     case PanelAction::kLaunchDesktop: control_.Launch(nlc::kDesktop); desktop_asked_ = true; break;
-    case PanelAction::kResume: menu_open_ = false; break;
-    case PanelAction::kNextScreen: {
-      nlp::DesktopCommand dc{nlp::kDesktopNextScreen};
-      net_.Send(nlp::kDesktopCommand, &dc, sizeof dc);
-      menu_open_ = false;
+    case PanelAction::kLaunchLibrary:   // the PC starts its runtime server, which connects to the stream
+      control_.Launch(nlc::kLibrary);
+      StartStream();
+      break;
+    case PanelAction::kLaunchGame: control_.LaunchGame(uint32_t(a.value)); break;
+    case PanelAction::kQuitGame: control_.QuitGame(); menu_open_ = false; break;
+    case PanelAction::kLibrarySettings: library_settings_ = true; break;
+    case PanelAction::kLibraryBack: library_settings_ = false; break;
+    case PanelAction::kLibraryPage: library_page_ = std::max(0, a.value); break;
+    case PanelAction::kRenderSize: case PanelAction::kLibBitrate: case PanelAction::kLibAudio: {
+      nlc::LibrarySettings s = m.ctl.lib_settings;
+      if (a.kind == PanelAction::kRenderSize) s.eye_size = uint32_t(a.value);
+      else if (a.kind == PanelAction::kLibBitrate) s.mbps = uint32_t(a.value);
+      else s.audio = uint32_t(a.value);
+      control_.SetLibrarySettings(s);
       break;
     }
-    case PanelAction::kRecenter: recenter_desktop_ = true; menu_open_ = false; break;
+    case PanelAction::kResume: menu_open_ = false; break;
+    case PanelAction::kRecenter: recenter_flip_ = !recenter_flip_; menu_open_ = false; break;
     case PanelAction::kSharpen: menu_settings_.sharpen = a.value; SaveMenuSettings(); break;
     case PanelAction::kColor: menu_settings_.color = a.value; SaveMenuSettings(); break;
     case PanelAction::kVolume: menu_settings_.volume = a.value; SaveMenuSettings(); SendAudioSettings(true); break;
     case PanelAction::kMic: menu_settings_.mic = a.value != 0; SaveMenuSettings(); SendAudioSettings(true); break;
     case PanelAction::kDimming: menu_settings_.dimming = a.value != 0; SaveMenuSettings(); break;
-    case PanelAction::kBackHome: ANativeActivity_finish(app_->activity); break;
-    case PanelAction::kQuitDesktop: {
-      nlp::DesktopCommand dc{nlp::kDesktopQuit};
-      net_.Send(nlp::kDesktopCommand, &dc, sizeof dc);
-      menu_open_ = false;
-      StopStream();
+    case PanelAction::kBackHome:
+      if (VrHome()) { StopStream(); control_.ClearLaunch(); menu_open_ = false; }   // the home is here
+      else ANativeActivity_finish(app_->activity);
       break;
-    }
     default: break;
   }
   if (streaming) {   // the menu is open: the game gets no input meanwhile
@@ -1764,12 +1890,109 @@ void App::PlaceDesktop(const XrPosef& head) {
   desktop_placed_ = true;
 }
 
+// Test hook: `setprop debug.newlink.click <n>:<x>:<y>` clicks at panel pixel (x, y) once per new n (the panel, or
+// the desktop's bar in the VR view: its strip is the panel's bottom 72 pixels).
+bool App::TestClick(float* u, float* v) {
+  static char last_click[PROP_VALUE_MAX] = "";
+  static int64_t last_click_check_ns = 0;
+  static bool primed = false;   // a value left from an earlier run does not click
+  const int64_t now = NowNs();
+  if (now - last_click_check_ns < 200000000) return false;
+  last_click_check_ns = now;
+  char p[PROP_VALUE_MAX] = "";
+  int n = 0, x = 0, y = 0;
+  bool hit = false;
+  if (__system_property_get("debug.newlink.click", p) > 0 && std::strcmp(p, last_click) != 0) {
+    std::strcpy(last_click, p);
+    if (primed && std::sscanf(p, "%d:%d:%d", &n, &x, &y) == 3) {
+      *u = float(x) / Panel::kWidth;
+      *v = float(y) / Panel::kHeight;
+      LOGI("test click at %d,%d", x, y);
+      hit = true;
+    }
+  }
+  primed = true;
+  return hit;
+}
+
+// "Big screen": the bar under the virtual screen, the window's own (panel.cpp, painted alone in the panel's bottom
+// strip): the PC's screens, the screen's width, back to the window, leave the desktop.
+bool App::UpdateDesktopBar(nlp::Tracking& t) {
+  const float h = DesktopMetersWide() * float(desktop_sc_.height) / float(desktop_sc_.width);
+  auto place = [&] {
+    bar_pose_ = desktop_pose_;
+    bar_pose_.position.y -= h / 2 + 0.04f + BarHigh() / 2;
+  };
+  place();
+  const nlp::ControllerState& c = t.hand[ray_hand_];
+  float u = -1, v = -1, dist = 0;
+  const bool on = RayHit(c, bar_pose_, Panel::kMetersWide, BarHigh(), &u, &v, &dist);
+  bool click = false;
+  if (on) {
+    click = UpdateTriggers(t);
+    SetRay(c, dist);
+    if (pointer_sent_.buttons) {   // dragged here from the screen: the PC's mouse lets go
+      pointer_sent_ = nlp::Pointer{-1, -1, 0, 0, 0};
+      net_.Send(nlp::kPointer, &pointer_sent_, sizeof pointer_sent_);
+      left_held_back_ = true;
+    }
+    if (click) left_held_back_ = true;   // a press that slides off to the screen does not click there
+  }
+  PanelModel m;
+  m.ctl = control_.Get();
+  m.window = m.vr_activity = m.streaming = m.desktop = true;
+  {
+    std::lock_guard<std::mutex> l(desktop_mu_);
+    m.desktop_screen = int(desktop_info_.screen);
+    m.desktop_screens = int(desktop_info_.screen_count);
+  }
+  m.desktop_size = menu_settings_.desktop_size;
+  float pu = on ? u : -1, pv = on ? 1 - (1 - v) * float(panel_.DesktopStrip()) / Panel::kHeight : -1;
+  if (TestClick(&pu, &pv)) {   // hover first so the click lands on the button under that point
+    panel_.Update(m, pu, pv, false);
+    click = true;
+  }
+  const PanelAction a = panel_.Update(m, pu, pv, click);
+  place();   // the keyboard was shown or hidden
+  switch (a.kind) {
+    case PanelAction::kKey: net_.Send(nlp::kKeyPress, &a.key, sizeof a.key); break;
+    case PanelAction::kSelectScreen: {
+      nlp::DesktopCommand dc{nlp::kDesktopSelectScreen, uint32_t(a.screen)};
+      net_.Send(nlp::kDesktopCommand, &dc, sizeof dc);
+      break;
+    }
+    case PanelAction::kScreenSize: menu_settings_.desktop_size = a.value; SaveMenuSettings(); break;
+    case PanelAction::kBigScreen:   // back to the window, which takes the stream again (the PC's streamer waits)
+      if (VrHome()) {   // no window: leaving the big screen leaves the desktop
+        nlp::DesktopCommand dc{nlp::kDesktopQuit};
+        net_.Send(nlp::kDesktopCommand, &dc, sizeof dc);
+        StopStream();
+        control_.ClearLaunch();
+        break;
+      }
+      StopStream();
+      DesktopBackToWindow() = true;
+      ANativeActivity_finish(app_->activity);
+      break;
+    case PanelAction::kQuitDesktop: {
+      nlp::DesktopCommand dc{nlp::kDesktopQuit};
+      net_.Send(nlp::kDesktopCommand, &dc, sizeof dc);
+      StopStream();
+      if (VrHome()) control_.ClearLaunch();
+      else ANativeActivity_finish(app_->activity);   // back to the window's home screen
+      break;
+    }
+    default: break;
+  }
+  return on;
+}
+
 // The ray of the controller that last pressed its trigger is the PC's mouse: where it meets the virtual screen, the
 // trigger (left button), the grip (right button), the stick click (middle button) and the stick (wheel).
 void App::UpdateDesktopPointer(const nlp::Tracking& t, float dt) {
   UpdateTriggers(t);
   const nlp::ControllerState& c = t.hand[ray_hand_];
-  const float w = kDesktopMetersWide, h = cfg_.width ? w * float(cfg_.height) / float(cfg_.width) : w * 0.5625f;
+  const float w = DesktopMetersWide(), h = cfg_.width ? w * float(cfg_.height) / float(cfg_.width) : w * 0.5625f;
   nlp::Pointer p{-1, -1, 0, 0, 0};
   float dist = 0;
   if (RayHit(c, desktop_pose_, w, h, &p.u, &p.v, &dist)) SetRay(c, dist);
@@ -1817,6 +2040,7 @@ void App::DrawDesktop() {
   glUniform3f(glGetUniformLocation(program_, "fovea"), 0.5f, 0.5f, 1);
   glUniform1i(glGetUniformLocation(program_, "color_mode"), 0);
   glUniform1f(glGetUniformLocation(program_, "saturation"), 1.0f);
+  glUniform1i(glGetUniformLocation(program_, "grid"), 0);
   glBindVertexArray(vao_);
   glDrawArrays(GL_TRIANGLES, 0, 3);
   // The PC's own mouse pointer is not in the captured picture: a small dot shows where the ray points, a dark
@@ -1861,6 +2085,15 @@ void App::StopStream() {
   video_ready_ = false;
   want_audio_ = 0;
   {
+    // The decoders (two real-time threads each) do not run behind the home or with no PC.
+    std::lock_guard<std::mutex> l(dec_mu_);
+    ReapRetired(true);
+    for (int e = 0; e < 2; e++) {
+      ReleaseVideo(e);
+      decoders_[e].Stop();
+    }
+  }
+  {
     std::lock_guard<std::mutex> l(cfg_mu_);
     cfg_pending_ = false;
   }
@@ -1902,14 +2135,7 @@ void App::UpdateAudio() {
         LOGI("microphone permission not granted");  // asked at start (Init); the PC sees no microphone
         mic_permission_asked_ = true;
       }
-    } else if (mic_.Start([this](const int16_t* pcm, size_t frames) {
-                 std::vector<uint8_t> m(sizeof(nlp::AudioHeader) + frames * 2);
-                 nlp::AudioHeader h{mic_seq_++, 1, uint16_t(frames)};
-                 std::memcpy(m.data(), &h, sizeof h);
-                 // Muted in the menu: silence keeps the PC's playback steady instead of a gap.
-                 if (!mic_muted_) std::memcpy(m.data() + sizeof h, pcm, frames * 2);
-                 net_.Send(nlp::kMicrophone, m.data(), m.size());
-               }, !(want & kMicMode))) {
+    } else if (StartMicToPc(mic_, net_, &mic_seq_, &mic_muted_, !(want & kMicMode))) {
       audio_state_ = (audio_state_ & ~kMicMode) | nlp::kMicToPc | (want & kMicMode);
     }
   } else if (!(want & nlp::kMicToPc) && (audio_state_ & nlp::kMicToPc)) {
@@ -2071,13 +2297,13 @@ void App::Frame() {
                                             {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW}};
   XrCompositionLayerProjection layer{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
   XrCompositionLayerQuad quad{XR_TYPE_COMPOSITION_LAYER_QUAD};
-  // Desktop mode: the virtual screen, then the controller ray drawn over it (its own projection layer, so that the
-  // screen does not hide it).
+  // Desktop mode: the virtual screen. Then, last, the controller ray over the screen and the controller models (their
+  // own projection layer, so that the screen and the panel do not hide them).
   XrCompositionLayerQuad screen{XR_TYPE_COMPOSITION_LAYER_QUAD};
   XrCompositionLayerProjectionView rv[2] = {{XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW},
                                             {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW}};
   XrCompositionLayerProjection ray_layer{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
-  const XrCompositionLayerBaseHeader* layers[4];
+  const XrCompositionLayerBaseHeader* layers[5];
   uint32_t layer_count = 0;
 
   if (fs.shouldRender) {
@@ -2105,9 +2331,8 @@ void App::Frame() {
     }
     bool streaming = net_.connected() && video_[0].image && (desktop || video_[1].image);
     const bool show_desktop = streaming && desktop && desktop_sc_.handle;
-    if (show_desktop && (!desktop_placed_ || recenter_desktop_)) {
+    if (show_desktop && !desktop_placed_) {
       PlaceDesktop(head.pose);
-      recenter_desktop_ = false;
     }
     UpdatePrediction(fs);
     // The PC renders from the pose predicted for when its picture will be shown; the runtime reprojects what is
@@ -2120,12 +2345,15 @@ void App::Frame() {
       pred_vel = head_vel;
       pred.next = &pred_vel;
     }
+    if (htc_ && PredictHead(fs.predictedDisplayTime, target - fs.predictedDisplayTime, head, &pred, &pred_vel))
+      pred.next = &pred_vel;
     nlp::Tracking t = ReadTracking(target, fs.predictedDisplayTime, pred, pred_vel);
     bool panel = UpdatePanel(t, head, streaming);
     const int64_t now_ns = NowNs();
     const float dt = last_frame_ns_ ? std::min(0.1f, float(now_ns - last_frame_ns_) / 1e9f) : 0.0f;
     last_frame_ns_ = now_ns;
-    if (show_desktop && !panel) UpdateDesktopPointer(t, dt);
+    bar_shown_ = show_desktop && !panel && panel_ok_;
+    if (bar_shown_ && !UpdateDesktopBar(t)) UpdateDesktopPointer(t, dt);
     if (net_.connected()) {
       SendInfoIfChanged(views, fs);
       if (!desktop) {
@@ -2152,6 +2380,7 @@ void App::Frame() {
     // Once per frame: about 30 frames (a third of a second at 90 Hz) to reach a new sharpening strength.
     sharp_shown_ += (sharpen_ / 100.0f - sharp_shown_) * 0.1f;
 
+    if (panel_ok_ && (desktop || !video_[0].image || !video_[1].image)) scene_.DrawSky();
     for (int e = 0; e < 2; e++) {
       Swapchain& sc = swapchains_[e];
       uint32_t idx = 0;
@@ -2161,9 +2390,13 @@ void App::Frame() {
       wi.timeout = XR_INFINITE_DURATION;
       xrWaitSwapchainImage(sc.handle, &wi);
       glBindFramebuffer(GL_FRAMEBUFFER, sc.fbos[idx]);
-      glViewport(0, 0, sc.width, sc.height);
       XrPosef head_pose = head.pose;
       const bool vr_video = video_[e].image && !desktop;
+      // Without a game's picture, NewLink's own world at the size the runtime recommends, in a corner of an image as
+      // large as the video: at 2208 px it took a PICO 4 more than a display frame.
+      const int w = vr_video ? sc.width : std::min(sc.width, int(rec_width_));
+      const int h = vr_video ? sc.height : std::min(sc.height, int(rec_height_));
+      glViewport(0, 0, w, h);
       if (vr_video) head_pose = GetPose(video_[e].pose.pose);  // shown where it was rendered: the runtime reprojects
       XrPosef eye_pose = Compose(head_pose, views[e].pose);
       XrFovf layer_fov = views[e].fov;
@@ -2200,17 +2433,19 @@ void App::Frame() {
                     menu_settings_.color >= 0 ? menu_settings_.color : int(cfg_.color_mode <= 2 ? cfg_.color_mode : 0));
         glUniform1f(glGetUniformLocation(prog, "saturation"),
                     cfg_.saturation ? float(std::min(300u, cfg_.saturation)) / 100.0f : 1.4f);
+        const int grid = warp_.on ? kWarpGrid : 0;
+        glUniform1i(glGetUniformLocation(prog, "grid"), grid);
         glBindVertexArray(vao_);
-        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glDrawArrays(GL_TRIANGLES, 0, grid ? grid * grid * 6 : 3);
         if (panel) scene_.DrawVeil(0.55f);
       } else if (panel_ok_) {
-        scene_.DrawRoom(eye_pose, views[e].fov);
+        scene_.DrawRoom(Compose(grid_inv_, eye_pose), views[e].fov);
       } else {
         glClearColor(0.005f, 0.01f, 0.04f, 1);
         glClear(GL_COLOR_BUFFER_BIT);
       }
-      if (ray_hit_ && !(show_desktop && !panel)) scene_.DrawRay(eye_pose, views[e].fov, ray_from_, ray_to_);
-      ray_eye_[e] = eye_pose;
+      if (ray_hit_ && !(show_desktop && !panel)) scene_.DrawRay(eye_pose, layer_fov, ray_from_, ray_to_);
+      ray_eye_[e] = Compose(head.pose, views[e].pose);   // the controllers' layer: the current head, even over video
       ray_fov_[e] = views[e].fov;
       glBindFramebuffer(GL_FRAMEBUFFER, 0);
       XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
@@ -2218,12 +2453,12 @@ void App::Frame() {
       pv[e].pose = eye_pose;
       pv[e].fov = layer_fov;
       pv[e].subImage.swapchain = sc.handle;
-      pv[e].subImage.imageRect = {{0, 0}, {sc.width, sc.height}};
+      pv[e].subImage.imageRect = {{0, 0}, {w, h}};
     }
     // Video sharpness: the runtime's super-sampling and sharpening of the projection layer. Test switch:
     // `setprop debug.newlink.layerfx 0|1|2` (none, normal, quality), read once per second.
     static XrCompositionLayerSettingsFB fx{XR_TYPE_COMPOSITION_LAYER_SETTINGS_FB};
-    if (xr_.fb_layer_settings) {
+    {
       int64_t now = NowNs();
       if (now - layer_fx_read_ns_ > 1000000000) {
         layer_fx_read_ns_ = now;
@@ -2274,7 +2509,7 @@ void App::Frame() {
                     : layer_fx_ == 1 ? XR_COMPOSITION_LAYER_SETTINGS_NORMAL_SUPER_SAMPLING_BIT_FB |
                                            XR_COMPOSITION_LAYER_SETTINGS_NORMAL_SHARPENING_BIT_FB
                                      : 0;
-      layer.next = (video_[0].image && !desktop && layer_fx_) ? &fx : nullptr;
+      layer.next = (xr_.fb_layer_settings && video_[0].image && !desktop && layer_fx_) ? &fx : nullptr;
     }
     // PICO's super resolution of the video (see pico_sr_ and PicoSrOnVideo). It
     // replaces the runtime's FB super-sampling, which would filter the same picture a second time.
@@ -2299,43 +2534,30 @@ void App::Frame() {
       screen.subImage.swapchain = desktop_sc_.handle;
       screen.subImage.imageRect = {{0, 0}, {desktop_sc_.width, desktop_sc_.height}};
       screen.pose = desktop_pose_;
-      screen.size = {kDesktopMetersWide, kDesktopMetersWide * float(desktop_sc_.height) / float(desktop_sc_.width)};
+      screen.size = {DesktopMetersWide(), DesktopMetersWide() * float(desktop_sc_.height) / float(desktop_sc_.width)};
       layers[layer_count++] = reinterpret_cast<XrCompositionLayerBaseHeader*>(&screen);
-      if (!panel && ray_hit_) {
-        for (int e = 0; e < 2; e++) {
-          Swapchain& sc = ray_sc_[e];
-          if (sc.width != swapchains_[e].width || sc.height != swapchains_[e].height) {
-            if (sc.handle) {
-              for (GLuint f : sc.fbos) glDeleteFramebuffers(1, &f);
-              xrDestroySwapchain(sc.handle);
-              sc = Swapchain{};
-            }
-            MakeSwapchain(sc, swapchains_[e].width, swapchains_[e].height);
-          }
-          uint32_t idx = 0;
-          XrSwapchainImageAcquireInfo ai{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
-          xrAcquireSwapchainImage(sc.handle, &ai, &idx);
-          XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
-          wi.timeout = XR_INFINITE_DURATION;
-          xrWaitSwapchainImage(sc.handle, &wi);
-          glBindFramebuffer(GL_FRAMEBUFFER, sc.fbos[idx]);
-          glViewport(0, 0, sc.width, sc.height);
-          glClearColor(0, 0, 0, 0);
-          glClear(GL_COLOR_BUFFER_BIT);
-          scene_.DrawRay(ray_eye_[e], ray_fov_[e], ray_from_, ray_to_);
-          glBindFramebuffer(GL_FRAMEBUFFER, 0);
-          XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
-          xrReleaseSwapchainImage(sc.handle, &ri);
-          rv[e].pose = ray_eye_[e];
-          rv[e].fov = ray_fov_[e];
-          rv[e].subImage.swapchain = sc.handle;
-          rv[e].subImage.imageRect = {{0, 0}, {sc.width, sc.height}};
-        }
-        ray_layer.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
-        ray_layer.space = base_space_;
-        ray_layer.viewCount = 2;
-        ray_layer.views = rv;
-        layers[layer_count++] = reinterpret_cast<XrCompositionLayerBaseHeader*>(&ray_layer);
+      if (bar_shown_) {   // the panel's bottom strip (its bar, painted alone), under the screen
+        uint32_t idx = 0;
+        XrSwapchainImageAcquireInfo ai{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+        xrAcquireSwapchainImage(panel_sc_.handle, &ai, &idx);
+        XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
+        wi.timeout = XR_INFINITE_DURATION;
+        xrWaitSwapchainImage(panel_sc_.handle, &wi);
+        glBindFramebuffer(GL_FRAMEBUFFER, panel_sc_.fbos[idx]);
+        glViewport(0, 0, panel_sc_.width, panel_sc_.height);
+        panel_.Draw();
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+        xrReleaseSwapchainImage(panel_sc_.handle, &ri);
+        static XrCompositionLayerQuad bar{XR_TYPE_COMPOSITION_LAYER_QUAD};
+        bar.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+        bar.space = base_space_;
+        bar.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+        bar.subImage.swapchain = panel_sc_.handle;
+        bar.subImage.imageRect = {{0, 0}, {panel_sc_.width, panel_.DesktopStrip()}};   // GL: row 0 is the bottom
+        bar.pose = bar_pose_;
+        bar.size = {Panel::kMetersWide, BarHigh()};
+        layers[layer_count++] = reinterpret_cast<XrCompositionLayerBaseHeader*>(&bar);
       }
     }
     if (panel) {
@@ -2359,6 +2581,74 @@ void App::Frame() {
       quad.pose = panel_pose_;
       quad.size = {Panel::kMetersWide, Panel::kMetersHigh};
       layers[layer_count++] = reinterpret_cast<XrCompositionLayerBaseHeader*>(&quad);
+    }
+    // Over everything: the ray over the virtual screen, and the controllers in NewLink's own world (the PC list, the
+    // home screen, the wait for SteamVR, the desktop, the menu over the game; not over the game alone, which draws
+    // its own hands). Their own projection layer, so that the panel and the screen do not hide them.
+    const bool desktop_ray = show_desktop && !panel && ray_hit_;
+    bool hands[2] = {};
+    if (panel || !streaming || show_desktop)
+      for (int h = 0; h < 2; h++) hands[h] = scene_.HasControllers() && (t.hand[h].flags & 2);
+    if (desktop_ray || hands[0] || hands[1]) {
+      for (int e = 0; e < 2; e++) {
+        Swapchain& sc = ray_sc_[e];
+        const int w = std::min(swapchains_[e].width, int(rec_width_)), h = std::min(swapchains_[e].height, int(rec_height_));
+        if (sc.width != w || sc.height != h) {
+          if (sc.handle) {
+            for (GLuint f : sc.fbos) glDeleteFramebuffers(1, &f);
+            xrDestroySwapchain(sc.handle);
+            sc = Swapchain{};
+          }
+          MakeSwapchain(sc, w, h);
+          // A depth buffer for the controller models, shared by the swapchain's images; 4x MSAA when the GPU can
+          // resolve on the tile, else single-sampled (the colour as MakeSwapchain attached it).
+          if (!ray_depth_[e]) glGenRenderbuffers(1, &ray_depth_[e]);
+          bool msaa = true;
+          for (size_t i = 0; i < sc.fbos.size(); i++) {
+            glBindFramebuffer(GL_FRAMEBUFFER, sc.fbos[i]);
+            msaa = msaa && scene_.AttachMultisampled(sc.images[i].image, ray_depth_[e], sc.width, sc.height);
+          }
+          if (!msaa) {
+            glBindRenderbuffer(GL_RENDERBUFFER, ray_depth_[e]);
+            glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, sc.width, sc.height);
+            for (size_t i = 0; i < sc.fbos.size(); i++) {
+              glBindFramebuffer(GL_FRAMEBUFFER, sc.fbos[i]);
+              glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, sc.images[i].image, 0);
+              glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, ray_depth_[e]);
+            }
+          }
+          if (e == 0) LOGI("overlay layer %dx%d, %s", sc.width, sc.height, msaa ? "4x MSAA" : "no MSAA");
+          glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        }
+        uint32_t idx = 0;
+        XrSwapchainImageAcquireInfo ai{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+        xrAcquireSwapchainImage(sc.handle, &ai, &idx);
+        XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
+        wi.timeout = XR_INFINITE_DURATION;
+        xrWaitSwapchainImage(sc.handle, &wi);
+        glBindFramebuffer(GL_FRAMEBUFFER, sc.fbos[idx]);
+        glViewport(0, 0, sc.width, sc.height);
+        glClearColor(0, 0, 0, 0);
+        glClearDepthf(1);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        if (desktop_ray) scene_.DrawRay(ray_eye_[e], ray_fov_[e], ray_from_, ray_to_);
+        for (int h = 0; h < 2; h++)
+          if (hands[h]) scene_.DrawController(ray_eye_[e], ray_fov_[e], h, GetPose(t.hand[h].pose));
+        const GLenum depth = GL_DEPTH_ATTACHMENT;   // never written back to memory
+        glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &depth);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+        xrReleaseSwapchainImage(sc.handle, &ri);
+        rv[e].pose = ray_eye_[e];
+        rv[e].fov = ray_fov_[e];
+        rv[e].subImage.swapchain = sc.handle;
+        rv[e].subImage.imageRect = {{0, 0}, {sc.width, sc.height}};
+      }
+      ray_layer.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+      ray_layer.space = base_space_;
+      ray_layer.viewCount = 2;
+      ray_layer.views = rv;
+      layers[layer_count++] = reinterpret_cast<XrCompositionLayerBaseHeader*>(&ray_layer);
     }
   }
   XrFrameEndInfo fe{XR_TYPE_FRAME_END_INFO};
@@ -2394,10 +2684,13 @@ bool App::Init() {
     RequestPermissions(env_, app_->activity->clazz, {kMicPermission});
   panel_ok_ = scene_.Init() && panel_.Init(env_, app_->activity->clazz) && MakeSwapchain(panel_sc_, Panel::kWidth, Panel::kHeight);
   if (!panel_ok_) LOGE("panel unavailable");
+  const char* look = ControllerModel(device_name_);
+  LOGI("controller models: %s", look && scene_.LoadControllers(app_->activity->assetManager, look) ? look : "none");
   const std::string files = app_->activity->internalDataPath ? app_->activity->internalDataPath : ".";
   menu_settings_path_ = files + "/menu-settings.txt";
   menu_settings_.Load(menu_settings_path_);
   ApplyMenuSettings();
+  links::Init(app_->activity->vm, app_->activity->clazz);
   StartSharedControl(files, device_name_);
   control_.SetCapabilities(caps_);
   SaveCapabilities(files, caps_);   // for the window, which has no OpenXR session to read them
@@ -2485,4 +2778,11 @@ void android_main(android_app* app) {
   if (a.Init()) a.Run();
   else LOGE("initialisation failed");
   a.Shutdown();
+  // Session lost or ended by the runtime: the Java activity must end too, and its last events be answered, or the
+  // UI thread (shared with the window) waits for this thread forever at its next pause.
+  ANativeActivity_finish(app->activity);
+  while (!app->destroyRequested) {
+    android_poll_source* source = nullptr;
+    if (ALooper_pollOnce(-1, nullptr, nullptr, reinterpret_cast<void**>(&source)) >= 0 && source) source->process(app, source);
+  }
 }

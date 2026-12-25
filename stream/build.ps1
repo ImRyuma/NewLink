@@ -23,10 +23,15 @@ foreach ($t in $Targets) {
     "audio_probe" { $srcs = @("`"$(Join-Path $here 'tools/audio_probe.cpp')`""); $libs = "ole32.lib" }
     "hand_test" { $srcs = @("`"$(Join-Path $here 'tools/hand_test.cpp')`""); $libs = ""; $extra = "/I`"$(Join-Path $repo 'third_party/openvr')`"" }
     "audio_dsp_test" { $srcs = @("`"$(Join-Path $here 'tools/audio_dsp_test.cpp')`"", "`"$(Join-Path $here 'src/audio.cpp')`""); $libs = "ole32.lib" }
+    "mic_gain_test" { $srcs = @("`"$(Join-Path $here 'tools/mic_gain_test.cpp')`"", "`"$(Join-Path $here 'src/audio.cpp')`""); $libs = "ole32.lib" }
     "audio_test" { $srcs = @("`"$(Join-Path $here 'tools/audio_test.cpp')`"", "`"$(Join-Path $here 'src/audio.cpp')`""); $libs = "ole32.lib" }
     "rate_test" { $srcs = @("`"$(Join-Path $here 'tools/rate_test.cpp')`""); $libs = "" }
     "calib_test" { $srcs = @("`"$(Join-Path $here 'tools/calib_test.cpp')`""); $libs = "" }
+    "pacer_test" { $srcs = @("`"$(Join-Path $here 'tools/pacer_test.cpp')`""); $libs = "" }
+    "headset_feedback_test" { $srcs = @("`"$(Join-Path $here 'tools/headset_feedback_test.cpp')`""); $libs = "" }
+    "gpu_pacer_test" { $srcs = @("`"$(Join-Path $here 'tools/gpu_pacer_test.cpp')`""); $libs = "" }
     "auth_test" { $srcs = @("`"$(Join-Path $here 'tools/auth_test.cpp')`"", "`"$(Join-Path $here 'src/newlink_link.cpp')`""); $libs = "ws2_32.lib" }
+    "keyboard_test" { $srcs = @("`"$(Join-Path $here 'tools/keyboard_test.cpp')`""); $libs = "user32.lib"; $extra = "/utf-8" }
     "warp_test" { $srcs = @("`"$(Join-Path $here 'tools/warp_test.cpp')`""); $libs = "" }
     "tcp_probe" { $srcs = @("`"$(Join-Path $here 'tools/tcp_probe.cpp')`""); $libs = "ws2_32.lib" }
     "enc_rate_test" { $srcs = @("`"$(Join-Path $here 'tools/enc_rate_test.cpp')`"", "`"$(Join-Path $here 'src/encoder_mf.cpp')`""); $libs = "d3d11.lib dxgi.lib mfplat.lib mfuuid.lib mf.lib ole32.lib oleaut32.lib" }
@@ -39,8 +44,22 @@ foreach ($t in $Targets) {
       $libs = "d3d11.lib d3d12.lib dxgi.lib mfplat.lib mfuuid.lib mf.lib ole32.lib oleaut32.lib windowscodecs.lib"; $extra = "/I`"$(Join-Path $repo 'third_party/nvenc')`""
     }
     "newlink_desktop" {
-      $srcs = @("desktop\desktop.cpp", "src\encoder_mf.cpp", "src\audio.cpp", "src\newlink_link.cpp") | ForEach-Object { "`"$(Join-Path $here $_)`"" }
-      $libs = "ws2_32.lib d3d11.lib dxgi.lib mfplat.lib mfuuid.lib mf.lib ole32.lib oleaut32.lib user32.lib"
+      $srcs = @("desktop\desktop.cpp", "desktop\runtime_stream.cpp", "src\encoder_mf.cpp", "src\encoder_nvenc.cpp", "src\audio.cpp", "src\newlink_link.cpp") | ForEach-Object { "`"$(Join-Path $here $_)`"" }
+      $libs = "ws2_32.lib d3d11.lib dxgi.lib mfplat.lib mfuuid.lib mf.lib ole32.lib oleaut32.lib user32.lib gdi32.lib winmm.lib"; $extra = "/I`"$(Join-Path $repo 'third_party/nvenc')`""
+    }
+    "compositor_test" {
+      $srcs = @("tools\compositor_test.cpp", "runtime\compositor.cpp") | ForEach-Object { "`"$(Join-Path $here $_)`"" }
+      $libs = "d3d11.lib dxgi.lib d3dcompiler.lib"
+      $extra = "/W3 /I`"$(Join-Path $repo 'third_party\openxr\include')`" /I`"$(Join-Path $repo 'third_party\xr-utility')`" /I`"$(Join-Path $repo 'third_party\vulkan\include')`" /I`"$(Join-Path $repo 'third_party\opengl\include')`""
+    }
+    "xr_tester" { $srcs = @("`"$(Join-Path $here 'tools/xr_tester.cpp')`""); $libs = "d3d11.lib dxgi.lib d3dcompiler.lib" }
+    "nl_runtime_test" { $srcs = @("`"$(Join-Path $here 'tools/nl_runtime_test.cpp')`""); $libs = "d3d11.lib dxgi.lib winmm.lib" }
+    "runtime" {
+      # NewLink's OpenXR runtime (fork of VDXR, see runtime/README.md): Khronos OpenXR headers and Microsoft's XrUtility
+      # headers from third_party.
+      $srcs = (Get-ChildItem (Join-Path $here "runtime\*.cpp"), (Join-Path $here "runtime\framework\*.cpp")) | ForEach-Object { "`"$($_.FullName)`"" }
+      $libs = "d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib opengl32.lib advapi32.lib shell32.lib ole32.lib winmm.lib dxguid.lib"
+      $extra = "/W3 /wd4996 /DRUNTIME_NAMESPACE=newlink_openxr /I`"$(Join-Path $here 'runtime')`" /I`"$(Join-Path $repo 'third_party\openxr\include')`" /I`"$(Join-Path $repo 'third_party\xr-utility')`" /I`"$(Join-Path $repo 'third_party\vulkan\include')`" /I`"$(Join-Path $repo 'third_party\opengl\include')`""
     }
     "driver" {
       $srcs = @("driver\driver.cpp", "driver\server.cpp", "src\encoder_mf.cpp", "src\encoder_nvenc.cpp", "src\encoder_d3d12.cpp", "src\hevc_headers.cpp", "src\audio.cpp", "src\newlink_link.cpp") | ForEach-Object { "`"$(Join-Path $here $_)`"" }
@@ -55,6 +74,12 @@ foreach ($t in $Targets) {
     $inc = Join-Path $repo "third_party\openvr"
     $nvinc = Join-Path $repo "third_party\nvenc"
     $cmd = "`"$vcvars`" >nul && cl $flags /LD /I`"$inc`" /I`"$nvinc`" /Fo`"$obj/`" $($srcs -join ' ') /link /OUT:`"$exe`" /IMPLIB:`"$obj/driver.lib`" $libs"
+  } elseif ($t -eq "runtime") {
+    $rt = Join-Path $out "openxr"
+    $robj = Join-Path $obj "runtime"
+    New-Item -ItemType Directory -Force $rt, $robj | Out-Null
+    $exe = Join-Path $rt "newlink-openxr.dll"
+    $cmd = "`"$vcvars`" >nul && cl $flags $extra /LD /Fo`"$robj/`" $($srcs -join ' ') /link /OUT:`"$exe`" /DEF:`"$(Join-Path $here 'runtime\newlink-openxr.def')`" /IMPLIB:`"$robj/newlink-openxr.lib`" $libs"
   } else {
     $exe = Join-Path $out "$t.exe"
     $cmd = "`"$vcvars`" >nul && cl $flags $extra /Fo`"$obj/`" $($srcs -join ' ') /link /OUT:`"$exe`" $libs"
@@ -64,6 +89,11 @@ foreach ($t in $Targets) {
   if ($t -eq "driver") {
     Copy-Item (Join-Path $here "driver\driver.vrdrivermanifest") $drv -Force
     Copy-Item (Join-Path $here "driver/resources") $drv -Recurse -Force
+  }
+  if ($t -eq "runtime") { Copy-Item (Join-Path $here "runtime\newlink-openxr.json") $rt -Force }
+  if ($t -eq "xr_tester") {   # the OpenXR loader built by tools/build-hello-xr.ps1
+    $loader = Join-Path $repo "build\hello_xr\openxr_loader.dll"
+    if (Test-Path (Join-Path $out "openxr_loader.dll")) { } elseif (Test-Path $loader) { Copy-Item $loader $out } else { Write-Warning "xr_tester needs openxr_loader.dll next to it: run stream/tools/build-hello-xr.ps1 first" }
   }
   Write-Host "built $exe"
 }

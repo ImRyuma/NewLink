@@ -12,6 +12,9 @@ namespace {
 
 using Microsoft::WRL::ComPtr;
 
+// Same rhythm as NVENC's intra refresh: every 90 frames, a wave of 10 frames each re-encodes a band without references.
+constexpr UINT kIntraRefreshPeriod = 90, kIntraRefreshFrames = 10;
+
 std::string HrText(HRESULT hr) {
   char b[16];
   std::snprintf(b, sizeof b, "0x%08lX", static_cast<unsigned long>(hr));
@@ -187,6 +190,8 @@ bool D3d12Encoder::Configure(std::string* error) {
       D3D12_VIDEO_ENCODER_CODEC_CONFIGURATION_HEVC_CUSIZE_32x32, D3D12_VIDEO_ENCODER_CODEC_CONFIGURATION_HEVC_CUSIZE_64x64};
   const D3D12_VIDEO_ENCODER_PICTURE_RESOLUTION_DESC res{UINT(c_.width), UINT(c_.height)};
   std::string last = "no configuration accepted";
+  // Row based intra refresh needs one slice per refreshed band; drivers without it get the same shapes without.
+  for (bool ir : {true, false})
   for (auto max_cu : max_cus)
     for (int depth : {3, 2, 1, 0})
       for (CF flags : flag_sets) {
@@ -211,8 +216,9 @@ bool D3d12Encoder::Configure(std::string* error) {
         s.CodecConfiguration = cc;
         s.CodecGopSequence = gs;
         s.RateControl = rc_;
-        s.IntraRefresh = D3D12_VIDEO_ENCODER_INTRA_REFRESH_MODE_NONE;
-        s.SubregionFrameEncoding = D3D12_VIDEO_ENCODER_FRAME_SUBREGION_LAYOUT_MODE_FULL_FRAME;
+        s.IntraRefresh = ir ? D3D12_VIDEO_ENCODER_INTRA_REFRESH_MODE_ROW_BASED : D3D12_VIDEO_ENCODER_INTRA_REFRESH_MODE_NONE;
+        s.SubregionFrameEncoding = ir ? D3D12_VIDEO_ENCODER_FRAME_SUBREGION_LAYOUT_MODE_UNIFORM_PARTITIONING_ROWS_PER_SUBREGION
+                                      : D3D12_VIDEO_ENCODER_FRAME_SUBREGION_LAYOUT_MODE_FULL_FRAME;
         s.ResolutionsListCount = 1;
         s.pResolutionList = &res;
         s.MaxReferenceFramesInDPB = 1;
@@ -223,6 +229,7 @@ bool D3d12Encoder::Configure(std::string* error) {
         s.pResolutionDependentSupport = &lim;
         HRESULT hr = vdev_->CheckFeatureSupport(D3D12_FEATURE_VIDEO_ENCODER_SUPPORT, &s, sizeof s);
         if (FAILED(hr) || !(s.SupportFlags & D3D12_VIDEO_ENCODER_SUPPORT_FLAG_GENERAL_SUPPORT_OK)) {
+          if (ir) continue;
           if (s.ValidationFlags & (D3D12_VIDEO_ENCODER_VALIDATION_FLAG_RATE_CONTROL_MODE_NOT_SUPPORTED |
                                    D3D12_VIDEO_ENCODER_VALIDATION_FLAG_RATE_CONTROL_CONFIGURATION_NOT_SUPPORTED |
                                    D3D12_VIDEO_ENCODER_VALIDATION_FLAG_QPMAP_NOT_SUPPORTED |
@@ -235,6 +242,8 @@ bool D3d12Encoder::Configure(std::string* error) {
           return Fail(error, "no QP map on this GPU", 0);
         if (s.SupportFlags & D3D12_VIDEO_ENCODER_SUPPORT_FLAG_RECONSTRUCTED_FRAMES_REQUIRE_TEXTURE_ARRAYS)
           return Fail(error, "the GPU wants its reference pictures in a texture array (not done)", 0);
+        // NVIDIA answers "supported" with a maximum wave of 0 frames, and then refuses the first wave.
+        if (ir && (lim.MaxIntraRefreshFrameDuration < 2 || lim.MaxSubregionsNumber < 2)) continue;
         D3D12_VIDEO_ENCODER_DESC ed{0, D3D12_VIDEO_ENCODER_FLAG_NONE, D3D12_VIDEO_ENCODER_CODEC_HEVC, pd, format_, cc,
                                     D3D12_VIDEO_ENCODER_MOTION_ESTIMATION_PRECISION_MODE_MAXIMUM};
         ComPtr<ID3D12VideoEncoder> enc;
@@ -251,6 +260,12 @@ bool D3d12Encoder::Configure(std::string* error) {
         config_ = cfg;
         level_ = lvl;
         qp_block_ = lim.QPMapRegionPixelsSize;
+        if (ir) {
+          const UINT ctb = max_cu == D3D12_VIDEO_ENCODER_CODEC_CONFIGURATION_HEVC_CUSIZE_64x64 ? 64 : 32;
+          const UINT rows = (UINT(c_.height) + ctb - 1) / ctb;
+          ir_frames_ = std::min({kIntraRefreshFrames, rows, lim.MaxIntraRefreshFrameDuration, lim.MaxSubregionsNumber});
+          slice_rows_ = (rows + ir_frames_ - 1) / ir_frames_;
+        }
         qp_w_ = (UINT(c_.width) + qp_block_ - 1) / qp_block_;
         qp_h_ = (UINT(c_.height) + qp_block_ - 1) / qp_block_;
         qp_map_.assign(size_t(qp_w_) * qp_h_, 0);
@@ -273,6 +288,7 @@ bool D3d12Encoder::Configure(std::string* error) {
         std::snprintf(b, sizeof b, ", HEVC %s, coding blocks 8..%d, QP map in %u px blocks", c_.ten_bit ? "Main10" : "Main",
                       1 << hp_.log2_max_cb, qp_block_);
         name_ += b;
+        name_ += ir ? ", intra refresh" : ", key frame every 10 s";
         return true;
       }
   return Fail(error, last, 0);
@@ -336,8 +352,13 @@ bool D3d12Encoder::Encode(ID3D11Texture2D* frame, int64_t, bool key_frame, std::
   ctx11_->Flush();
   if (FAILED(queue_->Wait(fence_.Get(), fence_value_))) return false;
 
-  const bool idr = key_frame || !have_ref_;
-  if (idr) poc_ = 0;
+  // Without intra refresh, a periodic key frame heals a reference that differs between encoder and decoder.
+  if (in_wave_) waves_off_ = true;
+  const bool waves = ir_frames_ && !waves_off_;
+  const bool idr = key_frame || !have_ref_ || (!waves && frames_ >= UINT(std::max(c_.fps, 1)) * 10);
+  if (idr) { poc_ = 0; frames_ = 0; }
+  const UINT phase = frames_ % kIntraRefreshPeriod;   // a wave of ir_frames_ frames starts every period
+  in_wave_ = waves && !idr && phase < ir_frames_;
   if (zone_dirty_) BuildQpMap();
   ID3D12Resource* cur = recon_[cur_].Get();
   ID3D12Resource* ref = recon_[cur_ ^ 1].Get();
@@ -362,10 +383,21 @@ bool D3d12Encoder::Encode(ID3D11Texture2D* frame, int64_t, bool key_frame, std::
   D3D12_VIDEO_ENCODER_ENCODEFRAME_INPUT_ARGUMENTS in{};
   in.SequenceControlDesc.Flags = rc_changed_ ? D3D12_VIDEO_ENCODER_SEQUENCE_CONTROL_FLAG_RATE_CONTROL_CHANGE
                                              : D3D12_VIDEO_ENCODER_SEQUENCE_CONTROL_FLAG_NONE;
-  in.SequenceControlDesc.IntraRefreshConfig = {D3D12_VIDEO_ENCODER_INTRA_REFRESH_MODE_NONE, 0};
+  if (in_wave_ && phase == 0) in.SequenceControlDesc.Flags |= D3D12_VIDEO_ENCODER_SEQUENCE_CONTROL_FLAG_REQUEST_INTRA_REFRESH;
+  in.SequenceControlDesc.IntraRefreshConfig = {ir_frames_ ? D3D12_VIDEO_ENCODER_INTRA_REFRESH_MODE_ROW_BASED
+                                                          : D3D12_VIDEO_ENCODER_INTRA_REFRESH_MODE_NONE, ir_frames_};
   in.SequenceControlDesc.RateControl = rc_;
   in.SequenceControlDesc.PictureTargetResolution = {UINT(c_.width), UINT(c_.height)};
-  in.SequenceControlDesc.SelectedLayoutMode = D3D12_VIDEO_ENCODER_FRAME_SUBREGION_LAYOUT_MODE_FULL_FRAME;
+  D3D12_VIDEO_ENCODER_PICTURE_CONTROL_SUBREGIONS_LAYOUT_DATA_SLICES slices{};
+  slices.NumberOfRowsPerSlice = slice_rows_;
+  if (ir_frames_) {
+    in.SequenceControlDesc.SelectedLayoutMode = D3D12_VIDEO_ENCODER_FRAME_SUBREGION_LAYOUT_MODE_UNIFORM_PARTITIONING_ROWS_PER_SUBREGION;
+    in.SequenceControlDesc.FrameSubregionsLayoutData.DataSize = sizeof slices;
+    in.SequenceControlDesc.FrameSubregionsLayoutData.pSlicesPartition_HEVC = &slices;
+    if (in_wave_) in.PictureControlDesc.IntraRefreshFrameIndex = phase;
+  } else {
+    in.SequenceControlDesc.SelectedLayoutMode = D3D12_VIDEO_ENCODER_FRAME_SUBREGION_LAYOUT_MODE_FULL_FRAME;
+  }
   in.SequenceControlDesc.CodecGopSequence.DataSize = sizeof gop_;
   in.SequenceControlDesc.CodecGopSequence.pHEVCGroupOfPictures = &gop_;
   in.PictureControlDesc.Flags = D3D12_VIDEO_ENCODER_PICTURE_CONTROL_FLAG_USED_AS_REFERENCE_PICTURE;
@@ -436,6 +468,8 @@ bool D3d12Encoder::Encode(ID3D11Texture2D* frame, int64_t, bool key_frame, std::
     bitstream_->Unmap(0, &none);
   }
   have_ref_ = true;
+  in_wave_ = false;
+  ++frames_;
   cur_ ^= 1;
   ++poc_;
   return true;

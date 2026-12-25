@@ -9,6 +9,7 @@
 # moving parts (trigger, grip, face buttons, thumbstick), whose motion SteamVR plays from the controller's input. The
 # WebXR models carry, for each moving part, the transforms at both ends of its travel ("_min" and "_max" nodes): the
 # motions in <name>.json come from those. <name>.json also has the pose components SteamVR needs.
+# With --headset <dir> instead of <rendermodels>, it writes the headset app's meshes instead (see headset_mesh below).
 import json
 import math
 import os
@@ -37,6 +38,7 @@ PLACE = {
 # Sideways shift (m, toward the inside of the hand) that puts the head's centre on the tip's x (-/+1.14 cm): measured
 # on the converted shells, head centre at about +/-0.6 cm (PICO 4) and +/-0.4 cm (PICO 4 Ultra).
 CENTRE_ON_TIP = {"pico-4": 0.0124, "pico-4u": 0.0105}   # tuned in the headset (the measured value minus 5 mm)
+TIP_TO_TRIGGER = 0.05   # m from the aim to the front of the trigger, along the aim (same on both models)
 STICK_TRAVEL = 0.9     # share of the glTF thumbstick tilt drawn by SteamVR (checked in the headset)
 MODELS = (("pico-4", "newlink_pico4_controller"), ("pico-4u", "newlink_pico4ultra_controller"))
 
@@ -328,6 +330,9 @@ def pose_components(left, touch_to_device):
     ap = Vector((-0.002 * m, -0.039, -0.033))
     tq = gq @ aq
     tp = gp + gq @ ap
+    # SteamVR draws its pointer from the tip: moved along the aim to the front of the trigger (it started in the middle
+    # of the handle), so the ray is the same line, only shorter.
+    tip_p = tp + tq @ Vector((0.0, 0.0, -TIP_TO_TRIGGER))
 
     def comp(pos, rot):
         e = rot.to_euler("XYZ")
@@ -339,7 +344,7 @@ def pose_components(left, touch_to_device):
         return comp(P.translation, P.to_quaternion())
 
     return {
-        "tip": comp(tp, tq),
+        "tip": comp(tip_p, tq),
         "openxr_aim": comp(tp, tq),
         "openxr_grip": comp(gp, gq),
         "handgrip": moved((0.0, 0.003, 0.097), (5.037, 0.0, 0.0)),
@@ -347,8 +352,169 @@ def pose_components(left, touch_to_device):
     }
 
 
-for profile, model in MODELS:
-    for side in ("left", "right"):
-        name = "%s_%s" % (model, side)
-        n, moving = convert(profile, side, name)
-        print("%s: %d triangles, moving: %s" % (name, n, ", ".join(moving)))
+# --- Headset app meshes (stream/headset/assets/controllers): one still mesh per controller, in the OpenXR grip space
+# (x right, y up, -z ahead), drawn by the headset app at the grip pose (scene.cpp, DrawController), and its texture:
+#   blender --background --factory-startup --python stream/tools/convert_webxr_controllers.py -- <webxr> --headset <dir>
+# Needs etc1tool (Android SDK platform-tools) for the textures.
+# PICO: placed exactly as the driver's render models (model_to_device, then GripToTouchPose undone with our_grip).
+# The others: the WebXR model's root is taken as the grip pose (WebXR's gripSpace, the same definition as OpenXR's);
+# not checked in a headset. (PICO's own WebXR models do not follow that: their root sits about 5 cm under and 3.6 cm
+# behind the grip, turned about 36 degrees.)
+HEADSET_PROFILES = ("pico-4", "pico-4u", "meta-quest-touch-plus", "meta-quest-touch-pro", "oculus-touch-v3",
+                    "oculus-touch-v2", "htc-vive-focus-3")
+GLTF_FROM_BLENDER = Matrix(((1, 0, 0, 0), (0, 0, 1, 0), (0, -1, 0, 0), (0, 0, 0, 1)))   # undoes the import's Z up
+POS_UNIT = 1e-4   # m per int16 step
+TEX_SIZE = 512    # texture height; one tile this wide per source image
+MIN_MIP = 4       # the smallest mip level's height (one ETC1 block)
+
+
+def srgb(c):
+    return 12.92 * c if c <= 0.0031308 else 1.055 * c ** (1 / 2.4) - 0.055
+
+
+def base_texture(mat):
+    """The image behind the material's base colour (a glTF may also carry an occlusion/roughness/metal map)."""
+    if mat and mat.node_tree:
+        for n in mat.node_tree.nodes:
+            if n.type == "BSDF_PRINCIPLED" and n.inputs["Base Color"].is_linked:
+                node = n.inputs["Base Color"].links[0].from_node
+                while node.type != "TEX_IMAGE" and any(i.is_linked for i in node.inputs):
+                    node = next(i for i in node.inputs if i.is_linked).links[0].from_node
+                return node.image if node.type == "TEX_IMAGE" else None
+    return None
+
+
+def linear_pixels(img):
+    """The image as a float (h, w, 3) array of linear colours, row 0 at the bottom (Blender's order)."""
+    w, h = img.size
+    buf = np.empty(w * h * 4, np.float32)
+    img.pixels.foreach_get(buf)
+    a = buf.reshape(h, w, 4)[:, :, :3].astype(np.float64)
+    if img.is_float:
+        return a
+    return np.where(a <= 0.04045, a / 12.92, ((a + 0.055) / 1.055) ** 2.4)   # byte images read as stored (sRGB)
+
+
+def halve(a):
+    return 0.25 * (a[0::2, 0::2] + a[1::2, 0::2] + a[0::2, 1::2] + a[1::2, 1::2])
+
+
+def etc1_levels(a, tmp):
+    """ETC1 blocks of each mip level of the linear (h, w, 3) image, made in linear light, down to MIN_MIP high."""
+    import subprocess
+    tool = shutil.which("etc1tool") or next(
+        (p for p in (os.path.join(os.environ.get(v, ""), "platform-tools", "etc1tool.exe")
+                     for v in ("ANDROID_HOME", "ANDROID_SDK_ROOT")) if os.path.isfile(p)),
+        os.path.join(os.environ.get("LOCALAPPDATA", ""), "Android", "Sdk", "platform-tools", "etc1tool.exe"))
+    levels = []
+    while True:
+        h, w = a.shape[:2]
+        # Flipped: Blender saves its top row first and etc1tool encodes the PNG's first row first, which GL takes as
+        # t = 0, the bottom (v = 0) in Blender's UVs.
+        s = np.vectorize(srgb)(np.clip(a[::-1], 0.0, 1.0))
+        img = bpy.data.images.new("mip", w, h, alpha=False)
+        img.pixels.foreach_set(np.dstack([s, np.ones((h, w))]).astype(np.float32).ravel())
+        png, raw = os.path.join(tmp, "mip.png"), os.path.join(tmp, "mip.etc1")
+        img.filepath_raw = png
+        img.file_format = "PNG"
+        img.save()
+        bpy.data.images.remove(img)
+        subprocess.run([tool, png, "--encodeNoHeader", "-o", raw], check=True, capture_output=True)
+        with open(raw, "rb") as f:
+            levels.append((w, h, f.read()))
+        assert len(levels[-1][2]) == (w // 4) * (h // 4) * 8, "etc1tool: unexpected size"
+        if h <= MIN_MIP or w <= MIN_MIP:
+            return levels
+        a = halve(a)
+
+
+def headset_mesh(profile, side, path, tmp):
+    """Writes <path>.bin: uint32 vertex count, uint32 index count, vertices (20 bytes: int16 x y z in POS_UNIT,
+    snorm16 normal x y z, unorm16 u v, uint8 sRGB tint r g b and "textured" 0/255), uint16 triangle indices; and
+    <path>.tex: uint32 width, height, level count, then each mip level's ETC1 blocks (sRGB). The texture holds every
+    base-colour image of the model side by side (ordered by content, so left and right share it when they can);
+    untextured materials take their colour from the tint."""
+    import struct
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    bpy.ops.import_scene.gltf(filepath=os.path.join(SRC, profile, side + ".glb"))
+    bpy.context.view_layer.update()
+    if profile in CENTRE_ON_TIP:
+        gq, gp = our_grip(side == "left")
+        M = (Matrix.Translation(gp) @ gq.to_matrix().to_4x4()).inverted() @ model_to_device(profile, side)
+    else:
+        M = GLTF_FROM_BLENDER
+    meshes = [ob for ob in bpy.context.scene.objects if ob.type == "MESH"]
+    images = {base_texture(m) for ob in meshes for m in ob.data.materials} - {None}
+    tiles = {}
+    for img in images:
+        a = linear_pixels(img)
+        while a.shape[0] > TEX_SIZE:
+            a = halve(a)
+        assert a.shape[0] == a.shape[1] == TEX_SIZE, "%s: %s is not square or too small" % (profile, img.name)
+        tiles[img.name] = a
+    order = sorted(tiles, key=lambda k: tiles[k].round(3).tobytes())   # by content: same atlas on both sides
+    verts, index, tris = [], {}, []
+    dg = bpy.context.evaluated_depsgraph_get()
+    for ob in meshes:
+        ev = ob.evaluated_get(dg)
+        me = ev.to_mesh()
+        me.calc_loop_triangles()
+        world = M @ ob.matrix_world
+        rot = world.to_3x3().inverted().transposed()
+        uvs = me.uv_layers.active.data if me.uv_layers.active else None
+        for tri in me.loop_triangles:
+            mat = me.materials[tri.material_index] if me.materials else None
+            img = base_texture(mat)
+            tile = order.index(img.name) if img and uvs else -1
+            tint = (255, 255, 255, 255) if tile >= 0 else \
+                tuple(int(round(srgb(min(1.0, max(0.0, c))) * 255)) for c in base_colour(mat)[:3]) + (0,)
+            for li in tri.loops:
+                p = world @ me.vertices[me.loops[li].vertex_index].co
+                n = (rot @ me.corner_normals[li].vector).normalized()
+                u, v = (min(1.0, max(0.0, x)) for x in uvs[li].uv) if tile >= 0 else (0.0, 0.0)
+                key = (tuple(int(round(x / POS_UNIT)) for x in p), tuple(int(round(x * 32767)) for x in n),
+                       (int(round((tile + u) / len(order) * 65535)) if tile >= 0 else 0, int(round(v * 65535))), tint)
+                if key not in index:
+                    index[key] = len(verts)
+                    verts.append(key)
+                tris.append(index[key])
+        ev.to_mesh_clear()
+    assert len(verts) < 65536, "%s %s: %d vertices, too many for uint16 indices" % (profile, side, len(verts))
+    with open(path + ".bin", "wb") as f:
+        f.write(struct.pack("<II", len(verts), len(tris)))
+        for p, n, t, c in verts:
+            f.write(struct.pack("<3h3h2H4B", *p, *n, *t, *c))
+        f.write(struct.pack("<%dH" % len(tris), *tris))
+    if order:
+        levels = etc1_levels(np.hstack([tiles[k] for k in order]), tmp)
+        with open(path + ".tex", "wb") as f:
+            f.write(struct.pack("<III", levels[0][0], levels[0][1], len(levels)))
+            for _, _, blocks in levels:
+                f.write(blocks)
+    return len(verts), len(tris) // 3
+
+
+if len(argv) > 2 and argv[1] == "--headset":
+    import shutil
+    import tempfile
+    OUT = os.path.abspath(argv[2])
+    os.makedirs(OUT, exist_ok=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        for profile in HEADSET_PROFILES:
+            for f in (profile + ".tex", profile + "_left.tex", profile + "_right.tex"):
+                if os.path.exists(os.path.join(OUT, f)):
+                    os.remove(os.path.join(OUT, f))
+            for side in ("left", "right"):
+                v, t = headset_mesh(profile, side, os.path.join(OUT, "%s_%s" % (profile, side)), tmp)
+                print("%s %s: %d vertices, %d triangles" % (profile, side, v, t))
+            # One texture for both sides when they are the same (the app looks for <profile>_<side>.tex first).
+            texs = [os.path.join(OUT, "%s_%s.tex" % (profile, s)) for s in ("left", "right")]
+            if all(os.path.exists(t) for t in texs) and open(texs[0], "rb").read() == open(texs[1], "rb").read():
+                os.remove(texs[1])
+                os.replace(texs[0], os.path.join(OUT, profile + ".tex"))
+else:
+    for profile, model in MODELS:
+        for side in ("left", "right"):
+            name = "%s_%s" % (model, side)
+            n, moving = convert(profile, side, name)
+            print("%s: %d triangles, moving: %s" % (name, n, ", ".join(moving)))

@@ -4,7 +4,8 @@
 #   -VrplZip      VR Performance Logger portable zip to bundle; default: the release pinned in tools\vrpl.json,
 #                 downloaded from its GitHub release into build\cache. Its SHA-256 must match the pin.
 #   -VrplDir      development only: bundle a VRPL checkout instead (built with its build.ps1, not checked against the pin)
-param([Parameter(Mandatory)] [string]$ElectronZip, [Parameter(Mandatory)] [string]$Sha256, [string]$VrplZip, [string]$VrplDir)
+#   -OpenXR       development only: bundle NewLink's experimental OpenXR runtime; without it the Library tab is hidden
+param([Parameter(Mandatory)] [string]$ElectronZip, [Parameter(Mandatory)] [string]$Sha256, [string]$VrplZip, [string]$VrplDir, [switch]$OpenXR)
 $ErrorActionPreference = "Stop"
 $repo = Split-Path $PSScriptRoot -Parent
 $out = Join-Path $repo "build\NewLink"
@@ -80,6 +81,13 @@ if (Test-Path $desktopExe) {
     New-Item -ItemType Directory -Force (Join-Path $app "desktop") | Out-Null
     Copy-Item $desktopExe (Join-Path $app "desktop") -Force
 } else { Write-Warning "desktop streamer not built: run stream\build.ps1 -Targets newlink_desktop first" }
+# NewLink's OpenXR runtime, for the Library's games (stream\build.ps1 -Targets runtime), only with -OpenXR: its manifest
+# and DLL. Packages built without it (testers) have no runtime and no Library.
+$runtimeDir = Join-Path $repo "build\stream\openxr"
+if ($OpenXR -and (Test-Path (Join-Path $runtimeDir "newlink-openxr.dll"))) {
+    New-Item -ItemType Directory -Force (Join-Path $app "desktop\openxr") | Out-Null
+    foreach ($f in "newlink-openxr.dll", "newlink-openxr.json") { Copy-Item (Join-Path $runtimeDir $f) (Join-Path $app "desktop\openxr") -Force }
+} elseif ($OpenXR) { Write-Warning "OpenXR runtime not built: run stream\build.ps1 -Targets runtime first (the Library needs it)" }
 # Performance analysis of the PC (Settings > Performance), built by stream\build.ps1 -Targets newlink_analyzer.
 $analyzerExe = Join-Path $repo "build\stream\newlink_analyzer.exe"
 if (Test-Path $analyzerExe) {

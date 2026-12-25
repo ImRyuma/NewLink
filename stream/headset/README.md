@@ -15,14 +15,17 @@ Protocol: [../src/nl_protocol.h](../src/nl_protocol.h).
   connected, in both the immersive stream and the desktop window; released when the PC leaves.
 - `src/panel.cpp`: the panel (PC list, home screen, menu over the game), drawn with Android's Canvas through JNI
   into a texture shown as an OpenXR quad layer 2 m in front of the user, English or French from the headset's
-  language. `src/scene.cpp`: the room around it (floor grid), the veil over the game and the controller ray.
+  language. `src/scene.cpp`: the room around it (floor grid), the veil over the game, the controller ray and the controllers'
+  3D models (`assets/controllers`, one per controller profile, from `stream/tools/convert_webxr_controllers.py --headset`),
+  drawn at the grip pose in NewLink's own world, not over the game.
 - `src/control.cpp`: the control channel with the NewLink PC app (`../src/nl_control.h`): hears the PCs that
   announce themselves on UDP 9946, asks the chosen one (the last one used, by default) to connect on TCP 9945, and
   asks it to start SteamVR. The last PC is kept in the app's private files, so the next start reconnects to it and
   opens on the home screen.
 - `src/audio.cpp`: AAudio in low-latency mode: PC sound played from a 30 to 90 ms jitter buffer, microphone sent
   in 10 ms blocks (48 kHz, 16-bit PCM). The microphone only runs while a connected PC asks for it; the permission
-  is asked when the app starts (PICO shows its own dialog in VR).
+  is asked when the app starts (PICO shows its own dialog in VR). It runs in desktop mode too, on the big screen and
+  in the window (which asks for the permission itself the first time the PC wants the microphone).
 
 ## Build
 
@@ -84,7 +87,21 @@ take `-AdbHost <pc>` (`build.ps1 -Install -AdbHost <pc>`, `tools/headset-log.ps1
 ### Panel
 
 - Without a picture from the PC the panel is shown: PC list on the first start, then straight to the home screen
-  (Start SteamVR, Windows desktop coming later) once the last PC answers.
+  (three cards: SteamVR, the Library, the desktop) once the last PC answers.
+- Desktop: the PC's screen in the floating window, with the Windows cursor drawn in by the PC, a bar of screens and
+  "Big screen". The system sets the window's size in space (PICO keeps its resize API for its own apps), so "Big
+  screen" hands the stream to the VR view: the PC's streamer waits 20 s for the headset to come back, the VR view
+  shows the screen on a virtual screen with the same bar under it: screens, width (1.4 to 4 m, kept as
+  `desktopSize`), "Leave big screen" (back to the window, which takes the stream again) and "Leave the desktop".
+  `setprop debug.newlink.click <n>:<x>:<y>` clicks that bar too (panel pixels, the bar is y 728 to 800;
+  with the keyboard shown, 422 to 494 in the VR view, the keyboard under it).
+- Desktop keyboard (`src/keyboard.h`): the bar's keyboard button shows and hides it, above the bar in the window (the
+  PC's screen shrinks to the room left), under it in the VR view. AZERTY when the headset is in French, else QWERTY;
+  the `é{€` key shows French accents and symbols for one key. Shift, Ctrl, Alt and Win are for the next key only (press
+  Win twice for the Start menu). Each key goes to the PC whole, with its modifiers (`kKeyPress`), so none can stay
+  held there; the PC types characters as Unicode, whatever its own layout, and shortcuts as virtual keys
+  (`../desktop/keys.h`). A PC app from before it ignores the keys. `stream/build.ps1 -Targets keyboard_test` checks
+  both sides; `keyboard_test --inject` also types into a text box it opens.
 - During a game, a long press (0.6 s) on the left controller's menu button opens the menu and keeps the controllers'
   input from the game; a short press still reaches the game. The menu shows the stream (picture, bitrate, decoding)
   and the headset's own settings, kept in the app's files (`menu-settings.txt`, `src/menu_settings.h`):
@@ -173,3 +190,23 @@ preset).
 
 To do: Opus instead of raw PCM, UDP transport with loss recovery, a panel showing the status
 and the PC list, NewLink virtual audio devices on Windows (needs a signed driver).
+
+## Links to the PC
+
+- **Wi-Fi or Ethernet at home**: the PC announces itself, the headset answers, the PC connects (`nl_control.h`).
+- **USB cable**: the panel's "USB cable" button opens Android's USB tethering screen (`Links.java`). With the switch on,
+  Windows sees a network adapter through its built-in driver and everything works as on Wi-Fi; the headset prefers the
+  cable and leaves Wi-Fi for it unless SteamVR or a game runs. No developer mode, unlike ALVR's `adb forward`, and no
+  driver of our own, unlike PICO Connect's accessory mode. The button hides where the headset has no such screen.
+- **The PC's own Wi-Fi** (off by default, Settings > General in the PC app): NewLink turns Windows' mobile hotspot on, in
+  5 GHz when the card can (`src/service/hotspot.js`), and puts back what Windows had when it closes. The headset joins it
+  in its Wi-Fi settings; the PC announces itself there like on any network.
+- **Internet** (off by default, Settings > General in the PC app): the headset learns the PC's address and certificate at
+  home, then calls it when it does not hear it. TLS connections wait at the PC and carry the control channel and the
+  stream (`src/service/remote-link.js`), both sides proving the pairing key first. TCP port 9949, opened with UPnP
+  (`src/service/upnp.js`) or forwarded by hand. An operator that shares its addresses (CGNAT) cannot be reached.
+  In "Internet" mode the headset still joins the PC over the local network while it has no address for it, or when its
+  call has no answer for 15 s: that is where it learns the address.
+  A PC can also be reached without ever being near it: "Enter an address" under the PC list. The headset first checks
+  whether it is one it is paired with; if not, it shows a 6-digit code to type in NewLink on that PC
+  (`RemoteCall.java`, `src/service/remote-pairing.js`). It then stays in the PC list.

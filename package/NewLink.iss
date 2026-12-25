@@ -1,8 +1,9 @@
 ﻿; NewLink installer (Inno Setup 6), built by tools\package.ps1:
 ;   ISCC.exe /DAppVersion=<app.json version> /DVersionNumbers=<x.y.z.0> /DSourceDir=<build\NewLink> /DRepoDir=<repo>
 ;            /DOutputDir=<dist> [/DSignTool=<name>] package\NewLink.iss
-; Installs for the current Windows user only, without administrator rights, in %LOCALAPPDATA%\Programs\NewLink (where
-; the previous, home-made installer put it, so it updates such an install). Silent install for winget and for updates:
+; Installs for the current Windows user only, without administrator rights, by default in %LOCALAPPDATA%\Programs\NewLink
+; (where the previous, home-made installer put it, so it updates such an install). The first install lets the user pick
+; another folder; updates reuse it. NewLink's data stays in %LOCALAPPDATA%\NewLink wherever the app is. Silent install for winget and for updates:
 ; NewLink-Setup.exe /VERYSILENT /SUPPRESSMSGBOXES.
 ; Uninstalling takes NewLink's driver out of SteamVR and puts back the SteamVR settings it replaced
 ; (src\service\remove-from-steamvr.js), then removes NewLink's data. SteamVR must be closed for that.
@@ -27,7 +28,7 @@ VersionInfoDescription=NewLink setup
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=
 DefaultDirName={localappdata}\Programs\NewLink
-DisableDirPage=yes
+DisableDirPage=auto
 DefaultGroupName=NewLink
 DisableProgramGroupPage=yes
 ArchitecturesAllowed=x64compatible
@@ -98,7 +99,11 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"; ValueType: none; ValueName: "NewLink"; Flags: uninsdeletevalue
 
 [UninstallDelete]
-Type: filesandordirs; Name: "{app}"
+; What NewLink writes next to itself; the whole folder only when it is NewLink's own (named NewLink), so a folder the user
+; picked that holds other things keeps them.
+Type: filesandordirs; Name: "{app}\resources"
+Type: filesandordirs; Name: "{app}\locales"
+Type: filesandordirs; Name: "{app}"; Check: OwnFolder
 ; NewLink's data: settings, logs, and the driver copy SteamVR loads.
 Type: filesandordirs; Name: "{localappdata}\NewLink"
 Type: filesandordirs; Name: "{userappdata}\NewLink"
@@ -111,6 +116,11 @@ Type: filesandordirs; Name: "{localappdata}\VRSessionLogger"; Check: not Standal
 [Code]
 const
   OldUninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\NewLink';
+
+function OwnFolder(): Boolean;
+begin
+  Result := CompareText(ExtractFileName(RemoveBackslash(ExpandConstant('{app}'))), 'NewLink') = 0;
+end;
 
 function StandaloneLogger(Name: String): Boolean;
 begin
