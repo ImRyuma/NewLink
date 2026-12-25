@@ -841,8 +841,22 @@
   function remoteRows() {
     const st = (state.headset || {}).remote;
     const rows = [toggle("remote.enabled", t("app.remote.enable"), t("app.remote.enable.desc"))];
-    if (!get("remote.enabled")) return rows;
+    // Windows Firewall keeps headsets from calling this PC on the networks it calls public, a shared connection first.
+    const allow = el("button", "btn subtle", t("app.remote.firewall.allow"));
+    allow.type = "button";
+    allow.addEventListener("click", async () => {
+      allow.disabled = true;
+      const r = await Promise.resolve(api.allowFirewall && api.allowFirewall()).catch(() => null);
+      allow.disabled = false;
+      toast(t(r && r.ok ? "app.remote.firewall.done" : "app.remote.firewall.refused"));
+    });
+    const firewall = row(t("app.remote.firewall"), t("app.remote.firewall.desc"), allow);
+    if (!get("remote.enabled")) {
+      if (st && st.state === "lan") rows.push(row(t("app.remote.state"), t("app.remote.state.lan", { address: st.address })), firewall);
+      return rows;
+    }
     rows.push(row(t("app.remote.state"), t("app.remote.state." + ((st && st.state) || "starting"), { address: (st && st.address) || "" })));
+    rows.push(firewall);
     const host = el("input", "text-input");
     host.type = "text"; host.maxLength = 90; host.value = get("remote.host") || ""; host.placeholder = t("app.remote.host.auto");
     host.setAttribute("aria-label", t("app.remote.host"));

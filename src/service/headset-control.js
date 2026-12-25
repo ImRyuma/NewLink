@@ -16,6 +16,8 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const { EventEmitter } = require("events");
+const { execFile } = require("child_process");
+const { isPrivate } = require("./upnp.js");
 
 const PC_MAGIC = 0x43504c4e;       // "NLPC"
 const HEADSET_MAGIC = 0x53484c4e;  // "NLHS"
@@ -163,6 +165,15 @@ function broadcastAddresses(ifaces = os.networkInterfaces()) {
   return [...out];
 }
 
+/** The devices of the local networks this PC spoke with lately, from `arp -a` (its words are in the Windows language). */
+function neighbours(arp) {
+  const out = new Set();
+  for (const [, ip, mac] of String(arp).matchAll(/^\s*(\d+\.\d+\.\d+\.\d+)\s+([0-9a-f]{2}(?:-[0-9a-f]{2}){5})\s/gim))
+    if (isPrivate(ip) && !(parseInt(mac.slice(0, 2), 16) & 1)) out.add(ip);   // odd: broadcast and multicast
+  return [...out].slice(0, 64);
+}
+const readNeighbours = () => new Promise((resolve) => execFile("arp", ["-a"], { windowsHide: true, timeout: 5000 }, (e, out) => resolve(e ? [] : neighbours(out))));
+
 /** This PC's identifier, created once (%APPDATA%\NewLink\pc-id.json). */
 function loadPcId(file = path.join(process.env.APPDATA || ".", "NewLink", "pc-id.json")) {
   try {
@@ -178,7 +189,7 @@ function loadPcId(file = path.join(process.env.APPDATA || ".", "NewLink", "pc-id
 /**
  * o.pcId (16-byte Buffer), o.name, o.flags(): PcFlags now, o.launch(target name): Promise of a RESULT key,
  * o.pairing: the paired headsets (headset-pairing.js; kept in memory without it), o.log(entry), o.port (announce port,
- * tests), o.addresses() (broadcast targets, tests), o.intervalMs.
+ * tests), o.addresses() (broadcast targets, tests), o.neighbours(): Promise of more targets (tests), o.intervalMs.
  * Events: "headset" ({name, headsetId, connected, address}): a paired headset connected or left; "pairing"
  * ({name, headsetId, state, tries}): a headset that is not paired asks to pair, state "code" (its code is shown, ask
  * the user for it), "wrong" (the code typed was wrong, tries left), "new-code" (too many wrong codes: the headset shows
@@ -188,10 +199,12 @@ function loadPcId(file = path.join(process.env.APPDATA || ".", "NewLink", "pc-id
 class HeadsetControl extends EventEmitter {
   constructor(o) {
     super();
-    this.o = Object.assign({ port: ANNOUNCE_PORT, intervalMs: 1000, addresses: broadcastAddresses, log: () => {}, flags: () => 0 }, o);
+    this.o = Object.assign({ port: ANNOUNCE_PORT, intervalMs: 1000, addresses: broadcastAddresses, neighbours: readNeighbours, log: () => {}, flags: () => 0 }, o);
     if (!this.o.pairing) this.o.pairing = new (require("./headset-pairing.js").MemoryPairing)(this.o.pcId);
     this.sock = null;
     this.timer = null;
+    this.near = [];     // neighbours, asked again every 5 announcements
+    this.ticks = 0;
     this.peer = null;   // { socket, key, name, flags }
   }
 
@@ -219,6 +232,11 @@ class HeadsetControl extends EventEmitter {
     if (!this.sock) return;
     const b = encodeAnnounce(this.o.pcId, this.o.flags(), this.o.name);
     for (const a of this.o.addresses()) this.sock.send(b, this.o.port, a, () => {});
+    // Some access points and firewalls drop broadcasts or the answers to them, above all behind a connection shared by
+    // Windows (ICS): while no headset is here, each device is told too, one by one.
+    if (this.peer) return;
+    for (const a of this.near) this.sock.send(b, this.o.port, a, () => {});
+    if (this.ticks++ % 5 === 0) this.o.neighbours().then((n) => { this.near = n; }).catch(() => {});
   }
 
   onRequest(m, rinfo) {
@@ -463,5 +481,5 @@ class HeadsetControl extends EventEmitter {
   }
 }
 
-module.exports = { HeadsetControl, LINKS, broadcastAddresses, loadPcId, encodeAnnounce, encodeLibrary, encodeCover, MAX_LIBRARY, decodeRequest, decodeCapabilities, decodeTelemetry, FEATURES, CAPABILITIES_SIZE, TELEMETRY_SIZE,
+module.exports = { HeadsetControl, LINKS, broadcastAddresses, neighbours, loadPcId, encodeAnnounce, encodeLibrary, encodeCover, MAX_LIBRARY, decodeRequest, decodeCapabilities, decodeTelemetry, FEATURES, CAPABILITIES_SIZE, TELEMETRY_SIZE,
   PC_MAGIC, HEADSET_MAGIC, ANNOUNCE_PORT, VERSION, T, AUTH, PAIR, FLAGS, TARGET, RESULT, ANNOUNCE_SIZE, REQUEST_SIZE, proof };
