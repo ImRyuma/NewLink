@@ -602,7 +602,7 @@ class App {
   float wheel_acc_ = 0, hwheel_acc_ = 0;
   bool left_held_back_ = false;   // a trigger press that only moved the ray to this hand: no click until released
   int64_t last_frame_ns_ = 0;
-  Swapchain ray_sc_[2];           // the ray over the virtual screen, transparent elsewhere
+  Swapchain ray_sc_[2];           // the ray and the controllers over the panel or screen, transparent elsewhere
   XrPosef ray_eye_[2] = {};
   GLuint ray_depth_[2] = {};       // depth of the controller models in ray_sc_
   XrFovf ray_fov_[2] = {};
@@ -2297,8 +2297,8 @@ void App::Frame() {
                                             {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW}};
   XrCompositionLayerProjection layer{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
   XrCompositionLayerQuad quad{XR_TYPE_COMPOSITION_LAYER_QUAD};
-  // Desktop mode: the virtual screen. Then, last, the controller ray over the screen and the controller models (their
-  // own projection layer, so that the screen and the panel do not hide them).
+  // Desktop mode: the virtual screen. Then, last, the controller ray and the controller models (their own 
+  // projection layer, so that the screen and the panel do not hide them).
   XrCompositionLayerQuad screen{XR_TYPE_COMPOSITION_LAYER_QUAD};
   XrCompositionLayerProjectionView rv[2] = {{XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW},
                                             {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW}};
@@ -2444,7 +2444,6 @@ void App::Frame() {
         glClearColor(0.005f, 0.01f, 0.04f, 1);
         glClear(GL_COLOR_BUFFER_BIT);
       }
-      if (ray_hit_ && !(show_desktop && !panel)) scene_.DrawRay(eye_pose, layer_fov, ray_from_, ray_to_);
       ray_eye_[e] = Compose(head.pose, views[e].pose);   // the controllers' layer: the current head, even over video
       ray_fov_[e] = views[e].fov;
       glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -2582,14 +2581,14 @@ void App::Frame() {
       quad.size = {Panel::kMetersWide, Panel::kMetersHigh};
       layers[layer_count++] = reinterpret_cast<XrCompositionLayerBaseHeader*>(&quad);
     }
-    // Over everything: the ray over the virtual screen, and the controllers in NewLink's own world (the PC list, the
+    // Over everything: the ray (over the panel or the virtual screen), and the controllers in NewLink's own world (the PC list, the
     // home screen, the wait for SteamVR, the desktop, the menu over the game; not over the game alone, which draws
     // its own hands). Their own projection layer, so that the panel and the screen do not hide them.
-    const bool desktop_ray = show_desktop && !panel && ray_hit_;
+    const bool ray = ray_hit_ && (panel || show_desktop);
     bool hands[2] = {};
     if (panel || !streaming || show_desktop)
       for (int h = 0; h < 2; h++) hands[h] = scene_.HasControllers() && (t.hand[h].flags & 2);
-    if (desktop_ray || hands[0] || hands[1]) {
+    if (ray || hands[0] || hands[1]) {
       for (int e = 0; e < 2; e++) {
         Swapchain& sc = ray_sc_[e];
         const int w = std::min(swapchains_[e].width, int(rec_width_)), h = std::min(swapchains_[e].height, int(rec_height_));
@@ -2631,7 +2630,7 @@ void App::Frame() {
         glClearColor(0, 0, 0, 0);
         glClearDepthf(1);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-        if (desktop_ray) scene_.DrawRay(ray_eye_[e], ray_fov_[e], ray_from_, ray_to_);
+        if (ray) scene_.DrawRay(ray_eye_[e], ray_fov_[e], ray_from_, ray_to_);
         for (int h = 0; h < 2; h++)
           if (hands[h]) scene_.DrawController(ray_eye_[e], ray_fov_[e], h, GetPose(t.hand[h].pose));
         const GLenum depth = GL_DEPTH_ATTACHMENT;   // never written back to memory
