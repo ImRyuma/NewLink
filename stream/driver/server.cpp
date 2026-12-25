@@ -815,7 +815,8 @@ void StreamServer::SendFace(const uint8_t* d, size_t n) {
   std::memcpy(&f, d, std::min(n, sizeof f));
   if (!(f.flags & nlp::kFaceFlagValid)) return;
   if (n < sizeof f) f.flags &= ~nlp::kFaceFlagEyeDir;   // older headset app: no eye fields
-  const bool face = (s_.face_flags & nlp::kTrackFace) != 0, eyes = (s_.face_flags & nlp::kTrackEyes) != 0;
+  const bool audio = (f.flags & nlp::kFaceFlagAudio) != 0;   // from the microphone: no eyes, whatever the mode
+  const bool face = (s_.face_flags & nlp::kTrackFace) != 0, eyes = (s_.face_flags & nlp::kTrackEyes) != 0 && !audio;
   if (!face && !eyes) return;
   if (!face || !eyes) {
     bool is_eye[nlp::kFaceWeights] = {};
@@ -861,7 +862,7 @@ void StreamServer::SendFace(const uint8_t* d, size_t n) {
     Log("face tracking: expressions sent to VRCFaceTracking on port " + std::to_string(s_.face_port) + " (" +
         (f.source == nlp::kFaceFb ? "Meta" : f.source == nlp::kFaceHtc ? "HTC" : "PICO") + " weights, " +
         (face && eyes ? "face and eyes" : face ? "face only" : "eyes only") +
-        (f.flags & nlp::kFaceFlagEyeDir ? ", per-eye gaze" : "") + ")");
+        (f.flags & nlp::kFaceFlagEyeDir ? ", per-eye gaze" : "") + (audio ? ", from the microphone" : "") + ")");
   }
   face_packets_++;
   const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(

@@ -198,6 +198,7 @@ void BodyFace::CheckTrackers() {
 
 void BodyFace::Configure(uint32_t flags) {
   if (!face_available()) flags &= ~(nlp::kTrackFace | nlp::kTrackEyes);
+  if (audio_face_available()) flags &= ~nlp::kTrackEyes;   // a voice says nothing of the eyes
   if (!has_body_) flags &= ~nlp::kTrackBody;
   if (!has_hands_) flags &= ~nlp::kTrackHands;
   // The eyes and the lower face are asked apart; one face sample carries both, and the PC sends on the parts asked.
@@ -406,7 +407,8 @@ bool BodyFace::ReadFaceFb(XrSpace view, XrTime time, nlp::Face* f) {
   *f = nlp::Face{};
   f->time = ew.time;
   f->source = nlp::kFaceFb;
-  f->flags = nlp::kFaceFlagValid | (ew.isEyeFollowingBlendshapesValid ? nlp::kFaceFlagEyeWeights : 0u);
+  f->flags = nlp::kFaceFlagValid | (ew.isEyeFollowingBlendshapesValid ? nlp::kFaceFlagEyeWeights : 0u) |
+             (audio_face_available() ? nlp::kFaceFlagAudio : 0u);
   std::memcpy(f->weights, w, sizeof w);
   ReportFace(f->weights);
   bool valid[2];

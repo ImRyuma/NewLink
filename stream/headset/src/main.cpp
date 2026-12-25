@@ -564,6 +564,7 @@ class App {
   std::atomic<uint32_t> want_audio_{0};   // nlp::AudioFlags asked by the PC (0 when disconnected)
   uint32_t audio_state_ = 0;              // flags currently applied
   bool mic_permission_asked_ = false;
+  bool audio_face_permission_asked_ = false;
   uint32_t mic_seq_ = 0;
   int64_t last_audio_check_ns_ = 0;
   // Panel (PC list, home screen, menu over the game) and its surroundings
@@ -834,6 +835,7 @@ bool App::InitXr() {
   if (body_face_.body_available()) caps_.features |= nlc::kFeatBodyTrackingBd;
   if (body_face_.pico_face_available()) caps_.features |= nlc::kFeatFaceTrackingPico;
   if (!body_face_.fb_face_available()) caps_.features &= ~nlc::kFeatFaceTrackingFb;   // listed but not usable
+  if (body_face_.audio_face_available()) caps_.features |= nlc::kFeatFaceTrackingAudio;
   if (body_face_.fb_eyes_available()) caps_.features |= nlc::kFeatEyeGaze;
   // HTC: the face needs HTC's face or eye tracker plugged in; its eye weights also give the foveated encoder a gaze.
   if (!body_face_.htc_face_available()) caps_.features &= ~nlc::kFeatFaceTrackingHtc;   // listed but no tracker
@@ -2125,10 +2127,18 @@ void App::UpdateAudio() {
     audio_state_ &= ~uint32_t(nlp::kAudioToHeadset);
   }
   constexpr uint32_t kMicMode = nlp::kMicNoNoiseSuppression;
-  if ((audio_state_ & nlp::kMicToPc) && (want & nlp::kMicToPc) && ((want ^ audio_state_) & kMicMode)) {
-    mic_.Stop();  // the PC changed the microphone processing: reopen
+  const bool share = body_face_.wants_audio_face();
+  // The face from the voice, once turned on in the PC app. After the microphone's own permission: Android drops a
+  // request made while another is on screen, and the voice is needed anyway.
+  if (share && !audio_face_permission_asked_ && HasMicPermission(env_, app_->activity->clazz)) {
+    audio_face_permission_asked_ = true;
+    RequestPermissions(env_, app_->activity->clazz, {kMetaFacePermission});
+  }
+  if ((audio_state_ & nlp::kMicToPc) && (want & nlp::kMicToPc) && (((want ^ audio_state_) & kMicMode) || share != mic_.shared)) {
+    mic_.Stop();  // the PC changed the microphone processing, or the face now needs the voice too: reopen
     audio_state_ &= ~uint32_t(nlp::kMicToPc);
   }
+  mic_.shared = share;
   if ((want & nlp::kMicToPc) && !(audio_state_ & nlp::kMicToPc)) {
     if (!HasMicPermission(env_, app_->activity->clazz)) {
       if (!mic_permission_asked_) {
@@ -2674,7 +2684,9 @@ bool App::Init() {
   if (!InitXr()) return false;
   // Ask for the microphone, and PICO's face and eye data where the runtime has them, at start: the headset's
   // permission dialogs pause the app, better now than mid-game.
-  if (body_face_.fb_face_available() || body_face_.fb_eyes_available())   // Meta Quest Pro
+  if (body_face_.audio_face_available())   // Quest 2, 3, 3S: the face permission is asked when it is turned on (UpdateAudio)
+    RequestPermissions(env_, app_->activity->clazz, {kMicPermission});
+  else if (body_face_.fb_face_available() || body_face_.fb_eyes_available())   // Meta Quest Pro
     RequestPermissions(env_, app_->activity->clazz, {kMicPermission, kMetaFacePermission, kMetaEyePermission});
   else if (body_face_.face_available())
     RequestPermissions(env_, app_->activity->clazz, {kMicPermission, kPicoFacePermission, kPicoEyePermission});

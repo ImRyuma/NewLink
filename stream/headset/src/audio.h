@@ -47,6 +47,9 @@ class Microphone {
   bool Start(BlockFn fn, bool voice);
   void Stop();
   bool running() const { return stream_ != nullptr; }
+  // Read by Start: lets the headset's own services hear the microphone at the same time (Meta's face from the voice).
+  // Android gives silence to the others while an app records with the voice communication preset.
+  bool shared = false;
 
  private:
   static aaudio_data_callback_result_t OnData(AAudioStream*, void* user, void* data, int32_t frames);
