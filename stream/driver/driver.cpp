@@ -384,8 +384,8 @@ DriverPose_t MakePose(const TrackedPose& t, bool connected, const float fallback
     for (int i = 0; i < 3; i++) {
       p.vecPosition[i] = t.p[i];
       p.vecVelocity[i] = t.lin_vel[i];
-      p.vecAngularVelocity[i] = t.ang_vel[i];
     }
+    newlink::TurnInOwnAxes(t.q, t.ang_vel, p.vecAngularVelocity);
   } else {
     p.qRotation.w = 1;
     for (int i = 0; i < 3; i++) p.vecPosition[i] = fallback_pos[i];
