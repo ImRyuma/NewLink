@@ -28,6 +28,7 @@ contextBridge.exposeInMainWorld("newlink", {
   closeApp: call("close-app"),
   setStartWithWindows: call("start-with-windows"),
   setTitleBar: call("title-bar"),
+  setTrayTexts: call("tray-texts"),
   on(event, cb) {
     if (!["headset", "stats", "logger", "settings", "profiles", "pairing", "audio-sources", "close-request", "performance-progress", "library"].includes(event)) return;
     ipcRenderer.on("newlink:" + event, (_e, data) => cb(data));
