@@ -1361,6 +1361,7 @@
     if (step.page === "settings" && step.tab) { tab = step.tab; store.set("tab", tab); }
     if (step.page && step.page !== page) showPage(step.page);
     else if (step.page === "settings") renderSettings();
+    if (step.id === "presets") $("presetFold").open = true;   // for the tour only: the user's choice is kept
     if (step.id === "perf") { await loadPerformance(); if (GUIDE_STEPS[guideStep] !== step) return; }
     const last = guideStep === GUIDE_STEPS.length - 1;
     $("guideCount").textContent = t("app.guide.count", { n: guideStep, total: GUIDE_STEPS.length - 1 });
@@ -1502,7 +1503,9 @@
     box.innerHTML = "";
     const presets = currentPresets();
     const current = window.NewLinkPresetSets.matchPreset(presets, get);
-    $("presetState").textContent = current ? "" : t("app.home.custom");
+    // Folded, the title says which one is in use.
+    const active = presets.find((p) => p.id === current);
+    $("presetState").textContent = !active ? t("app.home.custom") : $("presetFold").open ? "" : t("preset." + active.base + ".name");
     for (const p of presets) {
       const b = el("button", "preset hoverable" + (p.id === current ? " on" : ""));
       b.type = "button";
@@ -1924,6 +1927,11 @@
     // Devices installed or plugged in since NewLink started show when the tab opens.
     if (tab === "audio") api.getState().then((s) => { state.audio = s.audio; if (page === "settings" && tab === "audio") renderSettings(); }).catch(() => {});
   });
+  // Folded or not, kept when NewLink closes.
+  const presetFold = $("presetFold");
+  presetFold.open = store.get("presetsOpen", true);
+  presetFold.addEventListener("toggle", renderPresets);
+  presetFold.querySelector("summary").addEventListener("click", () => store.set("presetsOpen", !presetFold.open));
   $("bodySwitch").addEventListener("change", (e) => apply({ "lab.bodyTracking": e.target.checked }));
   $("bodyQuick").addEventListener("click", (e) => {
     const b = e.target.closest("button"); if (!b) return;
