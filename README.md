@@ -172,7 +172,8 @@ The VR Performance Logger lives in its own repository, [ImRyuma/VRPL](https://gi
 ## Test and contribute
 
 Testers and contributors are welcome, with or without an AI agent. [AGENTS.md](AGENTS.md) says how to report a problem,
-build NewLink, check a change and propose it.
+build NewLink, check a change and propose it. Outside code is merged only once the [contributor agreement](CLA.md), a draft
+for now, is final and accepted.
 
 ## Made with AI
 

@@ -31,8 +31,13 @@ You do not need write access.
 
 `main` is published in large updates, one commit each: if it moves meanwhile, rebase your branch.
 
-NewLink is under the GPL-3.0 (or later). Only bring code you wrote or whose licence allows it, and keep its notices.
-Before a first code contribution is merged, ImRyuma agrees its licence terms with you on the pull request.
+NewLink is under the GPL-3.0 (or later). Only bring code you wrote, or code under a permissive licence (MIT, BSD, Apache
+2.0) that you name in the pull request, with its notices. Ask in an issue before bringing GPL or LGPL code.
+
+A contributor agreement is being prepared: [CLA.md](CLA.md), a draft for now, with nothing to accept yet. You keep your
+copyright, and let ImRyuma also use your code under other licences, including paid, closed-source ones. You can open pull
+requests today, but outside code is only merged once the agreement is final and you have accepted it yourself: an AI
+agent never accepts it for you. Contributors must be 18 or older; reports and ideas are welcome from everyone.
 
 ## Set up and check
 
