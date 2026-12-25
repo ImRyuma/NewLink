@@ -2348,6 +2348,15 @@ void App::Frame() {
     if (htc_ && PredictHead(fs.predictedDisplayTime, target - fs.predictedDisplayTime, head, &pred, &pred_vel))
       pred.next = &pred_vel;
     nlp::Tracking t = ReadTracking(target, fs.predictedDisplayTime, pred, pred_vel);
+    // The inputs as they are, for the controllers' models: the menu takes some away from the game below.
+    float inputs[2][Scene::kInputs];
+    for (int h = 0; h < 2; h++) {
+      const nlp::ControllerState& c = t.hand[h];
+      auto on = [&](uint32_t b) { return c.buttons & b ? 1.0f : 0.0f; };
+      const float v[Scene::kInputs] = {c.trigger, c.grip, on(nlp::kBtnA), on(nlp::kBtnB), on(nlp::kBtnMenu),
+                                       0.5f + c.stick_x / 2, 0.5f - c.stick_y / 2, on(nlp::kBtnStickClick)};
+      std::copy(v, v + Scene::kInputs, inputs[h]);
+    }
     bool panel = UpdatePanel(t, head, streaming);
     const int64_t now_ns = NowNs();
     const float dt = last_frame_ns_ ? std::min(0.1f, float(now_ns - last_frame_ns_) / 1e9f) : 0.0f;
@@ -2633,7 +2642,7 @@ void App::Frame() {
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
         if (desktop_ray) scene_.DrawRay(ray_eye_[e], ray_fov_[e], ray_from_, ray_to_);
         for (int h = 0; h < 2; h++)
-          if (hands[h]) scene_.DrawController(ray_eye_[e], ray_fov_[e], h, GetPose(t.hand[h].pose));
+          if (hands[h]) scene_.DrawController(ray_eye_[e], ray_fov_[e], h, GetPose(t.hand[h].pose), inputs[h]);
         const GLenum depth = GL_DEPTH_ATTACHMENT;   // never written back to memory
         glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &depth);
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
