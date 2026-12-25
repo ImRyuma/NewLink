@@ -66,8 +66,9 @@ void QuatRotate(const float q[4], const float v[3], float out[3]) {
 
 // Hand tuning of the controller pose, read from %LOCALAPPDATA%/NewLink/controller-offset.txt once a second:
 // "x y z pitch" in centimetres and degrees, in the controller's own frame (x right on the right hand and mirrored on
-// the left, y up, z backwards; pitch about x, positive tilts the tip up). Lets the offset be tuned while watching.
-struct HandTuning { float x = 0, y = 0, z = 0, pitch = 0; };
+// the left, y up, z backwards; pitch about x, positive tilts the tip up). An optional fifth number tilts only the
+// controllers that stand in for bare hands. Lets the offset be tuned while watching.
+struct HandTuning { float x = 0, y = 0, z = 0, pitch = 0, bare = 0; };
 
 HandTuning LoadTuning() {
   static HandTuning cached;
@@ -80,7 +81,7 @@ HandTuning LoadTuning() {
   if (n && n < MAX_PATH - 40) {
     std::strcat(path, "/NewLink/controller-offset.txt");
     if (FILE* f = std::fopen(path, "r")) {
-      if (std::fscanf(f, "%f %f %f %f", &h.x, &h.y, &h.z, &h.pitch) != 4) h = HandTuning{};
+      if (std::fscanf(f, "%f %f %f %f %f", &h.x, &h.y, &h.z, &h.pitch, &h.bare) < 4) h = HandTuning{};
       std::fclose(f);
     }
   }
@@ -930,6 +931,11 @@ bool StreamServer::hand_mode(int side, TrackedPose* device, HandJointPose* joint
     std::memcpy(t.p, joints[0].p, sizeof t.p);
   }
   t.timestamp_ns = head_.timestamp_ns;
+  // VIVE: a tester saw the controllers point too high for a hand held straight. The angle is a first estimate, not measured.
+  float lean[4];
+  AxisQuat(0, (vive_ ? -15.0f : 0.0f) + LoadTuning().bare, lean);
+  const float here[3] = {0, 0, 0};
+  ApplyLocal(t, lean, here);
   GripToTouchPose(t, side, vive_);
   *device = t;
   return true;
