@@ -865,6 +865,7 @@
       row(t("app.general.theme"), "", themeChoices()),
       row(t("app.general.startup"), t("app.general.startup.desc"), startupSwitch()),
     ]));
+    if (profs().headsets.length) panel.append(group(t("app.known.title"), knownHeadsets()));
     panel.append(group(t("app.hotspot.title"), hotspotRows()), group(t("app.remote.title"), remoteRows()));
     // How NewLink starts SteamVR (src/service/steamvr.js): through Steam (its usual interface) or SteamVR's launcher.
     const launch = get("steamvr.launchMode") === "direct" ? "direct" : "steam";
@@ -929,6 +930,47 @@
     } catch (e) { toast(t("app.toast.error", { msg: e.message || e })); }
     renderAll();
   }
+  function forgetButton(id) {
+    const forget = el("button", "btn subtle", t("app.profiles.forget"));
+    forget.type = "button";
+    forget.disabled = id === profs().active;
+    if (forget.disabled) forget.title = t("app.profiles.forget.active");
+    forget.addEventListener("click", async () => {
+      if (!(await ask(t("app.profiles.forget.confirm", { name: profileLabel(id) })))) return;
+      if (id === profs().viewed) manageOpen = false;
+      profileCall(api.forgetHeadset, id, "app.profiles.forgotten");
+    });
+    return forget;
+  }
+  // Settings, General: every headset this PC knows, in the order of the headset selector.
+  function knownHeadsets() {
+    const p = profs();
+    return p.headsets.map((h, i) => {
+      const name = profileLabel(h.id), modelName = modelById(h.modelId) || h.reportedName;
+      const ctl = el("div", "control-inner profile-pick");
+      if (p.headsets.length > 1) for (const [by, arrow, key] of [[-1, "\u2191", "app.known.up"], [1, "\u2193", "app.known.down"]]) {
+        const b = el("button", "btn subtle", arrow);
+        b.type = "button";
+        b.dataset.move = h.id + by;
+        b.title = t(key, { name });
+        b.setAttribute("aria-label", b.title);
+        b.disabled = !p.headsets[i + by];
+        b.addEventListener("click", async () => {
+          await profileCall(api.moveHeadset, { id: h.id, by });
+          // The list was drawn again: the keyboard stays on this headset.
+          const next = [by, -by].map((d) => document.querySelector(`[data-move="${h.id + d}"]:not(:disabled)`)).find(Boolean);
+          if (next) next.focus();
+        });
+        ctl.append(b);
+      }
+      const forget = forgetButton(h.id);
+      forget.setAttribute("aria-label", t("app.profiles.forget") + " · " + name);
+      ctl.append(forget);
+      return row(name, [h.customName && modelName, t(h.id === p.connected ? "app.profiles.connected" : "app.known.offline"),
+        h.pairedSince ? t("app.known.paired", { date: new Date(h.pairedSince).toLocaleDateString(lang) }) : t("app.known.unpaired"),
+      ].filter(Boolean).join(" · "), ctl);
+    });
+  }
   function renderProfileBar() {
     const bar = $("profileBar");
     bar.innerHTML = "";
@@ -988,16 +1030,7 @@
       rows.push(row(t("app.profiles.pairing"), e.pairedSince
         ? t("app.profiles.pairing.yes", { date: new Date(e.pairedSince).toLocaleDateString(lang) })
         : t("app.profiles.pairing.no"), unpair));
-      const forget = el("button", "btn subtle", t("app.profiles.forget"));
-      forget.type = "button";
-      forget.disabled = e.id === p.active;
-      if (forget.disabled) forget.title = t("app.profiles.forget.active");
-      forget.addEventListener("click", async () => {
-        if (!(await ask(t("app.profiles.forget.confirm", { name: label(e.id) })))) return;
-        manageOpen = false;
-        profileCall(api.forgetHeadset, e.id, "app.profiles.forgotten");
-      });
-      rows.push(row(t("app.profiles.forget.title"), t("app.profiles.forget.desc"), forget));
+      rows.push(row(t("app.profiles.forget.title"), t("app.profiles.forget.desc"), forgetButton(e.id)));
     }
     bar.appendChild(group("", rows));
     // Non-blocking: the session goes on with the connected headset's own settings.
