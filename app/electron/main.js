@@ -248,7 +248,7 @@ function driverValues() {
     newlinkStreamSettings(settings.game, RESOLUTIONS), newlinkAudioSettings(settings.audio), newlinkTrackingSettings(settings), {
       // Headset microphone: "" lets the driver find a virtual audio cable, otherwise the device picked by hand.
       // VB-Cable turned on by NewLink is named, so that a SteamVR already running starts playing into it.
-      micDevice: e.micAuto === false ? (e.micDevice || "off") : cable ? cable.output : "",
+      micDevice: e.micAuto === false ? (e.micDevice || "off") : cable && !isVbCable((settings.audio || {}).source) ? cable.output : "",
     });
   // Over the Internet, the home connection's upload is the limit, not the Wi-Fi the bitrate was set for (per eye).
   if (overInternet()) v.bitrateKbps = Math.min(v.bitrateKbps, remoteMbps() * 500);
@@ -272,8 +272,9 @@ function syncEngine({ forceNext = false, settingsOnly = false } = {}) {
     return r;
   } catch (err) { return { ok: false, reason: err.message }; }
 }
-/** The microphone is sent by hand to VB-Cable: it is wanted even when another virtual cable works. */
-const vbCableByHand = () => { const e = settings.engine || {}; return e.micAuto === false && String(e.micDevice).includes("VB-Audio Virtual Cable"); };
+/** VB-Cable is picked by hand, as the PC sound sent or for the microphone: wanted even when another virtual cable works. */
+const isVbCable = (name) => String(name || "").includes("VB-Audio Virtual Cable");
+const vbCableByHand = () => { const e = settings.engine || {}; return isVbCable((settings.audio || {}).source) || (e.micAuto === false && isVbCable(e.micDevice)); };
 /** VB-Cable kept disabled in Windows, on while a headset is connected (src/service/audio-cable.js), unless turned off. */
 let cable = null;
 let keepCable = false;   // NewLink closes and the stream goes on, or NewLink opens again: the cable stays on
