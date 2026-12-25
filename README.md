@@ -63,11 +63,19 @@
     <td align="center"><b>Per-headset presets</b>: a Meta Quest 3 gets presets made for its panels and its chip</td>
     <td align="center"><b>VR Performance Logger</b>: every session recorded, with a time-chart viewer</td>
   </tr>
+  <tr>
+    <td width="50%"><img src="docs/images/links.png" alt="Hotspot and remote access settings, with the bitrate away from home"></td>
+    <td width="50%"><img src="docs/images/library.png" alt="Library page with a list of OpenXR games"></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Connection</b>: a hotspot made by the PC, or the internet when away from home</td>
+    <td align="center"><b>Library</b> (experimental): OpenXR games started from the headset, without SteamVR</td>
+  </tr>
 </table>
 
 <p align="center">
   <img src="docs/images/home-dark.png" alt="NewLink home screen in the dark theme" width="880"><br>
-  <sub>Several themes, including a dark one, and 10 languages.</sub>
+  <sub>Several themes, including a dark one, and 10 languages. The pictures show the real interface with sample data.</sub>
 </p>
 
 ## Features
