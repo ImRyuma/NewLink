@@ -694,6 +694,8 @@ int RuntimeStream::Run() {
     else resend_ = true;
   });
   if (!link_.Start()) { Log("runtime: network unavailable"); return 1; }
+  mic_name_ = MicOutput(o_.mic);
+  audio_.SetMicDevice(mic_name_);
   if (o_.audio != "off")
     audio_.Start(o_.audio, [this](const int16_t* pcm, size_t frames) {
       if (!connected_) return;
@@ -703,7 +705,6 @@ int RuntimeStream::Run() {
       std::memcpy(m.data() + sizeof h, pcm, frames * 4);
       link_.Send(nlp::kAudio, m.data(), m.size());
     }, Log);
-  mic_name_ = MicOutput(o_.mic);
   if (!mic_name_.empty()) mic_.Start(mic_name_, Log);
   Log("runtime: headset microphone " + (mic_name_.empty() ? std::string("off (no virtual audio cable)") : "to " + mic_name_));
   HANDLE parent = o_.parent ? OpenProcess(SYNCHRONIZE, FALSE, o_.parent) : nullptr;

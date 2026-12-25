@@ -319,6 +319,43 @@ std::vector<std::string> SplitSources(const std::string& s) {
   return out;
 }
 
+}  // namespace
+
+int MatchOutput(const std::vector<AudioOutput>& all, const std::string& match) {
+  if (match.empty()) return -1;
+  for (size_t i = 0; i < all.size(); i++)
+    if (Lower(all[i].name).find(Lower(match)) != std::string::npos) return int(i);
+  return -1;
+}
+
+std::vector<size_t> ChooseOutputs(const std::vector<AudioOutput>& all, const std::string& source, const std::string& mic,
+                                  bool* automatic) {
+  if (automatic) *automatic = source.empty();
+  std::vector<size_t> want;
+  const int mic_at = MatchOutput(all, mic);
+  auto add = [&](size_t i) {
+    if (int(i) != mic_at && std::find(want.begin(), want.end(), i) == want.end()) want.push_back(i);
+  };
+  if (source == "off") return want;
+  if (source.empty()) {
+    for (size_t i = 0; i < all.size(); i++) if (all[i].playing) add(i);
+    if (want.empty()) for (size_t i = 0; i < all.size(); i++) if (all[i].is_default) add(i);
+    return want;
+  }
+  bool mic_picked = false;
+  for (const std::string& p : SplitSources(source)) {  // a full name, else the first output whose name contains it
+    int hit = -1;
+    for (size_t i = 0; i < all.size() && hit < 0; i++) if (Lower(all[i].name) == p) hit = int(i);
+    if (hit < 0) hit = MatchOutput(all, p);
+    if (hit >= 0) add(size_t(hit));
+    if (hit >= 0 && hit == mic_at) mic_picked = true;
+  }
+  if (want.empty() && mic_picked) return ChooseOutputs(all, "", mic, automatic);
+  return want;
+}
+
+namespace {
+
 // Device-change notifications (outputs plugged, removed, default changed): the capture chooses again at once.
 class Notifier : public IMMNotificationClient {
  public:
@@ -444,6 +481,13 @@ void AudioCapture::SetSource(const std::string& source) {
   changed_ = true;
 }
 
+void AudioCapture::SetMicDevice(const std::string& match) {
+  std::lock_guard<std::mutex> l(source_mu_);
+  if (match == mic_) return;
+  mic_ = match;
+  changed_ = true;
+}
+
 void AudioCapture::Stop() {
   running_ = false;
   if (th_.joinable()) th_.join();
@@ -451,36 +495,32 @@ void AudioCapture::Stop() {
 
 // Picks the outputs to capture and opens or closes their captures. In automatic mode an output that stops playing is
 // kept 10 s (a pause between two sounds, a program reopening its stream).
-void AudioCapture::Choose(void* enumerator, const std::string& source, bool force) {
+void AudioCapture::Choose(void* enumerator, const std::string& source, const std::string& mic, bool force) {
   auto* en = static_cast<IMMDeviceEnumerator*>(enumerator);
-  struct Out { std::string id, name; };
-  std::vector<Out> all, want;
+  std::vector<AudioOutput> all;
   ComPtr<IMMDeviceCollection> col;
   UINT n = 0;
   if (SUCCEEDED(en->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &col))) col->GetCount(&n);
-  const bool automatic = source.empty();
+  ComPtr<IMMDevice> def;
+  if (source != "off") en->GetDefaultAudioEndpoint(eRender, eConsole, &def);
+  const std::string def_id = def ? DeviceId(def.Get()) : "";
   for (UINT i = 0; i < n; i++) {
     ComPtr<IMMDevice> d;
     if (FAILED(col->Item(i, &d)) || !d) continue;
-    Out o{DeviceId(d.Get()), Name(d.Get())};
-    all.push_back(o);
+    AudioOutput o{DeviceId(d.Get()), Name(d.Get())};
     // Hardware outputs, and a streaming app's speakers, that a program plays on. Other virtual outputs (cables,
     // mixers' inputs) end up on a hardware one, captured there.
-    if (automatic && (!IsVirtual(d.Get()) || IsStreamingSpeakers(o.name)) && SomethingPlays(d.Get())) want.push_back(o);
+    o.playing = source != "off" && (!IsVirtual(d.Get()) || IsStreamingSpeakers(o.name)) && SomethingPlays(d.Get());
+    o.is_default = !def_id.empty() && o.id == def_id;
+    all.push_back(o);
   }
-  if (automatic && want.empty()) {
-    ComPtr<IMMDevice> d;
-    if (SUCCEEDED(en->GetDefaultAudioEndpoint(eRender, eConsole, &d)) && d) want.push_back({DeviceId(d.Get()), Name(d.Get())});
-  }
-  if (!automatic && source != "off")
-    for (const std::string& p : SplitSources(source)) {  // a full name, else the first output whose name contains it
-      const Out* hit = nullptr;
-      for (const Out& o : all) if (Lower(o.name) == p) { hit = &o; break; }
-      if (!hit) for (const Out& o : all) if (Lower(o.name).find(p) != std::string::npos) { hit = &o; break; }
-      if (hit && std::none_of(want.begin(), want.end(), [&](const Out& w) { return w.id == hit->id; })) want.push_back(*hit);
-    }
+  bool automatic = false;
+  const std::vector<size_t> want = ChooseOutputs(all, source, mic, &automatic);
+  const int mic_at = MatchOutput(all, mic);
+  const std::string mic_id = mic_at < 0 ? "" : all[size_t(mic_at)].id;
   const int64_t now = NowMs();
-  for (const Out& w : want) {
+  for (const size_t i : want) {
+    const AudioOutput& w = all[i];
     auto it = std::find_if(devices_.begin(), devices_.end(), [&](const std::unique_ptr<Device>& d) { return d->id == w.id; });
     if (it != devices_.end()) { (*it)->wanted_ms = now; continue; }
     auto d = std::make_unique<Device>();
@@ -493,7 +533,8 @@ void AudioCapture::Choose(void* enumerator, const std::string& source, bool forc
     devices_.push_back(std::move(d));
   }
   for (auto it = devices_.begin(); it != devices_.end();) {
-    const bool present = std::any_of(all.begin(), all.end(), [&](const Out& o) { return o.id == (*it)->id; });
+    const bool present = std::any_of(all.begin(), all.end(), [&](const AudioOutput& o) { return o.id == (*it)->id; }) &&
+                         (*it)->id != mic_id;
     const bool keep = present && (*it)->wanted_ms == now ? true
                     : present && automatic && !force && now - (*it)->wanted_ms < 10'000;
     if (keep) { ++it; continue; }
@@ -507,6 +548,15 @@ void AudioCapture::Choose(void* enumerator, const std::string& source, bool forc
     names.push_back(d->name);
     joined += (joined.empty() ? "" : " + ") + d->name;
   }
+  // The microphone's output is what this source would have sent: said once, the headset may be silent because of it.
+  const std::vector<size_t> unfiltered = ChooseOutputs(all, source, "");
+  const bool skipped = mic_at >= 0 && std::find(unfiltered.begin(), unfiltered.end(), size_t(mic_at)) != unfiltered.end();
+  if (force) mic_skipped_ = false;
+  if (skipped && !mic_skipped_ && log_)
+    log_("audio: \"" + all[size_t(mic_at)].name + "\" is not sent to the headset: the headset microphone plays on it" +
+         (automatic && !source.empty() ? ", automatic choice instead" : "") +
+         (want.empty() ? ". Choose the speakers or headphones as Windows' default output, or another sound source" : ""));
+  mic_skipped_ = mic_skipped_ || skipped;
   if (joined != chosen_) {
     chosen_ = joined;
     if (log_)
@@ -536,14 +586,15 @@ void AudioCapture::Run() {
   std::vector<int16_t> pcm(kBlock * 2);
   while (running_) {
     const int64_t now_ms = NowMs();
-    std::string source;
+    std::string source, mic;
     {
       std::lock_guard<std::mutex> l(source_mu_);
       source = source_;
+      mic = mic_;
     }
     const bool force = !first && source != last_source;
     if (en && (changed_.exchange(false) || force || first || now_ms >= next_choice)) {
-      Choose(en.Get(), source, force);
+      Choose(en.Get(), source, mic, force);
       last_source = source;
       first = false;
       next_choice = now_ms + 1000;

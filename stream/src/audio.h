@@ -63,10 +63,25 @@ class DriftBuffer {
   bool primed_ = false;
 };
 
+// An active output, as the choice of what to capture sees it.
+struct AudioOutput {
+  std::string id, name;
+  bool playing = false;     // automatic mode takes it: hardware or a streaming app's speakers, with a program playing
+  bool is_default = false;  // Windows' default output
+};
+// The render device whose name contains `match` (case-insensitive), the first one, as AudioPlayback opens it; -1: none.
+int MatchOutput(const std::vector<AudioOutput>& all, const std::string& match);
+// Indexes in `all` of the outputs to capture for `source` (see AudioCapture). The output the headset microphone plays
+// on (`mic`, empty: none) is never one of them, even picked by hand or as the default: the user would hear themselves.
+// When it was the only output picked that is there, the automatic choice stands in; *automatic: that choice was used.
+std::vector<size_t> ChooseOutputs(const std::vector<AudioOutput>& all, const std::string& source, const std::string& mic,
+                                  bool* automatic = nullptr);
+
 // PC sound for the headset, as 10 ms blocks of 48 kHz stereo sent at a steady pace (silence included). `source`:
 //   ""     automatic: every hardware output a program plays on, so the final mix of a software mixer (SteelSeries
 //          Sonar, Voicemeeter...) on the real headphones or speakers, and a streaming app's virtual speakers
 //          (Virtual Desktop, Steam Link...) a program plays on; the default output when none plays;
+//          The microphone's output (SetMicDevice) is left out: nothing is sent when it is the only one;
 //   names  outputs separated by '|' (a full name, or part of one), mixed together.
 class AudioCapture {
  public:
@@ -77,14 +92,15 @@ class AudioCapture {
   bool Start(const std::string& source, BlockFn fn, std::function<void(const std::string&)> log,
              SourcesFn on_sources = nullptr);
   void SetSource(const std::string& source);  // while running
+  void SetMicDevice(const std::string& match);  // AudioPlayback's device for the microphone, never captured; any time
   void Stop();
   struct Device;
 
  private:
   void Run();
-  void Choose(void* enumerator, const std::string& source, bool force);
+  void Choose(void* enumerator, const std::string& source, const std::string& mic, bool force);
   std::mutex source_mu_;
-  std::string source_;
+  std::string source_, mic_;
   BlockFn fn_;
   SourcesFn on_sources_;
   std::function<void(const std::string&)> log_;
@@ -93,6 +109,7 @@ class AudioCapture {
   std::thread th_;
   std::vector<std::unique_ptr<Device>> devices_;
   std::string chosen_;                // names last reported
+  bool mic_skipped_ = false;          // the microphone's output was wanted and left out (logged once per source)
 };
 
 class AudioPlayback {

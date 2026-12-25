@@ -373,7 +373,7 @@
   "app.audio.source.outputs": "Sorties",
   "app.audio.source.pick.desc": "Les sorties activées sont mélangées",
   "app.audio.source.now": "Envoyé en ce moment",
-  "app.audio.source.idle": "Affiché quand SteamVR tourne",
+  "app.audio.source.idle": "Rien (affiché pendant que SteamVR tourne). La sortie qui joue le micro du casque n'est jamais envoyée, sinon vous vous entendriez : si c'est la sortie par défaut de Windows, choisissez-y plutôt vos haut-parleurs ou votre casque audio.",
   "app.audio.mic.title": "Micro du casque",
   "app.audio.micVolume": "Volume du micro",
   "app.audio.micVolume.desc": "Niveau du micro du casque sur le PC (au-delà de 100 % : plus fort)",

@@ -368,6 +368,7 @@ void StreamServer::Start() {
   stop_flag_thread_ = std::thread([this] { StopFlagLoop(); });
   // Started even when off: the audio tab can switch it on while SteamVR runs (ApplyLive).
   audio_on_ = s_.audio_device != "off";
+  audio_out_.SetMicDevice(mic_name_);
   audio_out_.Start(s_.audio_device, [this](const int16_t* pcm, size_t frames) {
     if (!audio_on_ || !streaming()) return;
     std::vector<uint8_t> m(sizeof(nlp::AudioHeader) + frames * 4);
@@ -570,6 +571,7 @@ void StreamServer::ApplyLive(const std::string& text) {
         mic_.Stop();
         if (mic_name_.empty() != name.empty()) config = true;   // the headset starts or stops sending the microphone
         mic_name_ = name;
+        audio_out_.SetMicDevice(name);   // before the microphone plays there
         if (!mic_name_.empty()) mic_.Start(mic_name_, log_);
       }
       Log("live settings: microphone output " + (mic_name_.empty() ? std::string("none") : mic_name_));

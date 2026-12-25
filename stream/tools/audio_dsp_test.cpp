@@ -71,6 +71,25 @@ int main() {
     std::printf("      level after a slow writer: %zu frames\n", b.level());
     Check(!gaps, "drift: a slow writer never runs dry");
   }
+  {  // The outputs captured: never the one the headset microphone plays on.
+    using V = std::vector<size_t>;
+    const std::string cable = "CABLE Input (VB-Audio Virtual Cable)";
+    std::vector<newlink::AudioOutput> o = {{"a", "Speakers (Realtek)", true, true}, {"b", cable, false, false},
+                                           {"c", "Headphones (USB)", true, false}};
+    Check(newlink::ChooseOutputs(o, "", cable) == V{0, 2}, "outputs: automatic takes those that play");
+    Check(newlink::ChooseOutputs(o, "off", cable).empty(), "outputs: off");
+    Check(newlink::ChooseOutputs(o, "headphones|Speakers (Realtek)|usb", cable) == V{2, 0}, "outputs: picked by name, once each");
+    Check(newlink::ChooseOutputs(o, cable + "|Headphones (USB)", "vb-audio virtual cable") == V{2}, "outputs: picked with the microphone's");
+    Check(newlink::ChooseOutputs(o, "", "Speakers (Realtek)") == V{2}, "outputs: microphone on a hardware output that plays");
+    bool automatic = false;  // a tester's session: only the cable picked, the microphone on it
+    Check(newlink::ChooseOutputs(o, cable, cable, &automatic) == V{0, 2} && automatic, "outputs: only the microphone's picked, automatic instead");
+    Check(newlink::ChooseOutputs(o, "Unplugged", cable, &automatic).empty() && !automatic, "outputs: a picked output that is absent stays silent");
+    o[0] = {"a", "Speakers (Realtek)", false, false};
+    o[2].playing = false;
+    o[1].is_default = true;
+    Check(newlink::ChooseOutputs(o, "", cable).empty(), "outputs: the default is the microphone's, nothing sent");
+    Check(newlink::ChooseOutputs(o, "", "") == V{1}, "outputs: the default cable is sent when no microphone plays on it");
+  }
   std::printf(failures ? "%d failed\n" : "all passed\n", failures);
   return failures ? 1 : 0;
 }
