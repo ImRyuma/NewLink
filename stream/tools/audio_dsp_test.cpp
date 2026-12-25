@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <vector>
 
+#include "../desktop/cable_switch.h"
 #include "../src/audio.h"
 
 static int failures = 0;
@@ -97,6 +98,12 @@ int main() {
     o[1].is_default = true;
     Check(newlink::ChooseOutputs(o, "", cable).empty(), "outputs: the default is the microphone's, nothing sent");
     Check(newlink::ChooseOutputs(o, "", "") == V{1}, "outputs: the default cable is sent when no microphone plays on it");
+  }
+  {  // Windows' default device, after a virtual cable was enabled (cable_switch.cpp).
+    const std::vector<std::wstring> ids = {L"in", L"out"};
+    Check(TookDefault(L"speakers", L"in", ids), "cable: it became the default, the previous one comes back");
+    Check(!TookDefault(L"speakers", L"speakers", ids) && !TookDefault(L"speakers", L"headphones", ids), "cable: a default that is not the cable is left alone");
+    Check(!TookDefault(L"", L"out", ids) && !TookDefault(L"out", L"in", ids), "cable: no previous default to put back");
   }
   std::printf(failures ? "%d failed\n" : "all passed\n", failures);
   return failures ? 1 : 0;

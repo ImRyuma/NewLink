@@ -66,6 +66,7 @@ let analysisRunning = false;
 const { HeadsetControl, loadPcId } = require(path.join(ROOT, "src", "service", "headset-control.js"));
 const { RemoteLink } = require(path.join(ROOT, "src", "service", "remote-link.js"));
 const { Hotspot, PREFIX: HOTSPOT_PREFIX } = require(path.join(ROOT, "src", "service", "hotspot.js"));
+const { pickDisabledCable, CableOnDemand } = require(path.join(ROOT, "src", "service", "audio-cable.js"));
 const { PairingStore } = require(path.join(ROOT, "src", "service", "headset-pairing.js"));
 const { LiveStats } = require(path.join(ROOT, "src", "stats", "live.js"));
 const live = new LiveStats({ onUpdate: (s) => sendToWindow("newlink:stats", s),
@@ -246,7 +247,8 @@ function driverValues() {
   const v = Object.assign({ refreshRate: e.refreshRate || 90 },
     newlinkStreamSettings(settings.game, RESOLUTIONS), newlinkAudioSettings(settings.audio), newlinkTrackingSettings(settings), {
       // Headset microphone: "" lets the driver find a virtual audio cable, otherwise the device picked by hand.
-      micDevice: e.micAuto === false ? (e.micDevice || "off") : "",
+      // VB-Cable turned on by NewLink is named, so that a SteamVR already running starts playing into it.
+      micDevice: e.micAuto === false ? (e.micDevice || "off") : cable && !isVbCable((settings.audio || {}).source) ? cable.output : "",
     });
   // Over the Internet, the home connection's upload is the limit, not the Wi-Fi the bitrate was set for (per eye).
   if (overInternet()) v.bitrateKbps = Math.min(v.bitrateKbps, remoteMbps() * 500);
@@ -269,6 +271,25 @@ function syncEngine({ forceNext = false, settingsOnly = false } = {}) {
     sessionLog(Object.assign({ kind: "engine" }, r));
     return r;
   } catch (err) { return { ok: false, reason: err.message }; }
+}
+/** VB-Cable is picked by hand, as the PC sound sent or for the microphone: wanted even when another virtual cable works. */
+const isVbCable = (name) => String(name || "").includes("VB-Audio Virtual Cable");
+const vbCableByHand = () => { const e = settings.engine || {}; return isVbCable((settings.audio || {}).source) || (e.micAuto === false && isVbCable(e.micDevice)); };
+/** VB-Cable kept disabled in Windows, on while a headset is connected (src/service/audio-cable.js), unless turned off. */
+let cable = null;
+let keepCable = false;   // NewLink closes and the stream goes on, or NewLink opens again: the cable stays on
+function syncCable() {
+  if (!cable) cable = new CableOnDemand({ file: path.join(app.getPath("userData"), "cable-on.json"), log: sessionLog,
+    find: async () => { await readAudioDevices(); return disabledCable; },
+    run: (on, ids) => new Promise((resolve, reject) => execFile(DESKTOP_EXE, [on ? "--cable-on" : "--cable-off", ids.join(",")],
+      { windowsHide: true, timeout: 10000 }, (e, out) => (e ? reject(new Error(String(out).trim() || e.message)) : resolve()))),
+    onChange: () => {
+      audioCache.at = 0;
+      writeDriverSettings(driverValues());
+      writeStreamLive(engineLiveValues());
+    } });
+  const e = settings.engine || {};
+  return cable.sync(!!service.appHeadset && e.cableOnDemand !== false && (e.micAuto !== false || vbCableByHand()));
 }
 /**
  * Control channel for the NewLink headset app (src/service/headset-control.js): announces this PC so the headset's
@@ -338,6 +359,7 @@ function stopDesktop() {
 }
 async function startDesktop(address, kind = "desktop") {
   if (!address || !fs.existsSync(DESKTOP_EXE) || (kind === "library" && !hasRuntime())) return "unsupported";
+  if (cable) await cable.ready;   // the streamer looks for the microphone's output once, when it starts
   // The runtime server takes the streaming tab's resolution and bitrate when it starts: started again when they
   // changed since (unless a game runs on it).
   if (desktopProc && desktopKind === kind && (kind !== "library" || gamePid || desktopSize === runtimeSize())) return "alreadyRunning";
@@ -546,6 +568,7 @@ function syncControl() {
         syncEngine({ settingsOnly: true });   // the bitrate depends on the link (driverValues)
         writeStreamLive(engineLiveValues());
       }
+      syncCable();
       pushSession();
     });
     control.on("link-mode", (m) => {
@@ -620,14 +643,17 @@ function run(file, args, timeoutMs = 15000) {
  * the driver picks by itself (FindVirtualCable: Voicemeeter's spare input, Steam Streaming Microphone, VB-Audio
  * Virtual Cable, Virtual Audio Cable), with `mic`, the recording device apps should then choose, and `voicemeeter`
  * when that input must still be routed to a B bus in Voicemeeter. Read from the registry; cached 10 s.
+ * `cableDisabled`: VB-Cable is installed but disabled in Windows (0x10000000 in its state), and no other cable works.
  */
 const AUDIO_DEVICES_SCRIPT = [
   "[Console]::OutputEncoding = [Text.Encoding]::UTF8",
   "foreach ($kind in 'Render', 'Capture') {",
   "  Get-ChildItem \"HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\MMDevices\\Audio\\$kind\" | ForEach-Object {",
-  "    if ((Get-ItemProperty $_.PSPath).DeviceState -eq 1) {",
+  "    $state = (Get-ItemProperty $_.PSPath).DeviceState",
+  "    if ($state -in 1, 2, 0x10000001) {",
+  "      $off = if ($state -eq 1) { '' } else { 'off|' + $_.PSChildName + '|' }",
   "      $p = Get-ItemProperty (Join-Path $_.PSPath 'Properties')",
-  "      $kind.Substring(0, 1) + '|' + $p.'{a45c254e-df1c-4efd-8020-67d146a850e0},2' + ' (' + $p.'{b3f8fa53-0004-438e-9003-51a46e139bfc},6' + ')'",
+  "      $off + $kind.Substring(0, 1) + '|' + $p.'{a45c254e-df1c-4efd-8020-67d146a850e0},2' + ' (' + $p.'{b3f8fa53-0004-438e-9003-51a46e139bfc},6' + ')'",
   "    }",
   "  }",
   "}",
@@ -639,6 +665,7 @@ async function audioDevices() {
   return audioReading;
 }
 let audioReading = null;
+let disabledCable = null;   // pickDisabledCable, from the last reading
 async function readAudioDevices() {
   const out = await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", AUDIO_DEVICES_SCRIPT]);
   const lines = out.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
@@ -655,6 +682,10 @@ async function readAudioDevices() {
   else if (steam) Object.assign(value, { cable: "Steam Streaming Microphone", mic: inputs.find((n) => /Steam Streaming Microphone/i.test(n)) || "Steam Streaming Microphone" });
   else if (vb) Object.assign(value, { cable: "VB-Audio Virtual Cable", mic: inputs.find((n) => /^CABLE Output.*VB-Audio Virtual Cable/i.test(n)) || "CABLE Output (VB-Audio Virtual Cable)" });
   else if (vac) Object.assign(value, { cable: "Virtual Audio Cable", mic: inputs.find((n) => n === vac) || vac });
+  const disabled = lines.filter((l) => l.startsWith("off|")).map((l) => { const [, guid, kind, ...name] = l.split("|"); return { guid, kind, name: name.join("|") }; });
+  disabledCable = pickDisabledCable({ outputs, inputs, disabled, cable: vbCableByHand() ? null : value.cable });
+  value.cableDisabled = !!disabledCable || !!(cable && cable.held);   // shows the option
+  value.cableFailed = !!(cable && cable.failed);
   audioCache = { at: Date.now(), value };
   return value;
 }
@@ -919,6 +950,7 @@ function registerIpc(win) {
     // The NewLink driver reads its settings when SteamVR starts.
     const forEngine = (k) => k.startsWith("engine.") || k === "remote.mbps" || NEWLINK_KEYS.some((n) => k === n || k.startsWith(n + "."));
     if (!Object.keys(changes).some(forEngine)) return { applied: true, saved: true };   // used by this app only
+    syncCable();
     const r = syncEngine({ settingsOnly: true });
     // The volumes also reach a desktop streamer that runs without SteamVR.
     writeStreamLive(engineLiveValues());
@@ -1128,6 +1160,7 @@ function registerIpc(win) {
     // The desktop streamer ends with NewLink, after its "exit" can be heard: the driver takes the headset back now.
     else if (desktopProc) setStreamStopped(false);
     if (choice === "restart") app.relaunch({ args: process.argv.slice(1).filter((a) => a !== "--relaunched" && a !== STARTUP_ARG).concat("--relaunched") });
+    keepCable = choice === "restart" || (choice === "app" && closeWanted());
     closeAnswered = true;
     app.quit();
     return { ok: true };
@@ -1173,6 +1206,7 @@ app.whenReady().then(() => {
   try { saveSettings(); } catch (e) { sessionLog({ kind: "error", where: "saveSettings", message: String(e) }); /* keep the settings in memory */ }
   try { if (removeOldFingersDriver()) sessionLog({ kind: "old-fingers-driver-removed" }); } catch (_) { /* next start */ }
   syncLogger();
+  syncCable();   // left on by a crash or a reboot: off again unless a headset connects
   audioDevices().catch(() => {});   // ready when the window asks for its first state
   processes().then((p) => { service.steamvrRunning = p.has("vrserver.exe"); syncEngine(); }).catch(() => {});
   const win = new BrowserWindow({
@@ -1218,6 +1252,6 @@ app.on("before-quit", (e) => {
   if (control) { control.stop(); control = null; }
   writeSession(null);
   // The logger closes its current session before exiting; only stopped if NewLink started it.
-  Promise.allSettled([logger.stop(), routerPort, hotspot.set(false)]).finally(() => app.quit());
+  Promise.allSettled([logger.stop(), routerPort, hotspot.set(false), cable && !keepCable && cable.release()]).finally(() => app.quit());
 });
 app.on("window-all-closed", () => app.quit());

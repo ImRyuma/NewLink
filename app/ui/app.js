@@ -128,10 +128,17 @@
   // played on an output device picked by hand.
   function micRows() {
     const a = state.audio || {};
+    const onDemand = () => {
+      const r = toggle("engine.cableOnDemand", t("app.engine.mic.onDemand"), t("app.engine.mic.onDemand.desc"));
+      r.querySelector("input").checked = get("engine.cableOnDemand") !== false;   // on unless turned off
+      return r;
+    };
     const rows = [toggle("engine.micAuto", t("app.engine.mic.auto"), t("app.engine.mic.auto.desc"))];
     rows[0].querySelector("input").checked = get("engine.micAuto") !== false;  // on unless turned off
     if (get("engine.micAuto") !== false) {
+      if (a.cableDisabled) rows.push(onDemand());
       if (a.cable) rows.push(row(t("app.engine.mic"), t(a.voicemeeter ? "app.engine.mic.found.voicemeeter" : "app.engine.mic.found", { cable: a.cable, mic: a.mic })));
+      else if (a.cableDisabled) rows.push(row(t("app.engine.mic"), t(a.cableFailed ? "app.engine.mic.onDemand.failed" : "app.engine.mic.disabled")));
       else {
         const b = el("button", "btn subtle", t("app.engine.mic.download"));
         b.type = "button";
@@ -146,6 +153,7 @@
     const pick = select("engine.micDevice", options, t("app.engine.mic.device"), t("app.engine.mic.device.desc"));
     pick.querySelector(".dd").value = cur;  // "" (never chosen) shows as Off
     rows.push(pick);
+    if (a.cableDisabled && cur.includes("VB-Audio Virtual Cable")) rows.push(onDemand());
     return rows;
   }
 
@@ -637,7 +645,7 @@
     const pct = (v) => v + " %";
     // No microphone on the PC (no virtual cable found, or turned off by hand): its volume does nothing.
     const auto = get("engine.micAuto") !== false;
-    const micOff = auto ? !(state.audio || {}).cable : (get("engine.micDevice") || "off") === "off";
+    const micOff = auto ? !(state.audio || {}).cable && !((state.audio || {}).cableDisabled && get("engine.cableOnDemand") !== false) : (get("engine.micDevice") || "off") === "off";
     const micVol = slider("audio.micVolume", 0, 200, 5, pct, t("app.audio.micVolume"), t("app.audio.micVolume.desc"), { fallback: 100 });
     if (micOff) { micVol.style.opacity = ".45"; micVol.style.pointerEvents = "none"; }
     panel.append(...[

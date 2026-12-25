@@ -44,7 +44,7 @@ foreach ($t in $Targets) {
       $libs = "d3d11.lib d3d12.lib dxgi.lib mfplat.lib mfuuid.lib mf.lib ole32.lib oleaut32.lib windowscodecs.lib"; $extra = "/I`"$(Join-Path $repo 'third_party/nvenc')`""
     }
     "newlink_desktop" {
-      $srcs = @("desktop\desktop.cpp", "desktop\runtime_stream.cpp", "src\encoder_mf.cpp", "src\encoder_nvenc.cpp", "src\audio.cpp", "src\newlink_link.cpp") | ForEach-Object { "`"$(Join-Path $here $_)`"" }
+      $srcs = @("desktop\desktop.cpp", "desktop\runtime_stream.cpp", "desktop\cable_switch.cpp", "src\encoder_mf.cpp", "src\encoder_nvenc.cpp", "src\audio.cpp", "src\newlink_link.cpp") | ForEach-Object { "`"$(Join-Path $here $_)`"" }
       $libs = "ws2_32.lib d3d11.lib dxgi.lib mfplat.lib mfuuid.lib mf.lib ole32.lib oleaut32.lib user32.lib gdi32.lib winmm.lib"; $extra = "/I`"$(Join-Path $repo 'third_party/nvenc')`""
     }
     "compositor_test" {
