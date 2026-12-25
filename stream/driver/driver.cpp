@@ -756,7 +756,7 @@ ButtonBits AppButtonBits() {
 
 // ---------------------------------------------------------------------------------------------------------------
 // Body trackers: SteamVR trackers on body points, placed on the joints of the skeleton the headset computes from its
-// motion trackers (XR_BD_body_tracking, nlp::Body). Each point the user picked in NewLink is one tracker with the
+// motion trackers (XR_BD_body_tracking, nlp::Body), or Meta's body tracking on a Quest. Each point the user picked in NewLink is one tracker with the
 // SteamVR role VRChat and other apps use for it.
 struct BodyPoint {
   const char* name;     // NewLink's setting name (bodyPoints.<name>), sent as driver_newlink.bodyTrackers
@@ -787,9 +787,12 @@ class BodyTracker : public ITrackedDeviceServerDriver {
   EVRInitError Activate(uint32_t id) override {
     id_ = id;
     PropertyContainerHandle_t c = VRProperties()->TrackedDeviceToPropertyContainer(id);
-    VRProperties()->SetStringProperty(c, Prop_ModelNumber_String, "PICO Motion Tracker");
-    VRProperties()->SetStringProperty(c, Prop_ManufacturerName_String, "PICO");
-    VRProperties()->SetStringProperty(c, Prop_TrackingSystemName_String, kFamilies[kPico].tracking_system);   // PICO's
+    // The headset's tracking system, as its controllers and hands (Space Calibrator). The serial numbers keep their
+    // "PICO-" on every headset: SteamVR and apps remember the trackers' roles by them.
+    const Family f = FamilyOf(LastModel());
+    VRProperties()->SetStringProperty(c, Prop_ModelNumber_String, f == kPico ? "PICO Motion Tracker" : "NewLink body tracker");
+    VRProperties()->SetStringProperty(c, Prop_ManufacturerName_String, kFamilies[f].manufacturer);
+    VRProperties()->SetStringProperty(c, Prop_TrackingSystemName_String, kFamilies[f].tracking_system);
     // Its own input profile, with no buttons and no priority: with the Vive Tracker's (priority 6, the only profile
     // that has one), SteamVR's binding window for an app picked "Vive Tracker (Chest)" over the controllers.
     VRProperties()->SetStringProperty(c, Prop_ControllerType_String, "newlink_body_tracker");
