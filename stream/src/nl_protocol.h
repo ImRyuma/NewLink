@@ -81,6 +81,10 @@ enum Button : uint32_t {
   kBtnStickTouch = 1u << 5,
   kBtnTriggerClick = 1u << 6,  // trigger value above 0.75
   kBtnGripClick = 1u << 7,     // squeeze value above 0.75
+  // Capacitive touch, on the controllers that have it (older PCs ignore these bits).
+  kBtnATouch = 1u << 8,        // A or X
+  kBtnBTouch = 1u << 9,        // B or Y
+  kBtnThumbrestTouch = 1u << 10,
 };
 
 #pragma pack(push, 1)

@@ -513,7 +513,8 @@ class App {
   XrPath hand_path_[2] = {};
   XrAction a_grip_pose_ = XR_NULL_HANDLE, a_aim_pose_ = XR_NULL_HANDLE, a_trigger_ = XR_NULL_HANDLE,
            a_squeeze_ = XR_NULL_HANDLE, a_stick_ = XR_NULL_HANDLE, a_stick_click_ = XR_NULL_HANDLE,
-           a_stick_touch_ = XR_NULL_HANDLE, a_trigger_touch_ = XR_NULL_HANDLE, a_btn_a_ = XR_NULL_HANDLE,
+           a_stick_touch_ = XR_NULL_HANDLE, a_trigger_touch_ = XR_NULL_HANDLE, a_btn_a_touch_ = XR_NULL_HANDLE,
+           a_btn_b_touch_ = XR_NULL_HANDLE, a_thumbrest_touch_ = XR_NULL_HANDLE, a_btn_a_ = XR_NULL_HANDLE,
            a_btn_b_ = XR_NULL_HANDLE, a_menu_ = XR_NULL_HANDLE, a_haptic_ = XR_NULL_HANDLE;
   XrSpace grip_space_[2] = {}, aim_space_[2] = {};
   // Eye gaze (XR_EXT_eye_gaze_interaction), for the foveated encoding: sent while the PC asks (kTrackGaze). Kept in an
@@ -892,10 +893,13 @@ void App::InitActions() {
   make(&a_trigger_touch_, "trigger_touch", XR_ACTION_TYPE_BOOLEAN_INPUT);
   make(&a_btn_a_, "button_a", XR_ACTION_TYPE_BOOLEAN_INPUT);
   make(&a_btn_b_, "button_b", XR_ACTION_TYPE_BOOLEAN_INPUT);
+  make(&a_btn_a_touch_, "button_a_touch", XR_ACTION_TYPE_BOOLEAN_INPUT);
+  make(&a_btn_b_touch_, "button_b_touch", XR_ACTION_TYPE_BOOLEAN_INPUT);
+  make(&a_thumbrest_touch_, "thumbrest_touch", XR_ACTION_TYPE_BOOLEAN_INPUT);
   make(&a_menu_, "menu", XR_ACTION_TYPE_BOOLEAN_INPUT);
   make(&a_haptic_, "haptic", XR_ACTION_TYPE_VIBRATION_OUTPUT);
 
-  auto suggest = [&](const char* profile, bool menu_right) {
+  auto suggest = [&](const nlv::ControllerProfile& profile, bool touch) {
     std::vector<XrActionSuggestedBinding> b;
     auto add = [&](XrAction a, const char* path) {
       XrPath p;
@@ -914,19 +918,27 @@ void App::InitActions() {
       add(a_stick_touch_, (u + "/input/thumbstick/touch").c_str());
       add(a_btn_a_, (u + (left ? "/input/x/click" : "/input/a/click")).c_str());
       add(a_btn_b_, (u + (left ? "/input/y/click" : "/input/b/click")).c_str());
-      if (left || menu_right) add(a_menu_, (u + "/input/menu/click").c_str());
+      if (touch && profile.button_touch) {
+        add(a_btn_a_touch_, (u + (left ? "/input/x/touch" : "/input/a/touch")).c_str());
+        add(a_btn_b_touch_, (u + (left ? "/input/y/touch" : "/input/b/touch")).c_str());
+      }
+      if (touch && profile.thumbrest_touch) add(a_thumbrest_touch_, (u + "/input/thumbrest/touch").c_str());
+      if (left || profile.menu_right) add(a_menu_, (u + "/input/menu/click").c_str());
       add(a_haptic_, (u + "/output/haptic").c_str());
     }
     XrPath pp;
-    xrStringToPath(instance_, profile, &pp);
+    xrStringToPath(instance_, profile.path, &pp);
     XrInteractionProfileSuggestedBinding sb{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
     sb.interactionProfile = pp;
     sb.countSuggestedBindings = uint32_t(b.size());
     sb.suggestedBindings = b.data();
     XrResult r = xrSuggestInteractionProfileBindings(instance_, &sb);
-    LOGI("bindings for %s: %d", profile, int(r));
+    LOGI("bindings for %s%s: %d", profile.path, touch ? "" : " without button and thumb rest touch", int(r));
+    return XR_SUCCEEDED(r);
   };
-  for (const auto& p : nlv::ControllerProfiles(xr_)) suggest(p.path, p.menu_right);
+  // A runtime refuses the whole list for one path it does not know: then without the touch paths.
+  for (const auto& p : nlv::ControllerProfiles(xr_))
+    if (!suggest(p, true)) suggest(p, false);
   const bool gaze_wanted = has_eye_gaze_ && access(GazeFile().c_str(), F_OK) == 0;
   LOGI("eye gaze action: %s", gaze_wanted ? "made (foveated encoder)" : has_eye_gaze_ ? "not made (foveated encoder off)" : "unavailable");
   XrActionSetCreateInfo gsi{XR_TYPE_ACTION_SET_CREATE_INFO};
@@ -1626,6 +1638,9 @@ nlp::Tracking App::ReadTracking(XrTime target, XrTime display, const XrSpaceLoca
       if (b(a_stick_click_)) c.buttons |= nlp::kBtnStickClick;
       if (b(a_stick_touch_)) c.buttons |= nlp::kBtnStickTouch;
       if (b(a_trigger_touch_)) c.buttons |= nlp::kBtnTriggerTouch;
+      if (b(a_btn_a_touch_)) c.buttons |= nlp::kBtnATouch;
+      if (b(a_btn_b_touch_)) c.buttons |= nlp::kBtnBTouch;
+      if (b(a_thumbrest_touch_)) c.buttons |= nlp::kBtnThumbrestTouch;
       if (c.trigger > 0.75f) c.buttons |= nlp::kBtnTriggerClick;
       if (c.grip > 0.75f) c.buttons |= nlp::kBtnGripClick;
       XrSpaceVelocity v{XR_TYPE_SPACE_VELOCITY};

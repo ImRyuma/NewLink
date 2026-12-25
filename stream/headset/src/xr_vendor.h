@@ -61,10 +61,13 @@ XrSupport PickExtensions(const std::vector<XrExtensionProperties>& exts, std::ve
 
 // A controller interaction profile to suggest bindings for. Every profile here has the same inputs (grip and aim
 // poses, trigger, squeeze, thumbstick, A/B/X/Y); menu_right says whether the right controller has a menu button that
-// apps may bind (on most, the right one is the reserved system button).
+// apps may bind (on most, the right one is the reserved system button). button_touch and thumbrest_touch: the profile
+// defines .../a/touch (b, x, y) and .../thumbrest/touch; a path it does not define makes the runtime refuse them all.
 struct ControllerProfile {
   const char* path;
   bool menu_right;
+  bool button_touch;
+  bool thumbrest_touch;
 };
 
 // The profiles the runtime can use, most specific first. The Oculus Touch profile is always included: most runtimes
