@@ -372,6 +372,8 @@
   "app.audio.source.count": "{n} sorties",
   "app.audio.source.outputs": "Sorties",
   "app.audio.source.pick.desc": "Les sorties activées sont mélangées",
+  "app.audio.source.isMic": "Cette sortie sert déjà à votre micro",
+  "app.audio.source.isMic.desc": "NewLink joue le micro du casque sur « {name} », donc son contenu ne peut pas aller dans le casque : vous vous entendriez. Si c'est la seule sortie choisie, NewLink prend le choix automatique. Dans vos jeux ou dans Windows, envoyez le son vers une autre sortie, ou envoyez le micro dans un autre câble virtuel.",
   "app.audio.source.now": "Envoyé en ce moment",
   "app.audio.source.idle": "Rien (affiché pendant que SteamVR tourne). La sortie qui joue le micro du casque n'est jamais envoyée, sinon vous vous entendriez : si c'est la sortie par défaut de Windows, choisissez-y plutôt vos haut-parleurs ou votre casque audio.",
   "app.audio.mic.title": "Micro du casque",
