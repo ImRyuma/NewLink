@@ -225,6 +225,42 @@ function restoreLegacy(st, backup) {
 }
 
 /**
+ * Makes the input profile of Quest controllers with their extra sensors and motors (setting game.touchExtraInputs):
+ * SteamVR's own Touch profile, unchanged, plus one input per sensor. The controller type stays oculus_touch, the key
+ * SteamVR finds bindings by, so games keep theirs. Made on this PC from the SteamVR installed, so it follows its updates.
+ * Without that file there is no profile, and the driver keeps SteamVR's own. Returns true when it was made.
+ */
+function installTouchProfile(steamvr, target) {
+  const dir = path.join(target, "resources", "input"), out = path.join(dir, "newlink_touch_profile.json");
+  try {
+    const from = path.join(steamvr, "drivers", "oculus", "resources", "input");
+    const profile = JSON.parse(fs.readFileSync(path.join(from, "touch_profile.json"), "utf8").replace(/^\uFEFF/, ""));
+    if (profile.controller_type !== "oculus_touch" || !profile.input_source) throw new Error("not the Touch profile");
+    const add = (name, type, point, order) => {
+      profile.input_source[name] = Object.assign({ type, binding_image_point: point }, type === "trigger" ? { value: true, order } : {});
+    };
+    add("/input/thumbrest_force", "trigger", [70, 65], 20);
+    add("/input/trigger_force", "trigger", [22, 85], 21);
+    add("/input/trigger_curl", "trigger", [22, 85], 22);
+    add("/input/trigger_slide", "trigger", [22, 85], 23);
+    add("/input/stylus", "trigger", [11, 150], 24);
+    add("/output/haptic_trigger", "vibration", [22, 85]);
+    add("/output/haptic_thumb", "vibration", [70, 65]);
+    // Binding files named by a profile are looked for next to it (SteamVR's dashboard has one for Touch).
+    fs.mkdirSync(dir, { recursive: true });
+    for (const b of profile.default_bindings || []) {
+      const name = String(b.binding_url || "");
+      if (/^[\w.-]+\.json$/.test(name)) fs.copyFileSync(path.join(from, name), path.join(dir, name));
+    }
+    writeJson(out, profile, 2);
+    return true;
+  } catch (_) {
+    try { fs.rmSync(out, { force: true }); } catch (_2) { /* in use */ }
+    return false;
+  }
+}
+
+/**
  * Installs NewLink's driver in SteamVR (on) or removes it and puts SteamVR's settings back (off).
  * @param {boolean} on
  * @param {object} o {source: folder of the built driver; vrpaths, settings, target, backup: paths overridable for tests;
@@ -276,6 +312,7 @@ function applyEngine(on, o = {}) {
   if (!o.source || !fs.existsSync(path.join(o.source, "driver.vrdrivermanifest")))
     return { ok: false, reason: "driver-missing", active: false, changed: false };
   copyTree(o.source, target);
+  installTouchProfile((vp.runtime || [])[0], target);
   let changed = false;
   if (!present) { vp.external_drivers = list.concat([target.replace(/\\/g, "/")]); writeJson(vpFile, vp, "\t"); changed = true; }
   if (!backup) {
@@ -312,7 +349,7 @@ function applyEngine(on, o = {}) {
 const NEWLINK_KEYS = ["game.resolution", "game.bitrate", "game.adaptiveBitrate", "game.frameSync", "game.foveated", "game.foveaPreset", "game.foveaSize", "game.foveaQuality", "game.codec", "game.tenBit", "game.sharpenRate",
   "game.edgeCompression", "game.colorMode", "game.saturation", "game.superResolutionMode", "audio.headsetVolume", "audio.micVolume", "audio.micDenoise",
   "audio.micEnabled", "audio.micBoostFix", "audio.source", "game.handTracking", "game.handSmoothing", "game.handSeparateRing",
-  "lab.faceTrackingMode", "lab.bodyTracking", "bodyPoints"];
+  "game.touchExtraInputs", "lab.faceTrackingMode", "lab.bodyTracking", "bodyPoints"];
 
 /**
  * The driver_newlink values that follow the streaming tab: per-eye render size from the resolution preset, the
@@ -460,6 +497,7 @@ function newlinkTrackingSettings(settings = {}) {
     handTracking: game.handTracking ? 1 : 0,   // controllers put down become the tracked hands
     handSmoothing: smoothing(game.handSmoothing),   // 0..100 %, applied at once
     handSeparateRing: game.handSeparateRing === false ? 0 : 1,   // on unless turned off, applied at once
+    touchExtraInputs: game.touchExtraInputs ? 1 : 0,   // Quest controllers' own sensors and motors, at SteamVR's start
     faceTracking: [1, 2, 4].includes(mode) ? mode : 0,
     faceProtocol: 1,
     bodyTrackers: lab.bodyTracking ? BODY_POINTS.filter((p) => points[p]).join(",") : "",
@@ -534,5 +572,5 @@ function removeOldFingersDriver(o = {}) {
 
 module.exports = {
   writeDriverSettings, writeSession, readDriverActive, requestSteamVRQuit, parseKeyValues, driverSettingsFile, sessionFile, driverStatusFile,
-  removeOldFingersDriver, applyEngine, driverState, readDriverState, installDir, backupFile, NAME, NEWLINK_KEYS, LIVE_KEYS, LIVE_DRIVER_KEYS, newlinkStreamSettings, warpEncodeSize, newlinkAudioSettings, newlinkTrackingSettings, setStreamStopped, writeStreamLive, readHeadsetAudio,
+  removeOldFingersDriver, installTouchProfile, applyEngine, driverState, readDriverState, installDir, backupFile, NAME, NEWLINK_KEYS, LIVE_KEYS, LIVE_DRIVER_KEYS, newlinkStreamSettings, warpEncodeSize, newlinkAudioSettings, newlinkTrackingSettings, setStreamStopped, writeStreamLive, readHeadsetAudio,
 };

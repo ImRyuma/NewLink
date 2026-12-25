@@ -241,6 +241,9 @@ struct FamilyInfo {
 // the profile falls back to each game's Touch bindings.
 // Quest: the Touch render models and input profile of SteamVR's own Oculus driver, which ship with SteamVR; games
 // have bindings for them. The controller poses are already in the Touch frame (GripToTouchPose, server.cpp).
+// With the setting touchExtraInputs, Quest controllers use kTouchExtrasProfile instead, which the PC app makes from
+// SteamVR's own Touch profile (engine.js, installTouchProfile): SteamVR finds a game's bindings by controller type, which
+// stays oculus_touch, and the sensors and motors of Touch Pro and Touch Plus come on top as inputs of their own.
 // VIVE (Focus 3, XR Elite, Focus Vision: one controller for all three): its buttons are laid out like Touch, so it
 // uses the Touch controller type and input profile, and games' Touch bindings apply. The render models are the Focus 3
 // ones SteamVR ships in its Steam Link driver (vrlink), drawn in the same frame as its Touch models. The grip offset
@@ -253,6 +256,7 @@ constexpr FamilyInfo kFamilies[kFamilyCount] = {
     {"VIVE-HMD", "VIVE", "vive", {"VIVE-HandLeft", "VIVE-HandRight"}, {"VIVE-Left", "VIVE-Right"}, "HTC", "oculus_touch",
      "{oculus}/input/touch_profile.json"},
 };
+constexpr char kTouchExtrasProfile[] = "{newlink}/input/newlink_touch_profile.json";
 const char* const kFamilyNames[kFamilyCount] = {"PICO", "Quest", "VIVE"};
 
 Family FamilyOf(const std::string& model) {
@@ -858,7 +862,11 @@ class Controller : public ITrackedDeviceServerDriver {
     const FamilyInfo& f = kFamilies[family_];
     VRProperties()->SetStringProperty(c, Prop_ManufacturerName_String, f.manufacturer);
     VRProperties()->SetStringProperty(c, Prop_ControllerType_String, f.controller_type);
-    VRProperties()->SetStringProperty(c, Prop_InputProfilePath_String, f.input_profile);
+    // The hand devices share the controllers' type, so their profile too.
+    // Not there (the app could not read SteamVR's own Touch profile): SteamVR's, as without the setting.
+    const bool extras = family_ == kQuest && SettingInt("touchExtraInputs", 0) != 0 &&
+                        VRResources()->LoadSharedResource(kTouchExtrasProfile, nullptr, 0) > 0;
+    VRProperties()->SetStringProperty(c, Prop_InputProfilePath_String, extras ? kTouchExtrasProfile : f.input_profile);
     VRProperties()->SetStringProperty(c, Prop_TrackingSystemName_String, f.tracking_system);   // its headset's
     std::string model;
     {
@@ -893,6 +901,16 @@ class Controller : public ITrackedDeviceServerDriver {
                                 left ? "/skeleton/hand/left" : "/skeleton/hand/right", "/pose/raw",
                                 hand_ ? VRSkeletalTracking_Full : VRSkeletalTracking_Partial, nullptr, 0, &h_.skeleton);
     in->CreateHapticComponent(c, "/output/haptic", &h_.haptic);
+    if (extras && !hand_) {
+      sc("/input/thumbrest_force/value", &h_.thumbrest_force, VRScalarUnits_NormalizedOneSided);
+      sc("/input/stylus/value", &h_.stylus_force, VRScalarUnits_NormalizedOneSided);
+      sc("/input/trigger_force/value", &h_.trigger_force, VRScalarUnits_NormalizedOneSided);
+      sc("/input/trigger_curl/value", &h_.trigger_curl, VRScalarUnits_NormalizedOneSided);
+      sc("/input/trigger_slide/value", &h_.trigger_slide, VRScalarUnits_NormalizedOneSided);
+      in->CreateHapticComponent(c, "/output/haptic_trigger", &h_.haptic_trigger);
+      in->CreateHapticComponent(c, "/output/haptic_thumb", &h_.haptic_thumb);
+      extras_ = true;
+    }
     // Only now: the tracking thread (Update) uses the input components as soon as the id is set. A controller added
     // while SteamVR runs (another headset's, see Family) is activated while that thread already runs.
     id_ = id;
@@ -964,6 +982,7 @@ class Controller : public ITrackedDeviceServerDriver {
     d->UpdateScalarComponent(h_.trigger, in.trigger, 0);
     d->UpdateScalarComponent(h_.grip, in.grip, 0);
     d->UpdateBooleanComponent(h_.grip_touch, in.grip > 0.1f, 0);
+    if (extras_) UpdateExtras(s_->extra_input(side_));
     // Fingers from the controller: thumb down when it touches a button or the stick, index from the trigger (a
     // little bent when only resting on it), the other three from the grip.
     if (h_.skeleton != k_ulInvalidInputComponentHandle) {
@@ -990,7 +1009,17 @@ class Controller : public ITrackedDeviceServerDriver {
                                        h_.trigger_click, h_.trigger_touch, h_.grip_touch})
       d->UpdateBooleanComponent(b, false, 0);
     for (VRInputComponentHandle_t sc : {h_.stick_x, h_.stick_y, h_.trigger, h_.grip}) d->UpdateScalarComponent(sc, 0, 0);
+    if (extras_) UpdateExtras({});
     released_ = true;
+  }
+
+  void UpdateExtras(const nlp::ExtraHand& e) {
+    auto* d = VRDriverInput();
+    d->UpdateScalarComponent(h_.thumbrest_force, e.thumbrest_force, 0);
+    d->UpdateScalarComponent(h_.stylus_force, e.stylus_force, 0);
+    d->UpdateScalarComponent(h_.trigger_force, e.trigger_force, 0);
+    d->UpdateScalarComponent(h_.trigger_curl, e.trigger_curl, 0);
+    d->UpdateScalarComponent(h_.trigger_slide, e.trigger_slide, 0);
   }
 
   void UpdateHand(const TrackedPose& device) {
@@ -1019,7 +1048,10 @@ class Controller : public ITrackedDeviceServerDriver {
   }
 
   void OnHaptic(VRInputComponentHandle_t h, float duration, float frequency, float amplitude) {
-    if (h == h_.haptic) s_->Haptic(side_, amplitude, duration > 0 ? duration : 0.01f, frequency);
+    if (duration <= 0) duration = 0.01f;
+    if (h == h_.haptic) s_->Haptic(side_, amplitude, duration, frequency);
+    else if (extras_ && h == h_.haptic_trigger) s_->LocalHaptic(side_, nlp::kMotorTrigger, amplitude, duration, frequency);
+    else if (extras_ && h == h_.haptic_thumb) s_->LocalHaptic(side_, nlp::kMotorThumb, amplitude, duration, frequency);
   }
   uint32_t id() const { return id_; }
 
@@ -1037,6 +1069,7 @@ class Controller : public ITrackedDeviceServerDriver {
   const std::atomic<int>* active_;      // the family connected now (Provider)
   int side_;
   bool hand_;
+  bool extras_ = false;        // has the components of kTouchExtrasProfile
   bool released_ = false;      // disconnected with every button let go
   uint64_t back_ms_ = 0;       // when the controller came back from its hand
   std::atomic<uint32_t> id_{k_unTrackedDeviceIndexInvalid};
@@ -1046,6 +1079,7 @@ class Controller : public ITrackedDeviceServerDriver {
   struct {
     VRInputComponentHandle_t ax, ax_touch, by, by_touch, menu, stick_click, stick_touch, stick_x, stick_y, trigger_click,
         trigger_touch, trigger, grip, grip_touch, haptic;
+    VRInputComponentHandle_t thumbrest_force, stylus_force, trigger_force, trigger_curl, trigger_slide, haptic_trigger, haptic_thumb;
     VRInputComponentHandle_t skeleton = k_ulInvalidInputComponentHandle;
   } h_{};
 };

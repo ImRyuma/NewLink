@@ -49,6 +49,28 @@ module.exports = [
     applyEngine(true, s);
     assert.ok(!fs.existsSync(path.join(dst, "b_ready.b4bfb144.png")));
   }],
+  ["makes the Quest controllers' extended profile from SteamVR's own Touch profile", () => {
+    const s = sandbox({});
+    const steamvr = path.join(path.dirname(s.source), "SteamVR"), from = path.join(steamvr, "drivers", "oculus", "resources", "input");
+    const made = path.join(s.target, "resources", "input", "newlink_touch_profile.json");
+    const own = { controller_type: "oculus_touch", input_source: { "/input/trigger": { type: "trigger", value: true }, "/output/haptic": { type: "vibration" } },
+      default_bindings: [{ app_key: "openvr.component.vrcompositor", binding_url: "dash.json" }] };
+    fs.mkdirSync(from, { recursive: true });
+    fs.writeFileSync(path.join(from, "touch_profile.json"), JSON.stringify(own));
+    fs.writeFileSync(path.join(from, "dash.json"), "{}");
+    fs.writeFileSync(s.vrpaths, JSON.stringify(Object.assign(read(s.vrpaths), { runtime: [steamvr] })));
+    applyEngine(true, s);
+    const p = read(made);
+    assert.strictEqual(p.controller_type, "oculus_touch", "games' bindings are found by this type");
+    for (const k of Object.keys(own.input_source)) assert.deepStrictEqual(p.input_source[k], own.input_source[k], k + " unchanged");
+    assert.deepStrictEqual(p.default_bindings, own.default_bindings);
+    assert.ok(fs.existsSync(path.join(path.dirname(made), "dash.json")), "the dashboard's bindings are next to it");
+    assert.strictEqual(p.input_source["/input/trigger_force"].value, true);
+    assert.strictEqual(p.input_source["/output/haptic_thumb"].type, "vibration");
+    fs.rmSync(path.join(from, "touch_profile.json"));   // unreadable: no profile, the driver keeps SteamVR's
+    applyEngine(true, s);
+    assert.ok(!fs.existsSync(made));
+  }],
   ["installing registers the driver and leaves the other HMD drivers alone", () => {
     const s = sandbox({ steamvr: { ipd: 0.063 }, driver_pico: { enable: true } });
     const r = applyEngine(true, s);
@@ -255,11 +277,11 @@ module.exports = [
   }],
   ["turns the tracking tab into the NewLink driver's face and body settings", () => {
     const { newlinkTrackingSettings } = require("../src/service/engine.js");
-    assert.deepStrictEqual(newlinkTrackingSettings({}), { handTracking: 0, handSmoothing: 30, handSeparateRing: 1, faceTracking: 0, faceProtocol: 1, bodyTrackers: "" });
+    assert.deepStrictEqual(newlinkTrackingSettings({}), { handTracking: 0, handSmoothing: 30, handSeparateRing: 1, touchExtraInputs: 0, faceTracking: 0, faceProtocol: 1, bodyTrackers: "" });
     assert.deepStrictEqual(newlinkTrackingSettings({
       lab: { faceTrackingMode: 4, faceTrackingTransferProtocol: 2, bodyTracking: true },
       bodyPoints: { ankles: true, waist: true, knees: false },
-    }), { handTracking: 0, handSmoothing: 30, handSeparateRing: 1, faceTracking: 4, faceProtocol: 1, bodyTrackers: "waist,ankles" });
+    }), { handTracking: 0, handSmoothing: 30, handSeparateRing: 1, touchExtraInputs: 0, faceTracking: 4, faceProtocol: 1, bodyTrackers: "waist,ankles" });
     assert.strictEqual(newlinkTrackingSettings({ lab: { faceTrackingMode: 2 } }).faceTracking, 2, "eyes only");
     assert.strictEqual(newlinkTrackingSettings({ lab: { faceTrackingMode: 3 } }).faceTracking, 0, "unknown mode");
     assert.strictEqual(newlinkTrackingSettings({ game: { handTracking: true } }).handTracking, 1, "hand tracking on");

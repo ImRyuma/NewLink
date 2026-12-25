@@ -696,6 +696,10 @@
           r.querySelector("input").checked = get("game.handSeparateRing") !== false;   // on unless turned off
           return r;
         })() : null,
+        // Touch Pro (Quest Pro) and Touch Plus (Quest 3, 3S): only when the headset's app reports it can read them.
+        ((viewedCaps() || {}).features || []).includes("touchExtraInputs")
+          ? toggle("game.touchExtraInputs", t("app.tracking.touchExtras"), t("app.tracking.touchExtras.desc"))
+          : null,
       ]),
     ].filter(Boolean));
     const note = el("p", "note", t("app.tracking.newlink.note"));

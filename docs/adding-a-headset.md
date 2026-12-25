@@ -11,7 +11,8 @@ headset touches. Most steps are a table entry, not new code.
 - **Controllers**: `src/xr_vendor.cpp`, `ControllerProfiles()`. Add the controller's OpenXR interaction profile,
   guarded by its extension. Every profile gets the same bindings (grip and aim poses, trigger value and touch, squeeze,
   thumbstick with click and touch, A/B/X/Y, menu, haptics). If the new controller lacks one of these paths, the
-  runtime rejects the whole profile (`bindings for ...: -<error>` in the log): give it its own binding list.
+  runtime rejects the whole profile (`bindings for ...: -<error>` in the log): give it its own binding list. Sensors and
+  motors only some controllers have are in `src/touch_extras.h`.
 - **Controller models** (drawn in NewLink's own world: PC list, home screen, desktop, menu): `ControllerModel()`
   (`src/main.cpp`) picks a mesh and its texture in `assets/controllers`, made from the WebXR Input Profiles by
   `stream/tools/convert_webxr_controllers.py --headset` (add the profile to `HEADSET_PROFILES`; needs `etc1tool` from

@@ -185,6 +185,9 @@ class StreamServer {
   bool SubmitFrame(const FrameLayer* layers, int count, const TrackedPose& render_pose);
 
   void Haptic(int side, float amplitude, float duration_s, float frequency);
+  // Touch Pro's own motors, and the sensors of Touch Pro and Touch Plus (all zero without them).
+  void LocalHaptic(int side, nlp::HapticMotor motor, float amplitude, float duration_s, float frequency);
+  nlp::ExtraHand extra_input(int side) const;
 
   // The SteamVR vsync follows the headset's frames (frameSync, changed live).
   bool frame_sync() const { return frame_sync_; }
@@ -260,6 +263,7 @@ class StreamServer {
   uintptr_t face_socket_ = ~uintptr_t(0);              // UDP socket to VRCFaceTracking (INVALID_SOCKET: none yet)
   void SendFace(const uint8_t* d, size_t n);
   ControllerInput input_[2];
+  nlp::ExtraHand extra_[2]{};
   Fov fov_[2];
   Fov render_fov_[2];
   bool render_fov_set_ = false;

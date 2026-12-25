@@ -127,7 +127,7 @@ class RuntimeStream {
   bool have_info_ = false;
   std::atomic<bool> connected_{false}, key_{true}, resend_{false}, pico_{false};
   uint32_t tracking_ = 0;   // TrackingFlags asked from the headset (what the game wants)
-  uint32_t audio_seq_ = 0, haptic_seq_[2] = {};
+  uint32_t audio_seq_ = 0, haptic_seq_[2] = {}, local_haptic_seq_[2][nlp::kMotorCount] = {};
   std::atomic<int> fps_{90};
   // From the headset's statistics (OnStats).
   newlink::QueueDrain drain_;
@@ -208,6 +208,8 @@ bool RuntimeStream::CreateShared() {
   sh_->connected.store(0);
   sh_->server_alive.store(GetTickCount64());
   for (int i = 0; i < 2; i++) haptic_seq_[i] = sh_->haptics[i].seq.load();
+  for (int i = 0; i < 2; i++)
+    for (int m = 0; m < nlp::kMotorCount; m++) local_haptic_seq_[i][m] = sh_->local_haptics[i][m].seq.load();
   last_frame_ = nlr::LatestFrame(sh_->latest.load());
   return true;
 }
@@ -315,6 +317,13 @@ void RuntimeStream::OnMessage(uint8_t type, const uint8_t* data, size_t size) {
         SetEvent(tracking_event_);
         std::lock_guard<std::mutex> l(live_mu_);
         arrivals_[arrival_++ % arrivals_.size()] = {t.time, at};
+      }
+      break;
+    case nlp::kExtraInputs:
+      if (size >= sizeof(nlp::ExtraInputs)) {
+        nlp::ExtraInputs x;
+        std::memcpy(&x, data, sizeof x);
+        sh_->extra.Write(x);
       }
       break;
     case nlp::kStats:
@@ -674,6 +683,15 @@ void RuntimeStream::ForwardHaptics() {
     haptic_seq_[side] = seq;
     if (connected_) link_.Send(nlp::kHaptics, &h, sizeof h);
   }
+  for (int side = 0; side < 2; side++)
+    for (int m = 0; m < nlp::kMotorCount; m++) {
+      const auto& slot = sh_->local_haptics[side][m];
+      const uint32_t seq = slot.seq.load(std::memory_order_acquire);
+      nlp::LocalHaptics h;
+      if (seq == local_haptic_seq_[side][m] || !slot.Read(&h)) continue;
+      local_haptic_seq_[side][m] = seq;
+      if (connected_) link_.Send(nlp::kLocalHaptics, &h, sizeof h);
+    }
 }
 
 int RuntimeStream::Run() {
@@ -690,8 +708,11 @@ int RuntimeStream::Run() {
   link_.on_message([this](uint8_t t, const uint8_t* d, size_t n) { OnMessage(t, d, n); });
   link_.on_connection([this](bool up) {
     connected_ = up;
-    if (!up) sh_->connected.store(0);
-    else resend_ = true;
+    if (up) resend_ = true;
+    else {
+      sh_->connected.store(0);
+      sh_->extra.Write({});   // the next headset may have other controllers
+    }
   });
   if (!link_.Start()) { Log("runtime: network unavailable"); return 1; }
   if (o_.audio != "off")

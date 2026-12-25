@@ -20,6 +20,7 @@ namespace newlink_openxr {
         bool IsConnected() const;
         bool GetHeadset(nlr::Headset* headset) const;
         bool GetTracking(nlp::Tracking* tracking) const;
+        bool GetExtraInputs(nlp::ExtraInputs* extra) const;
         bool GetHands(nlp::Hands* hands) const;
         bool GetGaze(nlp::Gaze* gaze) const;
         // Asks the server for hand joints or eye gaze (nlp::TrackingFlags; the headset sends them only when asked).
@@ -47,6 +48,8 @@ namespace newlink_openxr {
 
         // Starts (amplitude > 0) or stops a vibration of one controller.
         void SetVibration(int side, float amplitude, float durationSeconds, float frequency);
+        // Touch Pro's trigger or thumb motor (nlp::HapticMotor).
+        void SetLocalVibration(int side, uint8_t motor, float amplitude, float durationSeconds, float frequency);
 
       private:
         bool EnsureTextures(ID3D11Device* device, UINT size);

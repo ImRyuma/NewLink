@@ -89,6 +89,11 @@ namespace newlink_openxr {
         return Connected() && m_shared->tracking.Read(tracking);
     }
 
+    bool ServerLink::GetExtraInputs(nlp::ExtraInputs* extra) const {
+        std::shared_lock lock(m_mapMutex);
+        return Connected() && m_shared->extra.Read(extra);
+    }
+
     bool ServerLink::GetHands(nlp::Hands* hands) const {
         std::shared_lock lock(m_mapMutex);
         return Connected() && m_shared->hands.Read(hands);
@@ -122,6 +127,21 @@ namespace newlink_openxr {
         h.duration_s = durationSeconds;
         h.frequency = frequency;
         m_shared->haptics[side].Write(h);
+    }
+
+    void ServerLink::SetLocalVibration(
+        int side, uint8_t motor, float amplitude, float durationSeconds, float frequency) {
+        std::shared_lock lock(m_mapMutex);
+        if (!m_shared || side < 0 || side > 1 || motor >= nlp::kMotorCount) {
+            return;
+        }
+        nlp::LocalHaptics h{};
+        h.hand = uint8_t(side);
+        h.motor = motor;
+        h.amplitude = std::clamp(amplitude, 0.f, 1.f);
+        h.duration_s = durationSeconds;
+        h.frequency = frequency;
+        m_shared->local_haptics[side][motor].Write(h);
     }
 
     void ServerLink::ReleaseTextures() {

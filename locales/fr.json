@@ -99,6 +99,8 @@
   "app.tracking.hands.newlink.desc": "Posez les manettes : vos mains apparaissent dans SteamVR, avec leurs doigts ; reprenez-les et les manettes reviennent. Un pincement fait la gâchette, un poing la poignée. L'activer s'applique au prochain démarrage de SteamVR, le désactiver tout de suite.",
   "app.tracking.hands.smoothing": "Lissage des mains",
   "app.tracking.hands.smoothing.desc": "Calme le tremblement des mains suivies ; une main rapide est à peine retenue. Plus haut : plus stable, un peu plus lent. S'applique tout de suite.",
+  "app.tracking.touchExtras": "Capteurs supplémentaires des manettes dans SteamVR",
+  "app.tracking.touchExtras.desc": "Ajoute aux affectations de manettes de SteamVR ce que les Touch Pro (pression du repose-pouce et du stylet, vibration de la gâchette et du pouce) et les Touch Plus (pression de la gâchette) ont en plus, et la position de l'index sur la gâchette. Les jeux ne s'en servent pas d'eux-mêmes : affectez-les dans l'écran d'affectation de SteamVR. Vos affectations habituelles restent. S'applique au prochain démarrage de SteamVR.",
   "app.tracking.hands.ring": "Séparer l'annulaire de l'auriculaire",
   "app.tracking.hands.ring.desc": "Plier seulement le petit doigt (pour toucher le pouce) entraîne aussi l'annulaire : il est rouvert pour que les gestes les distinguent. Un poing reste tel quel. S'applique tout de suite.",
   "app.tracking.body.title": "Corps entier · PICO Motion Tracker",

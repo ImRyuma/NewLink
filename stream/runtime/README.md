@@ -44,7 +44,9 @@ game ── OpenXR ──> newlink-openxr.dll ──(shared memory + D3D11 share
   origin), so the game's body is under the player wherever they stand. Action spaces use the headset's aim pose, and its grip
   pose; PICO's is moved to where a Touch controller's would be, since games are told they have those.
 - **Inputs**: buttons, triggers, grips and sticks from the tracking sample, exposed as the Oculus Touch profile (the
-  VDXR mapping code still offers the other profiles' bindings). Haptics are forwarded as protocol pulses.
+  VDXR mapping code still offers the other profiles' bindings). Haptics are forwarded as protocol pulses. An OpenXR 1.1
+  game with bindings for `meta/touch_pro_controller` or `meta/touch_plus_controller` gets that profile when the headset
+  has these controllers, with their pressure and finger sensors and Touch Pro's trigger and thumb motors.
 - **Extensions**: `XR_KHR_D3D11_enable`, `XR_KHR_D3D12_enable`, `XR_KHR_vulkan_enable` and `enable2`,
   `XR_KHR_opengl_enable`, `XR_EXT_hand_tracking`, `XR_EXT_eye_gaze_interaction`, `XR_FB_display_refresh_rate` (the
   current rate only), `XR_EXT_local_floor`, `XR_KHR_composition_layer_depth` (accepted, unused), the time

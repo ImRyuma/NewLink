@@ -38,8 +38,8 @@ const KnownExtension kExtensions[] = {
     {"XR_FB_foveation", nlc::kFeatFoveationFb, nullptr},
     {"XR_FB_color_space", nlc::kFeatColorSpaceFb, &XrSupport::color_space},
     {"XR_META_local_dimming", nlc::kFeatLocalDimming, &XrSupport::local_dimming},
-    {"XR_META_touch_controller_plus", nlc::kFeatTouchPlus, &XrSupport::touch_plus},
-    {"XR_FB_touch_controller_pro", 0, &XrSupport::touch_pro},
+    {"XR_META_touch_controller_plus", nlc::kFeatTouchPlus | nlc::kFeatTouchExtraInputs, &XrSupport::touch_plus},
+    {"XR_FB_touch_controller_pro", nlc::kFeatTouchExtraInputs | nlc::kFeatLocalHaptics, &XrSupport::touch_pro},
     // HTC
     {"XR_HTC_facial_tracking", nlc::kFeatFaceTrackingHtc, nullptr},
     {"XR_HTC_vive_focus3_controller_interaction", 0, &XrSupport::focus3_controller},

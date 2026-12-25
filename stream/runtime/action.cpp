@@ -776,6 +776,8 @@ namespace newlink_openxr {
         // NewLink: from the headset's latest tracking sample.
         nlp::Tracking tracking{};
         const bool haveSample = m_server.GetTracking(&tracking);
+        nlp::ExtraInputs extra{};
+        m_server.GetExtraInputs(&extra);
         m_cachedInputState = {};
         m_cachedInputState.time = nowXrTime();
         for (uint32_t side = 0; side < xr::Side::Count; side++) {
@@ -797,6 +799,11 @@ namespace newlink_openxr {
                 set(m_cachedInputState.touches, left ? Input_LThumb : Input_RThumb, b & nlp::kBtnStickTouch);
                 m_cachedInputState.trigger[side] = controller.trigger;
                 m_cachedInputState.squeeze[side] = controller.grip;
+                m_cachedInputState.thumbrestForce[side] = extra.hand[side].thumbrest_force;
+                m_cachedInputState.stylusForce[side] = extra.hand[side].stylus_force;
+                m_cachedInputState.triggerForce[side] = extra.hand[side].trigger_force;
+                m_cachedInputState.triggerCurl[side] = extra.hand[side].trigger_curl;
+                m_cachedInputState.triggerSlide[side] = extra.hand[side].trigger_slide;
                 m_cachedInputState.thumbstick[side] = {controller.stick_x, controller.stick_y};
             }
             if (!doSide[side]) {
@@ -804,7 +811,10 @@ namespace newlink_openxr {
             }
             const auto lastControllerType = m_cachedControllerType[side];
             if (isActive) {
-                m_cachedControllerType[side] = "touch_controller";
+                const uint8_t kind = extra.hand[side].controller;
+                m_cachedControllerType[side] = kind == nlp::kTouchPro    ? "touch_pro_controller"
+                                               : kind == nlp::kTouchPlus ? "touch_plus_controller"
+                                                                         : "touch_controller";
                 m_isControllerActive[side] = true;
             } else {
                 m_cachedControllerType[side].clear();
@@ -907,7 +917,8 @@ namespace newlink_openxr {
                 if (needSpace) {
                     localizedName += " ";
                 }
-                localizedName += getTouchControllerLocalizedSourceName(path);
+                const char* extraName = mapTouchExtraInput(path, nullptr);
+                localizedName += extraName ? extraName : getTouchControllerLocalizedSourceName(path);
                 needSpace = true;
             }
         }
@@ -959,7 +970,10 @@ namespace newlink_openxr {
                 continue;
             }
             const std::string& fullPath = source.first;
-            const bool isOutput = endsWith(fullPath, "/output/haptic");
+            const int motor = endsWith(fullPath, "/output/haptic_trigger") ? nlp::kMotorTrigger
+                              : endsWith(fullPath, "/output/haptic_thumb") ? nlp::kMotorThumb
+                                                                           : -1;
+            const bool isOutput = motor >= 0 || endsWith(fullPath, "/output/haptic");
             // We only support hands paths, not gamepad etc.
             const int side = getActionSide(fullPath);
             if (isOutput && side >= 0) {
@@ -973,11 +987,14 @@ namespace newlink_openxr {
                             vibration->duration <= 0 ? 20'000'000
                                                      : std::clamp(vibration->duration, (XrDuration)20'000'000,
                                                                   (XrDuration)10'000'000'000);
-                        m_server.SetVibration(side,
-                                              vibration->amplitude,
-                                              duration / 1e9f,
-                                              vibration->frequency == XR_FREQUENCY_UNSPECIFIED ? 0.f
-                                                                                                 : vibration->frequency);
+                        const float frequency =
+                            vibration->frequency == XR_FREQUENCY_UNSPECIFIED ? 0.f : vibration->frequency;
+                        if (motor >= 0) {
+                            m_server.SetLocalVibration(
+                                side, uint8_t(motor), vibration->amplitude, duration / 1e9f, frequency);
+                        } else {
+                            m_server.SetVibration(side, vibration->amplitude, duration / 1e9f, frequency);
+                        }
                         break;
                     }
                     entry = reinterpret_cast<const XrHapticBaseHeader*>(entry->next);
@@ -1020,11 +1037,18 @@ namespace newlink_openxr {
                 continue;
             }
             const std::string& fullPath = source.first;
-            const bool isOutput = endsWith(fullPath, "/output/haptic");
+            const int motor = endsWith(fullPath, "/output/haptic_trigger") ? nlp::kMotorTrigger
+                              : endsWith(fullPath, "/output/haptic_thumb") ? nlp::kMotorThumb
+                                                                           : -1;
+            const bool isOutput = motor >= 0 || endsWith(fullPath, "/output/haptic");
             // We only support hands paths, not gamepad etc.
             const int side = getActionSide(fullPath);
             if (isOutput && side >= 0) {
-                m_server.SetVibration(side, 0.f, 0.f, 0.f);
+                if (motor >= 0) {
+                    m_server.SetLocalVibration(side, uint8_t(motor), 0.f, 0.f, 0.f);
+                } else {
+                    m_server.SetVibration(side, 0.f, 0.f, 0.f);
+                }
             }
         }
         // We do this at the very end to avoid any haptics to continue infinitely.
@@ -1052,6 +1076,11 @@ namespace newlink_openxr {
         if (!m_cachedControllerType[side].empty()) {
             preferredInteractionProfile = "/interaction_profiles/oculus/touch_controller";
             m_localizedControllerType[side] = "Touch Controller";
+            // Touch Pro and Touch Plus show as themselves to an application that has bindings for them.
+            const std::string ownProfile = "/interaction_profiles/meta/" + m_cachedControllerType[side];
+            if (m_suggestedBindings.count(ownProfile)) {
+                preferredInteractionProfile = ownProfile;
+            }
             // Try to map with the preferred bindings.
             auto bindings = m_suggestedBindings.find(preferredInteractionProfile);
             if (bindings != m_suggestedBindings.cend()) {
