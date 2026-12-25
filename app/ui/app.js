@@ -864,6 +864,7 @@
       langRow,
       row(t("app.general.theme"), "", themeChoices()),
       row(t("app.general.startup"), t("app.general.startup.desc"), startupSwitch()),
+      toggle("general.tray", t("app.general.tray"), t("app.general.tray.desc")),
     ]));
     panel.append(group(t("app.hotspot.title"), hotspotRows()), group(t("app.remote.title"), remoteRows()));
     // How NewLink starts SteamVR (src/service/steamvr.js): through Steam (its usual interface) or SteamVR's launcher.
@@ -1913,6 +1914,7 @@
     names[lang] = L;
     document.documentElement.lang = lang;
     store.set("lang", lang);
+    if (api.setTrayTexts) api.setTrayTexts({ open: t("app.tray.open"), quit: t("app.close.quit") });
     renderAll();
   }
 

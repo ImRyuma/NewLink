@@ -1,7 +1,7 @@
 "use strict";
 // NewLink, Electron main process: window, settings, diagnostics, update check, NewLink's SteamVR driver (installed and
 // configured here, engine.js) and the control channel of NewLink's headset app (headset-control.js).
-const { app, BrowserWindow, ipcMain, protocol, net, shell, dialog, nativeImage, powerMonitor } = require("electron");
+const { app, BrowserWindow, ipcMain, protocol, net, shell, dialog, nativeImage, powerMonitor, Tray, Menu } = require("electron");
 const os = require("os");
 const path = require("path");
 const fs = require("fs");
@@ -281,9 +281,12 @@ const hotspotWanted = () => !!(settings.hotspot || {}).enabled;
 let remote = null;   // RemoteLink while remote access is on (Settings > General)
 /** A headset that is not paired asks to pair: the window asks for the code the headset shows. */
 function onPairing(p) {
+  const asked = !!service.pairing;
   service.pairing = p.state === "paired" || p.state === "ended" ? null : p;
   sendToWindow("newlink:pairing", { request: service.pairing, state: p.state, name: p.name });
   if (p.state === "paired") sendToWindow("newlink:profiles", profilesView());
+  // Hidden in the notification area, nothing would tell the user that a code is asked.
+  if (service.pairing && !asked && service.win && !service.win.isDestroyed() && !service.win.isVisible()) showWindow();
 }
 /** Remote access follows its setting; `again`: its address changed. */
 function syncRemote(again = false) {
@@ -859,7 +862,7 @@ function pushSession() {
 
 // ------------------------------------------------------------------ start with Windows
 // An entry in Windows' startup apps (HKCU ...\CurrentVersion\Run, value "NewLink"), set from Settings, General or the
-// getting-started guide. Windows starts NewLink with --startup: the window opens minimised in the taskbar. The
+// getting-started guide. Windows starts NewLink with --startup: the window opens minimised. The
 // uninstaller removes the entry (package\NewLink.iss).
 const STARTUP_ARG = "--startup";
 const startedAtLogin = process.argv.includes(STARTUP_ARG);
@@ -914,6 +917,7 @@ function registerIpc(win) {
       await syncLogger();
       if (Object.keys(changes).every((k) => k.startsWith("logger."))) return { applied: true, saved: true };   // nothing for the headset
     }
+    if ("general.tray" in changes) updateTray();
     if ("hotspot.enabled" in changes) hotspot.set(hotspotWanted());
     if ("remote.enabled" in changes || "remote.host" in changes) syncRemote("remote.host" in changes);
     // The NewLink driver reads its settings when SteamVR starts.
@@ -939,6 +943,12 @@ function registerIpc(win) {
   ipcMain.handle("newlink:title-bar", (_e, symbolColor) => {
     if (typeof symbolColor === "string" && /^#[0-9a-f]{6}$/i.test(symbolColor))
       try { win.setTitleBarOverlay({ color: "#00000000", symbolColor, height: 36 }); } catch (_) { /* not supported */ }
+  });
+  // The icon's menu in the page's language: the page has the translations.
+  ipcMain.handle("newlink:tray-texts", (_e, a) => {
+    if (!a || typeof a.open !== "string" || typeof a.quit !== "string") return;
+    trayTexts = { open: a.open, quit: a.quit };
+    updateTray();
   });
   ipcMain.handle("newlink:set-link-mode", (_e, mode) => !!control && control.setLinkMode(mode));
   ipcMain.handle("newlink:view-profile", (_e, id) => {
@@ -1152,6 +1162,38 @@ function loggerState() {
   };
 }
 
+// ------------------------------------------------------------------ notification area (general.tray)
+// With this option, NewLink has an icon next to the clock and its minimised window leaves the taskbar.
+let tray = null;
+let trayTexts = { open: "Open NewLink", quit: "Close NewLink" };   // until the page sends its own
+function showWindow() {
+  const win = service.win;
+  if (!win || win.isDestroyed()) return;
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+}
+function updateTray() {
+  if (!settings.general.tray || quitting) {
+    if (tray) tray.destroy();
+    tray = null;
+    return;
+  }
+  try {
+    if (!tray) {
+      tray = new Tray(path.join(ROOT, "assets", "newlink.ico"));
+      tray.setToolTip(APP_INFO.name);
+      tray.on("click", showWindow);
+    }
+    tray.setContextMenu(Menu.buildFromTemplate([
+      { label: trayTexts.open, click: showWindow },
+      { type: "separator" },
+      // While something streams, the close dialog asks what happens to the stream.
+      { label: trayTexts.quit, click: () => { if (closeWanted() || desktopProc) service.win.close(); else app.quit(); } },
+    ]));
+  } catch (e) { sessionLog({ kind: "error", where: "tray", message: String(e) }); }   // the window then stays in the taskbar
+}
+
 // ------------------------------------------------------------------ window and lifecycle
 let gotLock = app.requestSingleInstanceLock();
 // Restarted from the close dialog: the instance that restarted this one may still be closing, wait for it (10 s at most).
@@ -1175,7 +1217,9 @@ app.whenReady().then(() => {
   syncLogger();
   audioDevices().catch(() => {});   // ready when the window asks for its first state
   processes().then((p) => { service.steamvrRunning = p.has("vrserver.exe"); syncEngine(); }).catch(() => {});
+  updateTray();
   const win = new BrowserWindow({
+    show: !(startedAtLogin && tray),
     width: 1200, height: 820, minWidth: 820, minHeight: 600, title: APP_INFO.name, backgroundColor: "#eef1fb",
     autoHideMenuBar: true, icon: path.join(ROOT, "assets", "newlink.ico"),
     // No Windows title bar: the page draws to the top edge (its .titlebar strip moves the window) and Windows keeps its
@@ -1184,7 +1228,8 @@ app.whenReady().then(() => {
     webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, sandbox: true, nodeIntegration: false },
   });
   service.win = win;
-  if (startedAtLogin) win.minimize();   // started by Windows: in the taskbar, out of the way
+  if (startedAtLogin && !tray) win.minimize();   // started by Windows: in the taskbar, out of the way
+  win.on("minimize", () => { if (tray) win.hide(); });
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   win.webContents.on("will-navigate", (e, url) => { if (!url.startsWith("newlink://")) e.preventDefault(); });
   registerIpc(win);
@@ -1197,11 +1242,10 @@ app.whenReady().then(() => {
   win.on("close", (e) => {
     if (quitting || closeAnswered) return;
     e.preventDefault();
-    if (win.isMinimized()) win.restore();
-    win.focus();
+    showWindow();
     sendToWindow("newlink:close-request", { streaming: closeWanted() });
   });
-  app.on("second-instance", () => { if (win.isMinimized()) win.restore(); win.focus(); });
+  app.on("second-instance", showWindow);
 });
 
 let quitting = false;
@@ -1213,6 +1257,7 @@ app.on("before-quit", (e) => {
   if (quitting) return;
   e.preventDefault();
   quitting = true;
+  if (tray) updateTray();   // the icon goes at once, not after the clean-up below
   const routerPort = remote ? remote.stop() : null;   // takes its opening on the router back
   remote = null;
   if (control) { control.stop(); control = null; }
