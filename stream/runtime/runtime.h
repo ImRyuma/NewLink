@@ -325,6 +325,11 @@ namespace newlink_openxr {
             ThumbstickY,
             ThumbstickTouch,
             ThumbrestTouch,
+            ThumbrestForce,
+            StylusForce,
+            TriggerForce,
+            TriggerCurl,
+            TriggerSlide,
             Grip,
             Aim,
 
@@ -354,6 +359,12 @@ namespace newlink_openxr {
             uint32_t touches{0};
             float trigger[xr::Side::Count]{};
             float squeeze[xr::Side::Count]{};
+            // Touch Pro and Touch Plus (nlp::ExtraHand).
+            float thumbrestForce[xr::Side::Count]{};
+            float stylusForce[xr::Side::Count]{};
+            float triggerForce[xr::Side::Count]{};
+            float triggerCurl[xr::Side::Count]{};
+            float triggerSlide[xr::Side::Count]{};
             XrVector2f thumbstick[xr::Side::Count]{};
         };
 
@@ -437,6 +448,7 @@ namespace newlink_openxr {
                                                 const std::string& path,
                                                 ActionSource& source) const;
         std::string getTouchControllerLocalizedSourceName(const std::string& path) const;
+        const char* mapTouchExtraInput(const std::string& path, ActionSource* source) const;
         std::optional<std::string> remapSimpleControllerToTouchController(const std::string& path) const;
         std::optional<std::string> remapMicrosoftMotionControllerToTouchController(const std::string& path) const;
         std::optional<std::string> remapViveControllerToTouchController(const std::string& path) const;

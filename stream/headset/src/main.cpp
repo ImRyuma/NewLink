@@ -43,6 +43,7 @@
 #include "links.h"
 #include "scene.h"
 #include "shared.h"
+#include "touch_extras.h"
 #include "xr_vendor.h"
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "NewLink", __VA_ARGS__)
@@ -550,6 +551,7 @@ class App {
   std::mutex dec_mu_;            // held by the network thread while it feeds the decoders
   Decoder decoders_[2];
   EyeVideo video_[2];
+  TouchExtras touch_extras_;   // Touch Pro's and Touch Plus's own sensors and motors
   std::mutex haptic_mu_;
   std::vector<nlp::Haptics> haptics_;
   nlp::HeadsetInfo sent_info_{};
@@ -894,6 +896,7 @@ void App::InitActions() {
   make(&a_btn_b_, "button_b", XR_ACTION_TYPE_BOOLEAN_INPUT);
   make(&a_menu_, "menu", XR_ACTION_TYPE_BOOLEAN_INPUT);
   make(&a_haptic_, "haptic", XR_ACTION_TYPE_VIBRATION_OUTPUT);
+  touch_extras_.MakeActions(action_set_, hand_path_);
 
   auto suggest = [&](const char* profile, bool menu_right) {
     std::vector<XrActionSuggestedBinding> b;
@@ -917,6 +920,8 @@ void App::InitActions() {
       if (left || menu_right) add(a_menu_, (u + "/input/menu/click").c_str());
       add(a_haptic_, (u + "/output/haptic").c_str());
     }
+    const size_t common = b.size();
+    touch_extras_.AddBindings(instance_, profile, &b);
     XrPath pp;
     xrStringToPath(instance_, profile, &pp);
     XrInteractionProfileSuggestedBinding sb{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
@@ -924,6 +929,11 @@ void App::InitActions() {
     sb.countSuggestedBindings = uint32_t(b.size());
     sb.suggestedBindings = b.data();
     XrResult r = xrSuggestInteractionProfileBindings(instance_, &sb);
+    if (XR_FAILED(r) && b.size() > common) {   // one path it does not know, and a runtime refuses them all
+      LOGE("bindings for %s: %d with its own sensors, trying without", profile, int(r));
+      sb.countSuggestedBindings = uint32_t(common);
+      r = xrSuggestInteractionProfileBindings(instance_, &sb);
+    }
     LOGI("bindings for %s: %d", profile, int(r));
   };
   for (const auto& p : nlv::ControllerProfiles(xr_)) suggest(p.path, p.menu_right);
@@ -1413,6 +1423,13 @@ void App::OnMessage(uint8_t type, const uint8_t* data, size_t size) {
         haptics_.push_back(hp);
       }
       break;
+    case nlp::kLocalHaptics:
+      if (size >= sizeof(nlp::LocalHaptics)) {
+        nlp::LocalHaptics hp;
+        std::memcpy(&hp, data, sizeof hp);
+        touch_extras_.Queue(hp);
+      }
+      break;
     case nlp::kPing:
       if (size >= sizeof(nlp::Ping)) {
         nlp::Pong p{};
@@ -1645,6 +1662,9 @@ nlp::Tracking App::ReadTracking(XrTime target, XrTime display, const XrSpaceLoca
       XrSpaceLocation la{XR_TYPE_SPACE_LOCATION};
       if (XR_SUCCEEDED(xrLocateSpace(aim_space_[h], base_space_, display, &la))) PutPose(c.aim, la.pose);
     }
+    nlp::ExtraInputs extra;
+    if (touch_extras_.Read(session_, hand_path_, t.time, &extra)) net_.Send(nlp::kExtraInputs, &extra, sizeof extra);
+    touch_extras_.Play(session_, hand_path_);
     std::vector<nlp::Haptics> hs;
     {
       std::lock_guard<std::mutex> l(haptic_mu_);

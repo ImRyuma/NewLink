@@ -49,6 +49,14 @@ namespace newlink_openxr {
                                                       return mapPathToTouchControllerInputState(
                                                           xrAction, getXrPath(binding), source);
                                                   });
+        // Touch Pro and Touch Plus: the Touch controller's inputs, plus their own (OpenXR 1.1 profiles).
+        for (const char* profile :
+             {"/interaction_profiles/meta/touch_pro_controller", "/interaction_profiles/meta/touch_plus_controller"}) {
+            m_controllerMappingTable.insert_or_assign(
+                std::make_pair(profile, profile), [&](const Action& xrAction, XrPath binding, ActionSource& source) {
+                    return mapPathToTouchControllerInputState(xrAction, getXrPath(binding), source);
+                });
+        }
         // Virtual mappings to Touch controller.
         m_controllerMappingTable.insert_or_assign(
             std::make_pair("/interaction_profiles/valve/index_controller",
@@ -713,7 +721,10 @@ namespace newlink_openxr {
             source.sourceIndex = ActionSourceIndex::Grip;
         } else if (endsWith(path, "/input/aim/pose") || endsWith(path, "/input/aim")) {
             source.sourceIndex = ActionSourceIndex::Aim;
-        } else if (endsWith(path, "/output/haptic")) {
+        } else if (mapTouchExtraInput(path, &source)) {
+            // Done.
+        } else if (endsWith(path, "/output/haptic") || endsWith(path, "/output/haptic_trigger") ||
+                   endsWith(path, "/output/haptic_thumb")) {
             // Do nothing.
         } else {
             // No possible binding.
@@ -721,6 +732,35 @@ namespace newlink_openxr {
         }
         source.realPath = path;
         return true;
+    }
+
+    // NewLink: the inputs only Touch Pro or Touch Plus have. Returns the input's name, nullptr for any other path.
+    const char* OpenXrRuntime::mapTouchExtraInput(const std::string& path, ActionSource* source) const {
+        const struct {
+            const char* path;
+            const char* name;
+            const float* value;
+            ActionSourceIndex index;
+        } inputs[] = {
+            {"/input/thumbrest/force", "Thumbrest Force", m_cachedInputState.thumbrestForce, ActionSourceIndex::ThumbrestForce},
+            {"/input/stylus/force", "Stylus Force", m_cachedInputState.stylusForce, ActionSourceIndex::StylusForce},
+            {"/input/stylus", "Stylus Force", m_cachedInputState.stylusForce, ActionSourceIndex::StylusForce},
+            {"/input/trigger/force", "Trigger Force", m_cachedInputState.triggerForce, ActionSourceIndex::TriggerForce},
+            {"/input/trigger_curl/value", "Trigger Curl", m_cachedInputState.triggerCurl, ActionSourceIndex::TriggerCurl},
+            {"/input/trigger_curl", "Trigger Curl", m_cachedInputState.triggerCurl, ActionSourceIndex::TriggerCurl},
+            {"/input/trigger_slide/value", "Trigger Slide", m_cachedInputState.triggerSlide, ActionSourceIndex::TriggerSlide},
+            {"/input/trigger_slide", "Trigger Slide", m_cachedInputState.triggerSlide, ActionSourceIndex::TriggerSlide},
+        };
+        for (const auto& input : inputs) {
+            if (endsWith(path, input.path)) {
+                if (source) {
+                    source->floatValue = input.value;
+                    source->sourceIndex = input.index;
+                }
+                return input.name;
+            }
+        }
+        return nullptr;
     }
 
     std::string OpenXrRuntime::getTouchControllerLocalizedSourceName(const std::string& path) const {

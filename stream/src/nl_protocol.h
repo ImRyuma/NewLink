@@ -51,6 +51,8 @@ enum Type : uint8_t {
   kAuthConfirm = 22, // PC -> headset: AuthConfirm; the headset then sends HeadsetInfo
   kAudioSettings = 23,  // both ways: AudioSettings, the headset volume and microphone shared by the PC app and the headset menu
   kKeyPress = 24,    // headset -> PC, desktop mode: KeyPress, a key of the on-screen keyboard (ignored by older PCs)
+  kExtraInputs = 31, // headset -> PC: ExtraInputs, once per headset frame with controllers that have them (ignored by older PCs)
+  kLocalHaptics = 32, // PC -> headset: LocalHaptics, only when a game asks for one of these motors (ignored by older headsets)
 };
 
 // The PC's sound volume on the headset and whether the microphone goes to the PC: one setting shown both in the PC
@@ -413,6 +415,33 @@ struct Haptics {
   float duration_s;
   float frequency;              // Hz, 0 for the runtime's default
 };
+
+// Sensors only some Quest controllers have (OpenXR's own values and ranges, 0..1). 0 for what the controller lacks.
+enum ExtraController : uint8_t { kNoExtras = 0, kTouchPro = 1, kTouchPlus = 2 };
+struct ExtraHand {
+  uint8_t controller;           // ExtraController
+  uint8_t reserved[3];
+  float thumbrest_force;        // Touch Pro: thumb pressed on the thumb rest
+  float stylus_force;           // Touch Pro: the optional stylus tip
+  float trigger_force;          // Touch Plus: pressed further once the trigger is at its end
+  float trigger_curl;           // both: index 0 pointed, 1 flat on the trigger
+  float trigger_slide;          // both: index 0 flat on the trigger, 1 drawn back along it
+};
+struct ExtraInputs {
+  int64_t time;                 // Tracking::time of the same frame
+  ExtraHand hand[2];            // 0 left, 1 right
+};
+// Touch Pro's two small motors. The main one stays with Haptics, which the game's ordinary vibration uses.
+enum HapticMotor : uint8_t { kMotorTrigger = 0, kMotorThumb = 1, kMotorCount = 2 };
+struct LocalHaptics {
+  uint8_t hand;
+  uint8_t motor;                // HapticMotor
+  uint8_t reserved[2];
+  float amplitude;              // 0..1, 0 stops
+  float duration_s;
+  float frequency;              // Hz, 0 for the runtime's default
+};
+static_assert(sizeof(ExtraInputs) == 56 && sizeof(LocalHaptics) == 16, "layouts shared by the PC and the headset");
 
 struct Ping { uint64_t pc_time_ns; };
 struct Pong { uint64_t pc_time_ns; int64_t headset_time; };

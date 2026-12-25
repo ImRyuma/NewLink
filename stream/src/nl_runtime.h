@@ -33,7 +33,7 @@ constexpr wchar_t kShmName[] = NLR_NAME;
 constexpr wchar_t kTrackingEvent[] = NLR_NAME L"Tracking";
 constexpr wchar_t kFrameEvent[] = NLR_NAME L"Frame";
 constexpr uint32_t kMagic = 0x52584C4E;  // "NLXR"
-constexpr uint32_t kVersion = 3;
+constexpr uint32_t kVersion = 4;
 constexpr int kSlots = 3;
 constexpr UINT64 kKeyFree = 0, kKeyReady = 1;
 // The server counts as gone when its heartbeat is older than this (it beats at least every 100 ms).
@@ -100,6 +100,9 @@ struct Shared {
   // Server side, while asked.
   Seq<nlp::Hands> hands;
   Seq<nlp::Gaze> gaze;
+  // Touch Pro's and Touch Plus's own sensors (server side) and Touch Pro's own motors (runtime side: [hand][motor]).
+  Seq<nlp::ExtraInputs> extra;
+  Seq<nlp::LocalHaptics> local_haptics[2][nlp::kMotorCount];
 };
 
 inline uint64_t PackLatest(uint64_t frame, int slot) { return (frame << 8) | uint64_t(slot); }
