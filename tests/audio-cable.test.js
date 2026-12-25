@@ -70,11 +70,4 @@ module.exports = [
     await c.release();
     assert.ok(!c.failed && !fs.existsSync(file));
   }],
-  ["a cable the user then picks by hand is theirs", async () => {
-    const { c, ran, file } = make();
-    await c.sync(true);
-    c.keep(); await c.sync(false); await c.release();
-    assert.deepStrictEqual(ran, ["on r,c"]);
-    assert.ok(!fs.existsSync(file));
-  }],
 ];

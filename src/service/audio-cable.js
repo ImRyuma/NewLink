@@ -1,6 +1,6 @@
 "use strict";
 // VB-Audio Virtual Cable that the user keeps disabled in Windows: turned on while a headset is connected, and off again
-// afterwards (settings.engine.cableOnDemand). Windows' audio service does it for any user, without administrator rights
+// afterwards (settings.engine.cableOnDemand, on unless turned off). Windows' audio service does it for any user, without administrator rights
 // (stream/desktop/cable_switch.cpp, which refuses any other device).
 const fs = require("fs");
 const { readJsonFile, writeJsonFile } = require("../config/store");
@@ -65,8 +65,6 @@ class CableOnDemand {
     this.wanted = false;
     return this.queue(() => this.turnOff());
   }
-  /** The user now uses this cable by hand: it stays on. */
-  keep() { this.set(null, false); }
 
   queue(step) {
     this.ready = this.ready.then(step).catch((e) => this.o.log({ kind: "error", where: "cable", message: String(e && e.message || e) }));

@@ -272,7 +272,9 @@ function syncEngine({ forceNext = false, settingsOnly = false } = {}) {
     return r;
   } catch (err) { return { ok: false, reason: err.message }; }
 }
-/** VB-Cable kept disabled in Windows, on while a headset is connected (src/service/audio-cable.js); off by default. */
+/** The microphone is sent by hand to VB-Cable: it is wanted even when another virtual cable works. */
+const vbCableByHand = () => { const e = settings.engine || {}; return e.micAuto === false && String(e.micDevice).includes("VB-Audio Virtual Cable"); };
+/** VB-Cable kept disabled in Windows, on while a headset is connected (src/service/audio-cable.js), unless turned off. */
 let cable = null;
 let keepCable = false;   // NewLink closes and the stream goes on, or NewLink opens again: the cable stays on
 function syncCable() {
@@ -286,8 +288,7 @@ function syncCable() {
       writeStreamLive(engineLiveValues());
     } });
   const e = settings.engine || {};
-  if (cable.output && e.micAuto === false && e.micDevice === cable.output) cable.keep();
-  return cable.sync(!!service.appHeadset && !!e.cableOnDemand && e.micAuto !== false);
+  return cable.sync(!!service.appHeadset && e.cableOnDemand !== false && (e.micAuto !== false || vbCableByHand()));
 }
 /**
  * Control channel for the NewLink headset app (src/service/headset-control.js): announces this PC so the headset's
@@ -681,8 +682,8 @@ async function readAudioDevices() {
   else if (vb) Object.assign(value, { cable: "VB-Audio Virtual Cable", mic: inputs.find((n) => /^CABLE Output.*VB-Audio Virtual Cable/i.test(n)) || "CABLE Output (VB-Audio Virtual Cable)" });
   else if (vac) Object.assign(value, { cable: "Virtual Audio Cable", mic: inputs.find((n) => n === vac) || vac });
   const disabled = lines.filter((l) => l.startsWith("off|")).map((l) => { const [, guid, kind, ...name] = l.split("|"); return { guid, kind, name: name.join("|") }; });
-  disabledCable = pickDisabledCable({ outputs, inputs, disabled, cable: value.cable });
-  value.cableDisabled = !!disabledCable;
+  disabledCable = pickDisabledCable({ outputs, inputs, disabled, cable: vbCableByHand() ? null : value.cable });
+  value.cableDisabled = !!disabledCable || !!(cable && cable.held);   // shows the option
   value.cableFailed = !!(cable && cable.failed);
   audioCache = { at: Date.now(), value };
   return value;
