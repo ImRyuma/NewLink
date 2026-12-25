@@ -951,6 +951,11 @@ function registerIpc(win) {
     sessionLog({ kind: "headset-renamed", profile: a.id });
     return Object.assign(profilesReply(), { name });
   });
+  ipcMain.handle("newlink:move-headset", (_e, a) => {
+    profiles.move(profileFile, a && a.id, a && a.by);
+    saveSettings(["headsets.order"]);
+    return profilesReply();
+  });
   ipcMain.handle("newlink:merge-headsets", async (_e, a) => {
     const from = a && a.from, into = a && a.into;
     profiles.split(profileFile, settings, activeProfile);

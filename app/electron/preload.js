@@ -23,6 +23,7 @@ contextBridge.exposeInMainWorld("newlink", {
   renameHeadset: call("rename-headset"),
   mergeHeadsets: call("merge-headsets"),
   forgetHeadset: call("forget-headset"),
+  moveHeadset: call("move-headset"),
   pairCode: call("pair-code"),
   unpairHeadset: call("unpair-headset"),
   closeApp: call("close-app"),

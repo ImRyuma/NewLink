@@ -111,6 +111,11 @@
       return { ok: true };
     },
     async forgetHeadset(id) { profiles.headsets = profiles.headsets.filter((x) => x.id !== id); if (profiles.viewed === id) profiles.viewed = profiles.active; return reply(); },
+    async moveHeadset(a) {
+      const l = profiles.headsets, i = l.findIndex((x) => x.id === a.id), j = i + a.by;
+      if (l[i] && l[j]) [l[i], l[j]] = [l[j], l[i]];
+      return reply();
+    },
     async launchSteamVR() { await delay(600); headset.steamvr = "running"; headset.streaming = true; emit("headset", Object.assign({}, headset)); },
     // Demo: the real checker (src/update/update.js) run on sample GitHub releases, so no network call is made.
     async checkUpdate(opts) {
