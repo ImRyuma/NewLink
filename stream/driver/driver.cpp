@@ -978,7 +978,11 @@ class Controller : public ITrackedDeviceServerDriver {
       f.index = std::max(index_touch ? 0.25f : 0.0f, in.trigger);
       f.middle = f.ring = f.pinky = in.grip;
       vr::VRBoneTransform_t bones[newlink::kHandBones];
-      newlink::BuildHand(side_ == 0, f, bones);
+      newlink::HandJointPose joints[newlink::kTrackedHandJoints];
+      TrackedPose device;
+      // Quest: the fingers its touch sensors give, instead of the guess.
+      if (s_->controller_fingers(side_, &device, joints)) newlink::BuildTrackedHand(side_ == 0, device.q, device.p, joints, bones);
+      else newlink::BuildHand(side_ == 0, f, bones);
       d->UpdateSkeletonComponent(h_.skeleton, VRSkeletalMotionRange_WithController, bones, newlink::kHandBones);
       d->UpdateSkeletonComponent(h_.skeleton, VRSkeletalMotionRange_WithoutController, bones, newlink::kHandBones);
     }
@@ -1122,6 +1126,8 @@ class Provider : public IServerTrackedDeviceProvider {
     s.hand_tracking = SettingInt("handTracking", 0) != 0;
     if (s.hand_tracking) s.tracking |= nlp::kTrackHands;
     s.hand_smoothing_pct = std::clamp(SettingInt("handSmoothing", 30), 0, 100);
+    if (SettingInt("controllerSkeleton", 0)) s.tracking |= nlp::kTrackCapsense;
+    s.finger_range = newlink::FingerRangeOf(SettingString("controllerFingers", ""));
     s.separate_ring = SettingInt("handSeparateRing", 1) != 0;
     s.face_header = SettingInt("faceProtocol", 1) == 2;
     s.face_port = s.face_header ? 29765 : 29763;

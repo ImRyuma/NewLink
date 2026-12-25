@@ -244,6 +244,9 @@ void BodyFace::Configure(uint32_t flags) {
       XrHandTrackerCreateInfoEXT ci{XR_TYPE_HAND_TRACKER_CREATE_INFO_EXT};
       ci.hand = h == 0 ? XR_HAND_LEFT_EXT : XR_HAND_RIGHT_EXT;
       ci.handJointSet = XR_HAND_JOINT_SET_DEFAULT_EXT;
+      XrHandTrackingDataSourceEXT source = XR_HAND_TRACKING_DATA_SOURCE_UNOBSTRUCTED_EXT;
+      const XrHandTrackingDataSourceInfoEXT info{XR_TYPE_HAND_TRACKING_DATA_SOURCE_INFO_EXT, nullptr, 1, &source};
+      if (camera_hands_only_) ci.next = &info;
       const XrResult r = create_hand_(session_, &ci, &hand_[h]);
       if (XR_FAILED(r)) hand_[h] = XR_NULL_HANDLE;
       LOGI("tracking: %s hand tracker %s (%d)", h == 0 ? "left" : "right", hand_[h] ? "on" : "could not start", int(r));

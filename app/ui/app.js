@@ -668,6 +668,7 @@
 
   function renderTrackingList(box) {
     box.innerHTML = "";
+    const capsense = ((viewedCaps() || {}).features || []).includes("capsense");   // Quest: real fingers around the controllers
     const mdl = model();
     // The chosen mode is sent as is: the model comes from the name the headset reports, and a headset with face
     // sensors may report a plain "PICO 4", so a model without sensors only gets a note, never locked settings.
@@ -696,7 +697,14 @@
           r.querySelector("input").checked = get("game.handSeparateRing") !== false;   // on unless turned off
           return r;
         })() : null,
-        toggle("game.controllerSkeleton", t("app.tracking.controllers.fingers"), t("app.tracking.controllers.fingers.desc")),
+        toggle("game.controllerSkeleton", t("app.tracking.controllers.fingers"), t(capsense ? "app.tracking.controllers.fingers.quest.desc" : "app.tracking.controllers.fingers.desc")),
+        capsense && get("game.controllerSkeleton") ? (() => {
+          const r = row(t("app.tracking.controllers.range"), "", null, { stack: true });
+          const cur = get("game.controllerFingers") === "controller" ? "controller" : "natural";
+          r.appendChild(segmented("game.controllerFingers", ["natural", "controller"].map((v) => ({ v, label: t("app.tracking.controllers.range." + v) })), null, cur));
+          r.appendChild(el("div", "option-desc", t("app.tracking.controllers.range." + cur + ".desc")));
+          return r;
+        })() : null,
       ]),
     ].filter(Boolean));
     const note = el("p", "note", t("app.tracking.newlink.note"));
