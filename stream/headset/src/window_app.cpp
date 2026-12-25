@@ -738,7 +738,7 @@ void WindowApp::Frame() {
       menu_settings_.Load(files_ + "/menu-settings.txt");
       menu_settings_.*a.setting = a.value;
       if (!menu_settings_.Save(files_ + "/menu-settings.txt")) LOGE("window: could not save the menu settings");
-      if (a.setting == &MenuSettings::occlusion && a.value) RequestPermissions(env_, app_->activity->clazz, {kMetaScenePermission});
+      if (MenuSettings::NeedsScene(a.setting) && a.value) RequestPermissions(env_, app_->activity->clazz, {kMetaScenePermission});
       break;
     case PanelAction::kLaunchSteamVr:
       SharedControl().Launch(nlc::kSteamVr);   // an open SteamVR: the PC stops the Library's runtime server

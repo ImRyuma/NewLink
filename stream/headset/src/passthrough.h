@@ -21,12 +21,22 @@ class Passthrough {
   // While shown: the layer that goes before all others (null: none needed), and the frame's blend mode.
   const XrCompositionLayerBaseHeader* Layer() const;
   XrEnvironmentBlendMode BlendMode() const {
-    return shown_ && !fb_feature_ && !htc_feature_ ? XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND : XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+    return shown_ && !fb_layer_ && !htc_feature_ ? XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND : XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
   }
   void OnEvent(const XrEventDataBuffer& ev);
+  // Meta: a flat window on the real room, over everything if its layer goes last (needs XR_FB_triangle_mesh, enabled by
+  // KeyboardView). Once per frame: where it is and its size in metres; null closes it. Null layer: no window.
+  void SetWindow(const XrPosef* pose, XrExtent2Df size, XrSpace space, XrTime time);
+  const XrCompositionLayerBaseHeader* WindowLayer() const {
+    return window_ ? reinterpret_cast<const XrCompositionLayerBaseHeader*>(&window_composition_) : nullptr;
+  }
 
  private:
-  void Destroy();
+  XrResult MakeFeature();   // XR_FB_passthrough's, one for the room and the window
+  XrResult MakeLayer(XrPassthroughLayerPurposeFB purpose, XrPassthroughLayerFB* layer, XrCompositionLayerPassthroughFB* composition);
+  void DestroyRoom();
+  void DestroyWindow();
+  void DestroyFeature();    // once neither uses it
 
   XrInstance instance_ = XR_NULL_HANDLE;
   XrSession session_ = XR_NULL_HANDLE;
@@ -37,6 +47,11 @@ class Passthrough {
   XrPassthroughHTC htc_feature_ = XR_NULL_HANDLE;
   XrCompositionLayerPassthroughFB fb_composition_{XR_TYPE_COMPOSITION_LAYER_PASSTHROUGH_FB};
   XrCompositionLayerPassthroughHTC htc_composition_{XR_TYPE_COMPOSITION_LAYER_PASSTHROUGH_HTC};
+  bool window_refused_ = false;
+  XrPassthroughLayerFB window_layer_ = XR_NULL_HANDLE;
+  XrTriangleMeshFB window_mesh_ = XR_NULL_HANDLE;
+  XrGeometryInstanceFB window_ = XR_NULL_HANDLE;
+  XrCompositionLayerPassthroughFB window_composition_{XR_TYPE_COMPOSITION_LAYER_PASSTHROUGH_FB};
   bool boundary_wanted_hidden_ = false, boundary_hidden_ = false;
   int64_t boundary_retry_ns_ = 0;
 };

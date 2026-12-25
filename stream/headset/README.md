@@ -124,6 +124,10 @@ take `-AdbHost <pc>` (`build.ps1 -Install -AdbHost <pc>`, `tools/headset-log.ps1
     hands and objects within about 1.5 m hide the panel, the ray and the controller models behind them, with soft
     edges. Off by default; switching it on asks for Meta's spatial data permission. Not on the desktop's big screen. Log
     lines `environment depth:`.
+  - Your keyboard (Quest 3 and 3S, Horizon OS 72 or later, `src/keyboard_view.cpp`, `XR_META_dynamic_object_tracker` and
+    `_keyboard`): a passthrough window around the physical keyboard, over the home, the desktop, SteamVR and the games.
+    Off by default; needs the spatial data permission and keyboard tracking turned on in the headset's settings
+    (Devices > Keyboard). Log lines `keyboard tracking:`.
   - Chroma key (`src/chroma_key.h`): in a game, the pixels near a colour (green, blue, magenta, black, or any hue) show the
     real room, with a tolerance and a soft edge. It is a program of its own for the video, built when first switched on:
     nothing changes when off. PICO's super resolution pauses meanwhile (it may not keep the transparency); the

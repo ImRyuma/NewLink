@@ -39,6 +39,7 @@
 #include "telemetry.h"
 #include "wifi_lock.h"
 #include "decoder.h"
+#include "keyboard_view.h"
 #include "net.h"
 #include "panel.h"
 #include "passthrough.h"
@@ -633,6 +634,7 @@ class App {
   bool library_settings_ = false;   // the Library's settings screen is open
   int library_page_ = 0;
   EnvironmentDepth depth_;    // the real room's, while real things hide the panel (menu_settings_.occlusion)
+  KeyboardView keyboard_view_;   // the physical keyboard, seen through a passthrough window (menu_settings_.keyboard)
   bool scene_permission_ = false;
   int64_t scene_permission_read_ns_ = 0;
   bool ScenePermission(int64_t now_ns) {   // granted while the app runs, by the user: looked at once a second
@@ -808,6 +810,7 @@ bool App::InitXr() {
   const size_t without_passthrough = enable.size();
   passthrough_.PickExtensions(exts, &enable);
   depth_.PickExtensions(exts, &enable);
+  if (passthrough_.available()) keyboard_view_.PickExtensions(exts, &enable);
   // Logged in pieces: Android cuts log lines at about 4 KB, and the list is longer.
   for (size_t i = 0; i < list.size(); i += 900) LOGI("OpenXR extensions: %s", list.substr(i, 900).c_str());
   LOGI("PICO layer settings (super resolution): %s", xr_.pico_layer_settings ? "yes" : "no");
@@ -828,6 +831,7 @@ bool App::InitXr() {
     if (enable.size() == without_passthrough) return false;
     passthrough_ = {};
     depth_ = {};
+    keyboard_view_ = {};
     ci.enabledExtensionCount = uint32_t(without_passthrough);
     if (!XrOk(xrCreateInstance(&ci, &instance_), "xrCreateInstance, without passthrough")) return false;
   }
@@ -886,6 +890,8 @@ bool App::InitXr() {
   if (passthrough_.available()) caps_.features |= nlc::kFeatPassthrough;
   depth_.Init(instance_, system_, session_);
   if (depth_.available()) caps_.features |= nlc::kFeatEnvironmentDepth;
+  keyboard_view_.Init(instance_, system_, session_);
+  if (keyboard_view_.available()) caps_.features |= nlc::kFeatKeyboardTracking;
   body_face_.Init(instance_, session_, nlv::PicoRuntimeGetProcAddr());
   if (body_face_.body_available()) caps_.features |= nlc::kFeatBodyTrackingBd;
   if (body_face_.pico_face_available()) caps_.features |= nlc::kFeatFaceTrackingPico;
@@ -1885,7 +1891,7 @@ bool App::UpdatePanel(nlp::Tracking& t, const XrSpaceLocation& head, bool stream
     case PanelAction::kSetting:
       menu_settings_.*a.setting = a.value;
       SaveMenuSettings();
-      if (a.setting == &MenuSettings::occlusion && a.value) RequestPermissions(env_, app_->activity->clazz, {kMetaScenePermission});
+      if (MenuSettings::NeedsScene(a.setting) && a.value) RequestPermissions(env_, app_->activity->clazz, {kMetaScenePermission});
       break;
     case PanelAction::kBackHome:
       if (VrHome()) { StopStream(); control_.ClearLaunch(); menu_open_ = false; }   // the home is here
@@ -2330,6 +2336,8 @@ void App::PollXrEvents() {
         passthrough_.HideBoundary(false, NowNs());
         passthrough_.Show(false);
         depth_.Update(false, XR_NULL_HANDLE, 0);
+        keyboard_view_.Update(false, XR_NULL_HANDLE, 0, 0, nullptr, nullptr);
+        passthrough_.SetWindow(nullptr, {}, XR_NULL_HANDLE, 0);
         xrEndSession(session_);
         session_running_ = false;
         // Left for the PICO home (the app keeps running behind it): the stream closes, so the PC's sound stops
@@ -2346,6 +2354,7 @@ void App::PollXrEvents() {
       quit_ = true;
     } else {
       passthrough_.OnEvent(ev);
+      keyboard_view_.OnEvent(ev);
     }
     ev = {XR_TYPE_EVENT_DATA_BUFFER};
   }
@@ -2390,7 +2399,7 @@ void App::Frame() {
                                             {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW}};
   XrCompositionLayerProjection ray_layer{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
   XrCompositionLayerQuad quad_right{XR_TYPE_COMPOSITION_LAYER_QUAD};
-  const XrCompositionLayerBaseHeader* layers[7];
+  const XrCompositionLayerBaseHeader* layers[8];
   uint32_t layer_count = 0;
 
   if (fs.shouldRender) {
@@ -2752,6 +2761,13 @@ void App::Frame() {
       ray_layer.views = rv;
       layers[layer_count++] = reinterpret_cast<XrCompositionLayerBaseHeader*>(&ray_layer);
     }
+    // Last, over everything: the physical keyboard, and the hands on it.
+    XrPosef keyboard;
+    XrExtent2Df keyboard_size{};
+    const bool typing = keyboard_view_.Update(menu_settings_.keyboard && keyboard_view_.available() && ScenePermission(now_ns),
+                                              base_space_, fs.predictedDisplayTime, now_ns, &keyboard, &keyboard_size);
+    passthrough_.SetWindow(typing ? &keyboard : nullptr, keyboard_size, base_space_, fs.predictedDisplayTime);
+    if (passthrough_.WindowLayer()) layers[layer_count++] = passthrough_.WindowLayer();
   }
   XrFrameEndInfo fe{XR_TYPE_FRAME_END_INFO};
   // Local dimming (Quest Pro): the runtime turns it on only for apps that ask, frame by frame.
@@ -2842,6 +2858,8 @@ void App::Shutdown() {
   passthrough_.HideBoundary(false, NowNs());
   passthrough_.Show(false);
   depth_.Update(false, XR_NULL_HANDLE, 0);
+  keyboard_view_.Update(false, XR_NULL_HANDLE, 0, 0, nullptr, nullptr);
+  passthrough_.SetWindow(nullptr, {}, XR_NULL_HANDLE, 0);
   if (session_) xrDestroySession(session_);
   if (instance_) xrDestroyInstance(instance_);
   if (display_ != EGL_NO_DISPLAY) {
