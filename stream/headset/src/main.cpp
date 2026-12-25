@@ -105,6 +105,7 @@ constexpr const char* kPicoEyePermission = "com.picovr.permission.EYE_TRACKING";
 // Meta's (Quest Pro face cameras and eye tracker), runtime permissions too.
 constexpr const char* kMetaFacePermission = "com.oculus.permission.FACE_TRACKING";
 constexpr const char* kMetaEyePermission = "com.oculus.permission.EYE_TRACKING";
+constexpr const char* kMetaBodyPermission = "com.oculus.permission.BODY_TRACKING";
 bool HasMicPermission(JNIEnv* env, jobject activity) { return HasPermission(env, activity, kMicPermission); }
 
 // Edge compression is undone per vertex of a grid (uniform grid = n, n x n quads) instead of per pixel: the picture
@@ -563,7 +564,7 @@ class App {
   Microphone mic_;
   std::atomic<uint32_t> want_audio_{0};   // nlp::AudioFlags asked by the PC (0 when disconnected)
   uint32_t audio_state_ = 0;              // flags currently applied
-  bool mic_permission_asked_ = false;
+  bool mic_permission_asked_ = false, body_permission_asked_ = false;
   uint32_t mic_seq_ = 0;
   int64_t last_audio_check_ns_ = 0;
   // Panel (PC list, home screen, menu over the game) and its surroundings
@@ -832,6 +833,8 @@ bool App::InitXr() {
   SetColorSpace();
   body_face_.Init(instance_, session_, nlv::PicoRuntimeGetProcAddr());
   if (body_face_.body_available()) caps_.features |= nlc::kFeatBodyTrackingBd;
+  if (body_face_.meta_body_available()) caps_.features |= nlc::kFeatBodyTrackingMeta;
+  if (body_face_.meta_body_inside_out()) caps_.features |= nlc::kFeatBodyTrackingInsideOut;
   if (body_face_.pico_face_available()) caps_.features |= nlc::kFeatFaceTrackingPico;
   if (!body_face_.fb_face_available()) caps_.features &= ~nlc::kFeatFaceTrackingFb;   // listed but not usable
   if (body_face_.fb_eyes_available()) caps_.features |= nlc::kFeatEyeGaze;
@@ -2367,6 +2370,11 @@ void App::Frame() {
         if (cfg_.tracking & nlp::kTrackGaze) SendGaze(target);
         nlp::Face face;
         if (body_face_.ReadFace(view_space_, target, &face)) net_.Send(nlp::kFace, &face, sizeof face);
+        // Meta's documentation has it granted at installation: asked only where it is not, once body tracking is on.
+        if (body_face_.wants_meta_body() && !body_permission_asked_) {
+          body_permission_asked_ = true;
+          RequestPermissions(env_, app_->activity->clazz, {kMetaBodyPermission});
+        }
         nlp::Body body;
         if (body_face_.ReadBody(base_space_, target, &body)) net_.Send(nlp::kBody, &body, sizeof body);
         nlp::Hands hands;

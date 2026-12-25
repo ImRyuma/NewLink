@@ -733,11 +733,16 @@
   const QUICK = { legs: ["waist", "knees", "ankles"], full: Object.keys(BODY), none: [] };
 
   function renderBody() {
-    // PICO Motion Trackers pair only with PICO headsets: the card is hidden for a headset known to lack them (an
-    // unknown headset keeps it).
-    const supported = model().motionTrackers;
+    // PICO Motion Trackers pair only with PICO headsets, and a Quest reports Meta's body tracking: the card is hidden
+    // for a headset known to have neither (an unknown headset keeps it).
+    const mdl = model(), features = (viewedCaps() || {}).features || [];
+    const meta = features.includes("bodyTrackingMeta");
+    const supported = mdl.motionTrackers || meta;
     document.querySelector(".body-card").hidden = !supported;
     if (!supported) return;
+    const title = t(meta ? "app.tracking.body.meta.title" : "app.tracking.body.title");
+    $("bodyTitle").textContent = title;
+    $("bodySwitch").setAttribute("aria-label", title);
     const on = !!get("lab.bodyTracking");
     $("bodySwitch").checked = on;
     $("bodyWrap").classList.toggle("off", !on);
@@ -765,7 +770,10 @@
     // The trackers are paired and calibrated in the headset (PICO's Motion Tracker app); the headset sends the skeleton.
     const st = $("trackerState");
     st.textContent = "";
-    st.append(document.createTextNode(t("app.tracking.body.newlink")));
+    // Only the Quest 3 and 3S follow the upper body with their cameras; an older one may still report the setting.
+    const insideOut = features.includes("bodyTrackingInsideOut") && !["quest1", "quest2", "questpro"].includes(mdl.id);
+    st.append(document.createTextNode(t(!meta ? "app.tracking.body.newlink"
+      : insideOut ? "app.tracking.body.meta.insideOut" : "app.tracking.body.meta.estimated")));
     st.appendChild(el("br"));
     st.append(document.createTextNode(active.length ? active.map((a) => t("app.body." + a)).join(" · ") : t("app.tracking.body.nopoints")));
   }
