@@ -948,6 +948,7 @@ void StreamServer::SetRenderFov(int eye, const Fov& f) {
 
 Fov StreamServer::fov(int eye) const { std::lock_guard<std::mutex> l(track_mu_); return fov_[eye & 1]; }
 void StreamServer::SetDisplayFov(int eye, const Fov& f) { std::lock_guard<std::mutex> l(track_mu_); fov_[eye & 1] = f; }
+nlp::Battery StreamServer::battery() const { std::lock_guard<std::mutex> l(track_mu_); return battery_; }
 float StreamServer::ipd() const { std::lock_guard<std::mutex> l(track_mu_); return ipd_; }
 std::string StreamServer::headset_model() const { std::lock_guard<std::mutex> l(track_mu_); return headset_model_; }
 
@@ -1006,7 +1007,9 @@ void StreamServer::OnAppMessage(uint8_t type, const uint8_t* d, size_t n) {
           fov_[e].down = std::tan(i.fov[e][3]) * s_.fov_margin;
         }
         ipd_ = ipd = std::fabs(i.eye_offset[1][0] - i.eye_offset[0][0]);
+        const std::string before = headset_model_;
         headset_model_.assign(i.name, strnlen(i.name, sizeof i.name));   // ro.product.model
+        if (headset_model_ != before) battery_ = {{-1, -1, -1}, {-1, -1, -1}};   // another headset's level
         std::string lower = headset_model_;
         for (char& ch : lower) ch = char(std::tolower(static_cast<unsigned char>(ch)));
         vive_ = lower.find("vive") != std::string::npos;   // "VIVE Focus 3", "VIVE XR Series", "VIVE Focus Vision"
@@ -1103,6 +1106,12 @@ void StreamServer::OnAppMessage(uint8_t type, const uint8_t* d, size_t n) {
                       pacer_.locked() ? ", locked" : "");
         Log(b);
       }
+      break;
+    }
+    case nlp::kBattery: {
+      if (n < sizeof(nlp::Battery)) return;
+      std::lock_guard<std::mutex> l(track_mu_);
+      std::memcpy(&battery_, d, sizeof battery_);
       break;
     }
     case nlp::kKeyFrameRequest:

@@ -51,6 +51,7 @@ enum Type : uint8_t {
   kAuthConfirm = 22, // PC -> headset: AuthConfirm; the headset then sends HeadsetInfo
   kAudioSettings = 23,  // both ways: AudioSettings, the headset volume and microphone shared by the PC app and the headset menu
   kKeyPress = 24,    // headset -> PC, desktop mode: KeyPress, a key of the on-screen keyboard (ignored by older PCs)
+  kBattery = 25,     // headset -> PC, once per second: Battery (ignored by older PCs)
 };
 
 // The PC's sound volume on the headset and whether the microphone goes to the PC: one setting shown both in the PC
@@ -412,6 +413,11 @@ struct Haptics {
   float amplitude;              // 0..1
   float duration_s;
   float frequency;              // Hz, 0 for the runtime's default
+};
+
+struct Battery {                // 0 the headset, 1 the left controller, 2 the right one
+  int8_t percent[3];            // 0..100, -1: unknown
+  int8_t charging[3];           // 0 or 1, -1: unknown
 };
 
 struct Ping { uint64_t pc_time_ns; };
