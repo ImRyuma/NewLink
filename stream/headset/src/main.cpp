@@ -598,7 +598,11 @@ class App {
   bool desktop_placed_ = false, bar_shown_ = false;
   XrPosef bar_pose_{{0, 0, 0, 1}, {0, 1, -2}};   // the bar under the virtual screen (UpdateDesktopBar)
   float BarHigh() const { return Panel::kMetersHigh * float(panel_.DesktopStrip()) / Panel::kHeight; }
-  float DesktopMetersWide() const { return float(menu_settings_.desktop_size) / 100.0f; }
+  XrExtent2Df DesktopSize() const {
+    XrExtent2Df s;
+    DesktopMeters(menu_settings_.desktop_size, desktop_sc_.width, desktop_sc_.height, &s.width, &s.height);
+    return s;
+  }
   std::mutex desktop_mu_;
   nlp::DesktopInfo desktop_info_{};
   nlp::Pointer pointer_sent_{-1, -1, 0, 0, 0};
@@ -1953,10 +1957,9 @@ bool App::TestClick(float* u, float* v) {
 // "Big screen": the bar under the virtual screen, the window's own (panel.cpp, painted alone in the panel's bottom
 // strip): the PC's screens, the screen's width, back to the window, leave the desktop.
 bool App::UpdateDesktopBar(nlp::Tracking& t) {
-  const float h = DesktopMetersWide() * float(desktop_sc_.height) / float(desktop_sc_.width);
   auto place = [&] {
     bar_pose_ = desktop_pose_;
-    bar_pose_.position.y -= h / 2 + 0.04f + BarHigh() / 2;
+    bar_pose_.position.y -= DesktopSize().height / 2 + 0.04f + BarHigh() / 2;
   };
   place();
   const nlp::ControllerState& c = t.hand[ray_hand_];
@@ -2027,10 +2030,10 @@ bool App::UpdateDesktopBar(nlp::Tracking& t) {
 void App::UpdateDesktopPointer(const nlp::Tracking& t, float dt) {
   UpdateTriggers(t);
   const nlp::ControllerState& c = t.hand[ray_hand_];
-  const float w = DesktopMetersWide(), h = cfg_.width ? w * float(cfg_.height) / float(cfg_.width) : w * 0.5625f;
+  const XrExtent2Df size = DesktopSize();
   nlp::Pointer p{-1, -1, 0, 0, 0};
   float dist = 0;
-  if (RayHit(c, desktop_pose_, w, h, &p.u, &p.v, &dist)) SetRay(c, dist);
+  if (RayHit(c, desktop_pose_, size.width, size.height, &p.u, &p.v, &dist)) SetRay(c, dist);
   else if (c.flags & 2) SetRay(c, 2.5f);
   if (trigger_down_[ray_hand_] && !left_held_back_) p.buttons |= nlp::kPointerLeft;
   if (c.grip > 0.75f) p.buttons |= nlp::kPointerRight;
@@ -2575,7 +2578,7 @@ void App::Frame() {
       screen.subImage.swapchain = desktop_sc_.handle;
       screen.subImage.imageRect = {{0, 0}, {desktop_sc_.width, desktop_sc_.height}};
       screen.pose = desktop_pose_;
-      screen.size = {DesktopMetersWide(), DesktopMetersWide() * float(desktop_sc_.height) / float(desktop_sc_.width)};
+      screen.size = DesktopSize();
       layers[layer_count++] = reinterpret_cast<XrCompositionLayerBaseHeader*>(&screen);
       if (bar_shown_) {   // the panel's bottom strip (its bar, painted alone), under the screen
         uint32_t idx = 0;

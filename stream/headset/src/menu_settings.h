@@ -8,13 +8,24 @@
 #include <cstring>
 #include <string>
 
+// Size in metres of the desktop's virtual screen for the size setting (centimetres) and the PC screen's pixels. The
+// setting is the width; a portrait screen is instead as tall as a 16:9 one of that setting, so that it fits in view and
+// the bar and keyboard under it stay where they are for a landscape one.
+inline void DesktopMeters(int setting_cm, int px_wide, int px_high, float* wide, float* high) {
+  *wide = float(setting_cm) / 100.0f;
+  *high = *wide * 0.5625f;
+  if (px_wide <= 0 || px_high <= 0) return;
+  if (px_high > px_wide) *wide = *high * float(px_wide) / float(px_high);
+  else *high = *wide * float(px_high) / float(px_wide);
+}
+
 struct MenuSettings {
   int sharpen = -1;   // our sharpening, percent
   int color = -1;     // nl_protocol.h ColorMode: 0 natural, 1 vivid, 2 saturated
   int volume = 100;   // the PC's sound on the headset, percent
   bool mic = true;    // the microphone goes to the PC (muted: silence is sent instead)
   bool dimming = true;   // local dimming, on headsets whose runtime offers it (XR_META_local_dimming)
-  int desktop_size = 220;   // the desktop's virtual screen in the VR view, centimetres wide
+  int desktop_size = 220;   // the desktop's virtual screen in the VR view, centimetres (DesktopMeters)
 
   void Load(const std::string& path) {
     FILE* f = std::fopen(path.c_str(), "r");
