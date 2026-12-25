@@ -1,4 +1,4 @@
-// The ways to the PC other than Wi-Fi at home (java/.../Links.java).
+// The ways to the PC other than Wi-Fi at home (java/.../Links.java), and Android's installer (java/.../Update.java).
 #pragma once
 #include <jni.h>
 #include <netinet/in.h>
@@ -9,9 +9,13 @@
 
 namespace links {
 
-void Init(JavaVM* vm, jobject activity);   // the first call finds the Java class
+void Init(JavaVM* vm, jobject activity);   // the first call finds the Java classes
 // Android's USB network sharing screen: whether the headset has it, and opens it with `open`.
 bool UsbSharing(JNIEnv* env, jobject activity, bool open);
+// Whether Android lets this app ask for installs; opens its setting for that otherwise.
+bool MayInstall(JNIEnv* env, jobject activity);
+void InstallUpdate(JNIEnv* env, jobject activity, const std::string& path);   // checks the APK, then the user confirms
+int InstallState();   // UpdateState (control.h)
 // From any thread. Connections to a PC over the Internet, handed to this app's own ports as if the PC were near.
 void StartRemote(const std::string& host, uint16_t port, const uint8_t id[16], const uint8_t key[32], const uint8_t fingerprint[32]);
 void StopRemote();

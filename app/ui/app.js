@@ -1727,6 +1727,9 @@
     const art = $("deviceArt");
     const artKey = (mdl.art || "generic") + "/" + mdl.front;
     if (art.dataset.art !== artKey) { art.innerHTML = headsetArt(mdl.art, mdl.front); art.dataset.art = artKey; }
+    const update = $("hmdUpdate");   // the headset's NewLink is older than the one shipped here (headset-update.js)
+    update.hidden = !h.appUpdate;
+    if (h.appUpdate) update.textContent = t(h.appUpdate.byHand ? "app.home.appUpdate.byHand" : "app.home.appUpdate", h.appUpdate);
     const meta = $("hmdMeta");
     meta.innerHTML = "";
     const add = (label, value) => { const s = el("span", "", label + " "); s.appendChild(el("b", "", value)); meta.appendChild(s); };

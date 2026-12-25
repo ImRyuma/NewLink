@@ -61,7 +61,7 @@ To see the interface without building anything, serve the repository's folder (`
 127.0.0.1`) and open `http://127.0.0.1:8080/app/ui/index.html`: it runs on sample data.
 
 C++ tests are targets of `stream/build.ps1`, and programs in `build/stream` that return 0 when they pass: `warp_test`,
-`auth_test`, `keyboard_test`, `pacer_test`, `hand_test`, `mic_gain_test`, `compositor_test` (needs a GPU). Run the ones
+`auth_test`, `keyboard_test`, `update_test`, `pacer_test`, `hand_test`, `mic_gain_test`, `compositor_test` (needs a GPU). Run the ones
 near your change. `nl_runtime_test` must not run while NewLink streams.
 
 Outputs: `build/stream/newlink` (driver), `build/stream/headset/NewLink.apk`, `build/NewLink/` (app).

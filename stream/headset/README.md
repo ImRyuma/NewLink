@@ -38,6 +38,16 @@ powershell -ExecutionPolicy Bypass -File stream/headset/build.ps1 [-Install -Dev
 ```
 
 The APK is written to `build/stream/headset/NewLink.apk`, signed with a development key created in `build/obj`.
+`NewLink.json` next to it holds its version and SHA-256.
+
+### Update from the PC
+
+`tools/build-app.ps1` bundles both files. A paired headset whose app is older is offered the update over the control
+channel, on any link (`kUpdateOffer` in `nl_control.h`): the panel's home shows "Update", the headset downloads the APK
+(`src/update.h`), checks it, and Android's installer asks the user to confirm (`Update.java`). Android only accepts it
+when both APKs are signed with the same key: always build the APK given to testers with the same `dev.keystore` (or the
+release key). The Meta Horizon Store refuses the `REQUEST_INSTALL_PACKAGES` permission this needs: remove it from the
+manifest for that store.
 
 ### Release builds and stores
 
