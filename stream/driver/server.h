@@ -247,11 +247,7 @@ class StreamServer {
   HandSmoother hand_smoother_[2];                      // under track_mu_
   std::atomic<int> hand_smoothing_pct_{30};
   std::atomic<bool> separate_ring_{true};
-  // Where the runtime puts a controller's aim pose relative to its grip pose, measured on the controllers themselves
-  // (rotation x y z w, position in the grip's frame): a hand's ray becomes the controller pose that points the same way.
-  float grip_to_aim_q_[2][4] = {{0, 0, 0, 1}, {0, 0, 0, 1}};
-  float grip_to_aim_p_[2][3] = {};
-  bool grip_to_aim_known_[2] = {false, false};
+  bool grip_to_aim_known_[2] = {false, false};   // logged
   TrackedPose aim_[2];                                 // under track_mu_, the aim pose as sent
   int64_t body_received_ns_ = 0;                       // PC clock, under track_mu_
   bool body_logged_ = false, face_logged_ = false;
