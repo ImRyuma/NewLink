@@ -121,9 +121,9 @@ void ApplyLocal(TrackedPose& t, const float q_off[4], const float p_off[3]) {
 // (alvr/client_openxr/src/interaction.rs), and its server moves that by its default controller offset, 11 cm back
 // along z (alvr/session/src/settings.rs). Right hand mirrored. The render models' own "openxr_grip" component gave the
 // same position but a 20.6 degree tilt, and the controllers then drifted from the hands as they turned.
-// HTC VIVE controllers (Focus 3 profile): held where HTC's and Valve's SteamVR model says the hand is ("handgrip", 9.7 cm
-// behind its origin), not turned. HTC's WebXR model, whose root is the grip pose, fits that model with the grip 8.9 cm
-// behind and 1.4 degrees. ALVR's 13 cm showed the controller too far ahead of the hand.
+// HTC VIVE controllers (Focus 3 profile): 12 cm along the handle, not turned. Bracketed by a tester on a VIVE XR Elite by
+// touching the two rings together: at 13 cm (ALVR's) the drawn rings went into each other, at 9.7 cm (the "handgrip" of
+// SteamVR's model) they were apart. The headset app's own model follows (kViveGripFix in stream/headset/src/main.cpp).
 void GripToTouchPose(TrackedPose& t, int side, bool vive) {
   if (!t.valid) return;
   const float mirror = side == 0 ? 1.0f : -1.0f;
@@ -131,7 +131,7 @@ void GripToTouchPose(TrackedPose& t, int side, bool vive) {
   AxisQuat(1, vive ? 0.0f : 6.0f * mirror, ry);
   AxisQuat(0, vive ? 0.0f : -6.0f, rx);
   QuatMul(ry, rx, q);
-  const float back[3] = {0, vive ? -0.003f : 0.0f, vive ? -0.097f : -0.11f};
+  const float back[3] = {0, 0, vive ? -0.12f : -0.11f};
   float b[3];
   QuatRotate(q, back, b);
   const float p[3] = {(vive ? 0.0f : -0.01f * mirror) + b[0], (vive ? 0.0f : -0.035f) + b[1], b[2]};

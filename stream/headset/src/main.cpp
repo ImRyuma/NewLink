@@ -72,6 +72,9 @@ XrVector3f Rotate(const XrQuaternionf& q, const XrVector3f& v) {
   XrQuaternionf r = Mul(Mul(q, p), c);
   return {r.x, r.y, r.z};
 }
+// HTC's runtime puts the grip 3.2 cm lower on the handle than its WebXR model, which the VIVE mesh comes from; same place
+// as in SteamVR (GripToTouchPose in stream/driver/server.cpp).
+constexpr XrPosef kViveGripFix{{0, 0, 0, 1}, {0, -0.002f, -0.032f}};
 XrPosef Compose(const XrPosef& a, const XrPosef& b) {  // b expressed in a's frame
   XrVector3f t = Rotate(a.orientation, b.position);
   return {Mul(a.orientation, b.orientation), {a.position.x + t.x, a.position.y + t.y, a.position.z + t.z}};
@@ -2633,7 +2636,7 @@ void App::Frame() {
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
         if (desktop_ray) scene_.DrawRay(ray_eye_[e], ray_fov_[e], ray_from_, ray_to_);
         for (int h = 0; h < 2; h++)
-          if (hands[h]) scene_.DrawController(ray_eye_[e], ray_fov_[e], h, GetPose(t.hand[h].pose));
+          if (hands[h]) scene_.DrawController(ray_eye_[e], ray_fov_[e], h, htc_ ? Compose(GetPose(t.hand[h].pose), kViveGripFix) : GetPose(t.hand[h].pose));
         const GLenum depth = GL_DEPTH_ATTACHMENT;   // never written back to memory
         glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &depth);
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
