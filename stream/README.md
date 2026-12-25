@@ -60,7 +60,7 @@ down with Lanczos-3 and sharpened at that size, and the headset scales it back u
 `warpEdgePercent` (with edge compression, the
 sharpness left at the picture's borders, percent of the sharp zone's; the zone is sized to stay 1:1 and the quality
 falls linearly towards the borders; set from the app's presets and advanced settings), `foveaGaze` (with edge compression, the sharp
-zone follows the eyes), `refreshRate`, `bitrateKbps` (per eye), `adaptiveBitrate` (1, default: the bitrate follows
+zone follows the eyes), `refreshRate` (30 to 180), `bitrateKbps` (per eye), `adaptiveBitrate` (1, default: the bitrate follows
 what the network carries, up to `bitrateKbps`, from how much of the stream the headset has not acknowledged yet before
 each frame; 0: fixed; changed live), `codec` (`hevc` or `h264`), `gpuPriority`
 (GPU scheduling priority of the driver's own passes, -7 to 7, default 7: ahead of the game's work; 0 leaves Windows'

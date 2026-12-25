@@ -99,6 +99,9 @@ enum Feature : uint64_t {
   kFeatAudioSettings = 1ull << 39,      // shares its menu's volume and microphone with the PC (kAudioSettings)
 };
 
+// The highest display rate NewLink offers or asks for: 200 and 207 Hz are unstable on Quest 3.
+constexpr int kMaxRefreshHz = 180;
+
 // kLibrary: NewLink's OpenXR runtime server (newlink_desktop --runtime); kGame: a LaunchGame's answer.
 enum Target : uint32_t { kSteamVr = 1, kDesktop = 2, kLibrary = 3, kGame = 4 };
 enum Result : uint32_t { kStarted = 0, kAlreadyRunning = 1, kFailed = 2, kUnsupported = 3 };

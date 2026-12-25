@@ -253,6 +253,16 @@ module.exports = [
     assert.strictEqual(fs.readFileSync(file, "utf8"), "bodyTrackers=none\n", "no body point: none, not a missing key");
     assert.ok(LIVE_KEYS.includes("lab.faceTrackingMode") && LIVE_KEYS.includes("engine.micDevice") && LIVE_KEYS.includes("lab.bodyTracking"));
   }],
+  ["asks the headset only for a refresh rate it offers, 180 Hz at most", () => {
+    const { streamRate } = require("../src/service/engine.js");
+    const quest3 = [72, 80, 90, 96, 100, 120, 144, 180];
+    assert.strictEqual(streamRate(undefined, quest3), 90, "the default");
+    assert.strictEqual(streamRate(144, quest3), 144);
+    assert.strictEqual(streamRate(144, [72, 90]), 90, "another headset");
+    assert.strictEqual(streamRate(120, null), 120, "rates not known yet");
+    assert.strictEqual(streamRate(207, null), 90);
+    assert.strictEqual(streamRate(200, [90, 200]), 90);
+  }],
   ["turns the tracking tab into the NewLink driver's face and body settings", () => {
     const { newlinkTrackingSettings } = require("../src/service/engine.js");
     assert.deepStrictEqual(newlinkTrackingSettings({}), { handTracking: 0, handSmoothing: 30, handSeparateRing: 1, faceTracking: 0, faceProtocol: 1, bodyTrackers: "" });

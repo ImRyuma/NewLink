@@ -696,8 +696,13 @@ void App::FillCapabilities() {
   if (rates && XR_SUCCEEDED(rates(session_, 0, &n, nullptr)) && n) {
     std::vector<float> r(n);
     if (XR_SUCCEEDED(rates(session_, n, &n, r.data()))) {
-      caps_.refresh_count = std::min<uint32_t>(n, 8);
-      for (uint32_t i = 0; i < caps_.refresh_count; i++) caps_.refresh_rates[i] = r[i];
+      r.resize(n);
+      // 200 and 207 Hz are unstable on Quest 3: never offered. Of what is left, the highest ones that fit.
+      r.erase(std::remove_if(r.begin(), r.end(), [](float hz) { return hz > nlc::kMaxRefreshHz + 0.5f; }), r.end());
+      std::sort(r.begin(), r.end());
+      const size_t room = std::size(caps_.refresh_rates), first = r.size() > room ? r.size() - room : 0;
+      caps_.refresh_count = uint32_t(r.size() - first);
+      for (size_t i = first; i < r.size(); i++) caps_.refresh_rates[i - first] = r[i];
     }
   }
   LOGI("capabilities: %s %s, runtime %s, system %s, features 0x%llx, %u refresh rates", caps_.manufacturer, caps_.model,
@@ -778,7 +783,20 @@ bool App::InitXr() {
   ci.applicationInfo.apiVersion = XR_MAKE_VERSION(1, 0, 34);
   ci.enabledExtensionCount = uint32_t(enable.size());
   ci.enabledExtensionNames = enable.data();
-  if (!XrOk(xrCreateInstance(&ci, &instance_), "xrCreateInstance")) return false;
+  // Quest 3 lists 96, 100 and more than 120 Hz only to apps that declare patch 63 or later (Meta's display refresh rate
+  // documentation). Elsewhere, and if refused, the version NewLink has always declared.
+  char maker[PROP_VALUE_MAX] = {};
+  __system_property_get("ro.product.manufacturer", maker);
+  if (!strcasecmp(maker, "Oculus") || !strcasecmp(maker, "Meta")) {
+    ci.applicationInfo.apiVersion = XR_MAKE_VERSION(1, 0, 63);
+    const XrResult r = xrCreateInstance(&ci, &instance_);
+    if (XR_FAILED(r)) {
+      LOGE("xrCreateInstance as OpenXR 1.0.63: %d, trying 1.0.34", int(r));
+      instance_ = XR_NULL_HANDLE;
+      ci.applicationInfo.apiVersion = XR_MAKE_VERSION(1, 0, 34);
+    }
+  }
+  if (!instance_ && !XrOk(xrCreateInstance(&ci, &instance_), "xrCreateInstance")) return false;
   XrInstanceProperties ip{XR_TYPE_INSTANCE_PROPERTIES};
   xrGetInstanceProperties(instance_, &ip);
   LOGI("runtime: %s %u.%u.%u", ip.runtimeName, XR_VERSION_MAJOR(ip.runtimeVersion), XR_VERSION_MINOR(ip.runtimeVersion),
@@ -1318,7 +1336,10 @@ void App::ApplyPendingConfig() {
   else if (smaller) LOGI("upscaling %ux%u to %dx%d per eye: shader", c.width, c.height, out_w, out_h);
   bool ok = decoders_[0].Start(c.codec, int(c.width), int(c.height), c.fps) &&
             decoders_[1].Start(c.codec, int(c.width), int(c.height), c.fps);
-  if (xrRequestDisplayRefreshRateFB_ && c.fps > 0) xrRequestDisplayRefreshRateFB_(session_, c.fps);
+  if (xrRequestDisplayRefreshRateFB_ && c.fps > 0) {   // refused: the headset keeps its rate, which the PC follows (HeadsetInfo)
+    const XrResult r = c.fps <= nlc::kMaxRefreshHz ? xrRequestDisplayRefreshRateFB_(session_, c.fps) : XR_ERROR_DISPLAY_REFRESH_RATE_UNSUPPORTED_FB;
+    LOGI("display rate %.0f Hz: %d", c.fps, int(r));
+  }
   cfg_ = c;
   want_audio_ = c.audio;
   body_face_.Configure(c.tracking);

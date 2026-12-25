@@ -40,6 +40,7 @@ const FEATURES = {
   bodyTrackingBd: 13, faceTrackingPico: 14, localDimming: 15, colorSpaceFb: 16,
   edgeWarp: 32, colorModes: 33, audioOut: 34, microphone: 35, sharpen: 36, saturation: 37, superResolution: 38, audioSettings: 39,
 };
+const MAX_REFRESH_HZ = 180;   // nl_control.h, kMaxRefreshHz
 const CODECS = { h264: 1, hevc: 2, av1: 3 };   // nl_protocol.h, Codec
 
 function cString(buf, start, len) {
@@ -97,7 +98,10 @@ function decodeCapabilities(b) {
   const codecs = b.readUInt32LE(160);
   const n = Math.min(b.readUInt32LE(172), 8);
   const refreshRates = [];
-  for (let i = 0; i < n; i++) refreshRates.push(Math.round(b.readFloatLE(176 + 4 * i) * 100) / 100);
+  for (let i = 0; i < n; i++) {
+    const hz = Math.round(b.readFloatLE(176 + 4 * i) * 100) / 100;
+    if (Math.round(hz) <= MAX_REFRESH_HZ) refreshRates.push(hz);
+  }
   return {
     version: b.readUInt16LE(0), appVersionCode: b.readUInt16LE(2), appVersion: cString(b, 4, 16),
     manufacturer: cString(b, 20, 24), model: cString(b, 44, 32),

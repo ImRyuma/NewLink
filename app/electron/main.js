@@ -51,7 +51,7 @@ async function launchSteamVRNow(opts = {}) {
   sessionLog({ kind: "steamvr-start", via });
   return { ok: true, via };
 }
-const { applyEngine, readDriverState, removeOldFingersDriver, NEWLINK_KEYS, LIVE_DRIVER_KEYS, newlinkStreamSettings, newlinkAudioSettings, newlinkTrackingSettings, readHeadsetAudio,
+const { applyEngine, readDriverState, removeOldFingersDriver, NEWLINK_KEYS, LIVE_DRIVER_KEYS, streamRate, newlinkStreamSettings, newlinkAudioSettings, newlinkTrackingSettings, readHeadsetAudio,
   setStreamStopped, writeStreamLive, writeDriverSettings, writeSession, readDriverActive, requestSteamVRQuit, parseKeyValues, driverSettingsFile } =
   require(path.join(ROOT, "src", "service", "engine.js"));
 const ENGINE_DRIVER = path.join(ROOT, "steamvr", "newlink");
@@ -243,7 +243,8 @@ function engineLiveValues() {
 // volumes from the audio tab, face and body tracking from the tracking tab (NEWLINK_KEYS).
 function driverValues() {
   const e = settings.engine || {};
-  const v = Object.assign({ refreshRate: e.refreshRate || 90 },
+  const caps = (service.appHeadset && service.appHeadset.capabilities) || ((profileFile && profileFile.headsets[activeProfile]) || {}).capabilities;
+  const v = Object.assign({ refreshRate: streamRate(e.refreshRate, caps && caps.refreshRates) },
     newlinkStreamSettings(settings.game, RESOLUTIONS), newlinkAudioSettings(settings.audio), newlinkTrackingSettings(settings), {
       // Headset microphone: "" lets the driver find a virtual audio cable, otherwise the device picked by hand.
       micDevice: e.micAuto === false ? (e.micDevice || "off") : "",
@@ -1009,6 +1010,7 @@ function registerIpc(win) {
     sessionLog({ kind: "performance-start" });
     try {
       const analysis = await performance.run({ exe: ANALYZER_EXE, file: performance.analysisFile(app.getPath("appData")),
+        rates: performance.ratesFor(driverValues().refreshRate),
         onProgress: (p) => sendToWindow("newlink:performance-progress", p) });
       sessionLog({ kind: "performance-done", seconds: analysis.seconds });
       return { ok: true, analysis };
