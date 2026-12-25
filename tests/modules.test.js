@@ -44,6 +44,24 @@ module.exports = [
       }
     }
   }],
+  ["an older graphics card gets a lighter recommended preset, recent ones the same as before", () => {
+    const en = require("../locales/en.json"), fr = require("../locales/fr.json");
+    for (const m of MODELS) {
+      const usual = sets.presetsFor(PRESET_DATA, m);
+      const old = sets.presetsFor(PRESET_DATA, m, ["Intel(R) UHD Graphics 630", "NVIDIA GeForce GTX 1080 Ti"]);
+      assert.strictEqual(old[0].id, "older-gpu", m);
+      assert.deepStrictEqual(old.slice(1).map((p) => [p.id, p.settings]), usual.map((p) => [p.id, p.settings]), m + ": the others stay");
+      for (const p of old) {
+        assert.ok(en[p.name] && fr[p.name] && en[p.key + ".description"], m + ": " + p.name + " translated");
+        const s = applyPreset(BASE, p);
+        assert.strictEqual(sets.matchPreset(old, (k) => getPath(s, k)), p.id, m + ": " + p.id);
+      }
+      assert.deepStrictEqual(sets.presetsFor(PRESET_DATA, m, ["AMD Radeon(TM) Graphics", "NVIDIA GeForce RTX 4070 Laptop GPU"]), usual, m);
+    }
+    assert.ok(sets.olderGpu(["Radeon RX 580 Series"]) && sets.olderGpu(["AMD Radeon RX Vega 64"]));
+    for (const n of [undefined, [], ["Intel(R) UHD Graphics"], ["NVIDIA GeForce RTX 2070"], ["AMD Radeon RX 5700 XT"], ["NVIDIA GeForce GTX 1060", "NVIDIA GeForce RTX 5090"]])
+      assert.ok(!sets.olderGpu(n), String(n));
+  }],
   ["Quest presets follow each model", () => {
     const by = (m) => Object.fromEntries(sets.presetsFor(PRESET_DATA, m).map((p) => [p.base, p.settings]));
     assert.deepStrictEqual(sets.presetsFor(PRESET_DATA, "pico4pro").map((p) => p.id), PRESET_DATA.presets.map((p) => p.id));
