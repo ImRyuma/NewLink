@@ -95,7 +95,7 @@
   "app.tracking.face.both.desc": "Visage et yeux : l'expression complète, avec le regard.",
   "app.tracking.face.restart": "S'applique tout de suite, même en jeu. VRCFaceTracking lit le mode à son démarrage : redémarrez-le après avoir changé de mode.",
   "app.tracking.controllers.fingers": "Doigts à partir des manettes",
-  "app.tracking.controllers.fingers.desc": "Envoie aux jeux une position des doigts devinée à partir des boutons et gâchettes que vous touchez. Désactivé : VRChat et d'autres ne prennent plus une manette tenue pour un suivi des doigts. Activez-le pour un jeu dont les mains restent figées. S'applique au démarrage de SteamVR.",
+  "app.tracking.controllers.fingers.desc": "Annonce aux jeux des doigts suivis, alors qu'ils sont devinés à partir des boutons et gâchettes que vous touchez. Désactivé : les mains et les gestes suivent quand même les boutons, et VRChat ne prend pas une manette tenue pour un suivi des doigts. Activez-le pour un jeu dont les mains restent figées. S'applique au démarrage de SteamVR.",
   "app.tracking.hands.title": "Mains et manettes",
   "app.tracking.hands": "Hand tracking",
   "app.tracking.hands.newlink.desc": "Posez les manettes : vos mains apparaissent dans SteamVR, avec leurs doigts ; reprenez-les et les manettes reviennent. Un pincement fait la gâchette, un poing la poignée. L'activer s'applique au prochain démarrage de SteamVR, le désactiver tout de suite.",
