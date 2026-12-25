@@ -634,13 +634,14 @@ const AUDIO_DEVICES_SCRIPT = [
 ].join("\n");
 let audioCache = { at: 0, value: null };
 async function audioDevices() {
-  if (audioCache.value && Date.now() - audioCache.at < 10000) return audioCache.value;
+  if (audioCache.value && Date.now() - audioCache.at < 3000) return audioCache.value;
   if (!audioReading) audioReading = readAudioDevices().finally(() => { audioReading = null; });
   return audioReading;
 }
 let audioReading = null;
 async function readAudioDevices() {
   const out = await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", AUDIO_DEVICES_SCRIPT]);
+  if (!out.trim() && audioCache.value) return audioCache.value;   // failed or timed out: not "no device any more"
   const lines = out.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
   const list = (k) => lines.filter((l) => l.startsWith(k + "|")).map((l) => l.slice(2));
   const outputs = list("R").sort((a, b) => a.localeCompare(b));
