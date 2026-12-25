@@ -62,6 +62,13 @@ int main() {
         "held still: does not move");
 
   c = still;
+  c.linear_velocity[0] = 0.02f;
+  c.angular_velocity[1] = 3.14159265f / 2 / 0.05f;
+  newlink::PredictController(c, -0.05f);
+  Check(Near(c.pose, {0, -0.70711f, 0, 0.70711f, 0.999f, 1, 0}) && Near(c.aim, {0, -0.70711f, 0, 0.70711f, 1.099f, 1, 0}),
+        "less prediction: back along the motion, slow motion included");
+
+  c = still;
   c.linear_velocity[0] = 2;
   c.flags = 3;
   newlink::PredictController(c, 0.05f);

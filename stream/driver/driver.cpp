@@ -31,6 +31,7 @@
 
 #include "hand_pose.h"
 #include "server.h"
+#include "../desktop/headset_feedback.h"
 
 using Microsoft::WRL::ComPtr;
 using namespace vr;
@@ -1119,6 +1120,8 @@ class Provider : public IServerTrackedDeviceProvider {
     s.hand_tracking = SettingInt("handTracking", 0) != 0;
     if (s.hand_tracking) s.tracking |= nlp::kTrackHands;
     s.hand_smoothing_pct = std::clamp(SettingInt("handSmoothing", 30), 0, 100);
+    s.controller_prediction_ms = std::clamp(SettingInt("controllerPrediction", 0), -newlink::kMaxControllerPredictionMs,
+                                            newlink::kMaxControllerPredictionMs);
     s.separate_ring = SettingInt("handSeparateRing", 1) != 0;
     s.face_header = SettingInt("faceProtocol", 1) == 2;
     s.face_port = s.face_header ? 29765 : 29763;

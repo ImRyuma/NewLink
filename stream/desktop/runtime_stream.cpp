@@ -133,6 +133,7 @@ class RuntimeStream {
   newlink::QueueDrain drain_;
   std::atomic<bool> leave_out_{false};    // the next picture
   std::atomic<float> latency_ms_{0};      // from a tracking sample to the display of the picture made with it
+  std::atomic<int> controller_prediction_ms_{0};   // the user's setting, added to it for the controllers
   ULONGLONG stats_logged_ = 0;
   // Counted for runtime-live.json (WriteLive), once a second.
   std::string gpu_name_;
@@ -308,7 +309,8 @@ void RuntimeStream::OnMessage(uint8_t type, const uint8_t* data, size_t size) {
         nlp::Tracking t;
         std::memcpy(&t, data, sizeof t);
         for (int side = 0; side < 2; side++) {
-          newlink::PredictController(t.hand[side], latency_ms_ / 1000);
+          // Not below 0: there is nothing left to take back from the pose the headset sent.
+          newlink::PredictController(t.hand[side], std::max(0.0f, latency_ms_ + controller_prediction_ms_) / 1000);
           if (pico_) newlink::PicoGripToTouch(t.hand[side], side == 1);
         }
         sh_->tracking.Write(t);
@@ -709,7 +711,7 @@ int RuntimeStream::Run() {
   HANDLE parent = o_.parent ? OpenProcess(SYNCHRONIZE, FALSE, o_.parent) : nullptr;
   Log("runtime: waiting for the headset and for OpenXR games (XR_RUNTIME_JSON = newlink-openxr.json)");
   uint32_t client = 0;
-  ULONGLONG pid_checked = 0;
+  ULONGLONG pid_checked = 0, settings_read = 0;
   while (true) {
     if (parent && WaitForSingleObject(parent, 0) == WAIT_OBJECT_0) { Log("runtime: NewLink closed"); break; }
     sh_->server_alive.store(GetTickCount64(), std::memory_order_release);
@@ -721,6 +723,12 @@ int RuntimeStream::Run() {
       const bool gone = !h || WaitForSingleObject(h, 0) == WAIT_OBJECT_0;
       if (h) CloseHandle(h);
       if (gone && sh_->client_pid.compare_exchange_strong(pid, 0)) pid = 0;
+    }
+    if (GetTickCount64() - settings_read >= 500) {
+      settings_read = GetTickCount64();
+      const int ms = std::clamp(LiveSetting(LiveSettings(), "controllerPrediction", controller_prediction_ms_),
+                                -newlink::kMaxControllerPredictionMs, newlink::kMaxControllerPredictionMs);
+      if (controller_prediction_ms_.exchange(ms) != ms) Log("runtime: controller prediction " + std::to_string(ms) + " ms");
     }
     if (pid != client) {
       client = pid;
@@ -749,6 +757,24 @@ int RuntimeStream::Run() {
 
 std::string MicOutput(const std::string& option) {
   return option == "off" ? "" : option.empty() ? newlink::FindVirtualCable() : option;
+}
+
+std::string LiveSettings() {
+  char dir[MAX_PATH] = "";
+  const DWORD n = GetEnvironmentVariableA("LOCALAPPDATA", dir, MAX_PATH);
+  if (!n || n >= MAX_PATH) return "";
+  FILE* f = std::fopen((std::string(dir) + "\\NewLink\\stream-live.txt").c_str(), "rb");
+  if (!f) return "";
+  char buf[4096];
+  const std::string text(buf, std::fread(buf, 1, sizeof buf, f));
+  std::fclose(f);
+  return text;
+}
+
+int LiveSetting(const std::string& text, const std::string& key, int missing) {
+  const std::string lines = "\n" + text;
+  const size_t at = lines.find("\n" + key + "=");
+  return at == std::string::npos ? missing : std::atoi(lines.c_str() + at + key.size() + 2);
 }
 
 std::vector<int16_t> MicStereo(const uint8_t* data, size_t size) {

@@ -1,5 +1,6 @@
 #include "server.h"
 
+#include "../desktop/headset_feedback.h"
 #include "../src/encoder_d3d12.h"
 #include "../src/encoder_nvenc.h"
 
@@ -153,6 +154,7 @@ void GripToTouchPose(TrackedPose& t, int side, bool vive) {
 
 StreamServer::StreamServer(ServerSettings s, LogFn log) : s_(std::move(s)), log_(std::move(log)) {
   hand_smoothing_pct_ = s_.hand_smoothing_pct;
+  controller_prediction_ms_ = s_.controller_prediction_ms;
   fovea_on_ = s_.fovea_gaze;
   rate_.Reset(s_.bitrate_kbps, SteadyMs());
   rate_.set_enabled(s_.adaptive_bitrate);
@@ -580,6 +582,11 @@ void StreamServer::ApplyLive(const std::string& text) {
   if (!hsm.empty() && std::atoi(hsm.c_str()) != hand_smoothing_pct_) {
     hand_smoothing_pct_ = std::clamp(std::atoi(hsm.c_str()), 0, 100);
     Log("live settings: hand smoothing " + std::to_string(hand_smoothing_pct_) + "%");
+  }
+  const std::string cp = LiveValue(text, "controllerPrediction");
+  if (!cp.empty()) {
+    const int ms = std::clamp(std::atoi(cp.c_str()), -kMaxControllerPredictionMs, kMaxControllerPredictionMs);
+    if (controller_prediction_ms_.exchange(ms) != ms) Log("live settings: controller prediction " + std::to_string(ms) + " ms");
   }
   const std::string ab = LiveValue(text, "adaptiveBitrate");
   if (!ab.empty()) {
@@ -1035,6 +1042,10 @@ void StreamServer::OnAppMessage(uint8_t type, const uint8_t* d, size_t n) {
       pacer_.OnHeadsetFrame();
       nlp::Tracking t;
       std::memcpy(&t, d, sizeof t);
+      // Moved here rather than through DriverPose_t::poseTimeOffset: the same maths as for Library games. SteamVR adds
+      // its own prediction to it. The head stays as sent: the headset reprojects the picture from that pose.
+      if (const int ms = controller_prediction_ms_)
+        for (nlp::ControllerState& c : t.hand) PredictController(c, float(ms) / 1000);
       std::lock_guard<std::mutex> l(track_mu_);
       TrackedPose h;
       h.valid = (t.head_flags & 1) != 0;

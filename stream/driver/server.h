@@ -99,6 +99,7 @@ struct ServerSettings {
   uint32_t face_flags = 0;    // the face part of `tracking` (kTrackFace, kTrackEyes): what goes to VRCFaceTracking
   bool hand_tracking = false; // a controller put down is replaced by the tracked hand (kTrackHands in `tracking`)
   int hand_smoothing_pct = 30;  // HandSmoother strength, changed live
+  int controller_prediction_ms = 0;  // added to SteamVR's own prediction of the controllers, changed live
   bool separate_ring = true;    // SeparateRing on the tracked hands, changed live
   int face_port = 29763;
   bool face_header = false;
@@ -246,6 +247,7 @@ class StreamServer {
   std::atomic<uint64_t> body_gen_{0};
   HandSmoother hand_smoother_[2];                      // under track_mu_
   std::atomic<int> hand_smoothing_pct_{30};
+  std::atomic<int> controller_prediction_ms_{0};
   std::atomic<bool> separate_ring_{true};
   // Where the runtime puts a controller's aim pose relative to its grip pose, measured on the controllers themselves
   // (rotation x y z w, position in the grip's frame): a hand's ray becomes the controller pose that points the same way.

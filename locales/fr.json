@@ -101,6 +101,8 @@
   "app.tracking.hands.smoothing.desc": "Calme le tremblement des mains suivies ; une main rapide est à peine retenue. Plus haut : plus stable, un peu plus lent. S'applique tout de suite.",
   "app.tracking.hands.ring": "Séparer l'annulaire de l'auriculaire",
   "app.tracking.hands.ring.desc": "Plier seulement le petit doigt (pour toucher le pouce) entraîne aussi l'annulaire : il est rouvert pour que les gestes les distinguent. Un poing reste tel quel. S'applique tout de suite.",
+  "app.tracking.controllers.prediction": "Prédiction des manettes",
+  "app.tracking.controllers.prediction.desc": "Avance les manettes dans le sens de leur mouvement, pour compenser le délai du streaming. Augmentez-la si elles traînent derrière vos mains, baissez-la si elles dépassent leur position ou tremblent quand vous bougez. 0 est le réglage automatique ; la tête et les mains suivies ne changent pas. S'applique tout de suite.",
   "app.tracking.body.title": "Corps entier · PICO Motion Tracker",
   "app.tracking.body.nopoints": "Aucun point du squelette choisi",
   "app.tracking.body.quick.legs": "Jambes",
