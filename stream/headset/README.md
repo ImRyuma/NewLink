@@ -114,6 +114,12 @@ take `-AdbHost <pc>` (`build.ps1 -Install -AdbHost <pc>`, `tools/headset-log.ps1
     the microphone.
   - Local dimming (only where the runtime offers `XR_META_local_dimming`, the Quest Pro): on by default; deeper
     blacks, with some glow around bright objects.
+- Passthrough (`src/passthrough.cpp`; the button under every screen of the panel, also in the window once the VR view has run
+  once and found what the runtime offers): "Around you" shows the real room instead of the virtual one behind the
+  panel (PC list, home, Library, waiting screen) and behind the desktop's big screen. `XR_FB_passthrough` on Quest and
+  PICO, `XR_HTC_passthrough` on VIVE, else the `ALPHA_BLEND` blend mode; the button is absent without any of them. On
+  Quest the boundary is hidden meanwhile (`XR_META_boundary_visibility`) and comes back with the virtual room or a
+  game's picture. Log lines `passthrough:` and `boundary:`.
 - Colour space: where the runtime offers `XR_FB_color_space`, the app tells it the picture is Rec.709 (what the PC
   encodes), so a wide-gamut panel such as the Quest Pro's converts it instead of stretching the colours.
   `adb shell setprop debug.newlink.colorspace <n>` (XrColorSpaceFB value) picks another one to compare; the log line

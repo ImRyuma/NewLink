@@ -104,7 +104,7 @@ only HTC standalone entry: Focus 3):
   whether `false` still starts the hand service. NewLink keeps `false` until a VIVE run shows hands work.
 - Not yet supported: VIVE Ultimate Trackers (`XR_HTC_vive_xr_tracker_interaction`, beta, XR Elite and Focus 3, with
   the `wave.feature.tracker` manifest entry) and wrist trackers, so `motionTrackers` stays false for VIVE in
-  `models.js`; HTC passthrough and foveation, which NewLink does not use on any headset.
+  `models.js`; HTC foveation, which NewLink does not use on any headset. HTC passthrough is written, not tried on a VIVE.
 
 Apple Vision Pro is recognised by the PC app (`models.js`) but cannot run the headset app: visionOS has no Android or
 OpenXR.

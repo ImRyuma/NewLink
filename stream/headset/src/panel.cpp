@@ -41,7 +41,8 @@ struct Strings {
       *library_desc, *beta, *big_screen, *leave_big_screen, *recenter,
       *usb_cable, *remote_connecting, *remote_hint,
       *link_title, *link_mode, *link_now, *link_none, *choose, *chosen, *back,
-      *address, *address_title, *address_hint, *call_unreachable, *call_refused, *pair_hint_away;
+      *address, *address_title, *address_hint, *call_unreachable, *call_refused, *pair_hint_away,
+      *passthrough, *around, *around_note, *virtual_room, *real_room;
   const char *link_names[5], *link_notes[5];   // by nlc::Link, 0: automatic
 };
 const Strings kEn = {
@@ -91,6 +92,7 @@ const Strings kEn = {
     "No answer. On that PC, NewLink must be open and remote access turned on and ready.",
     "That PC did not accept. Try again, and check that NewLink is up to date on it.",
     "Give this code to the person at that PC: a window of NewLink asks for it there. Only once: the headset then finds this PC by itself.",
+    "Passthrough", "Around you", "Around NewLink's menus in VR and the desktop on the big screen.", "Virtual room", "Real room",
     {"Automatic", "USB cable", "Hotspot", "Wi-Fi", "Internet"},
     {"The best one there is: a cable, then the network the headset is on, then the Internet.",
      "A cable to the PC, with USB tethering turned on (button below).",
@@ -147,6 +149,7 @@ const Strings kFr = {
     "Pas de réponse. Sur ce PC, NewLink doit être ouvert et l'accès à distance activé et prêt.",
     "Ce PC n'a pas accepté. Réessaie, et vérifie que NewLink y est à jour.",
     "Donne ce code à la personne devant ce PC : une fenêtre de NewLink le lui demande. Une seule fois : le casque retrouve ensuite ce PC tout seul.",
+    "Passthrough", "Autour de toi", "Autour des menus de NewLink en VR et du bureau sur grand écran.", "Pièce virtuelle", "Pièce réelle",
     {"Automatique", "Câble USB", "Hotspot", "Wi-Fi", "Internet"},
     {"La meilleure disponible : un câble, puis le réseau du casque, puis Internet.",
      "Un câble vers le PC, avec « Partage via USB » activé (bouton ci-dessous).",
@@ -572,6 +575,9 @@ void Panel::ConnectionChip(const std::string& pc, float right) {
 void Panel::Footer() {
   const Strings& t = french_ ? kFr : kEn;
   Text(Format(t.footer, kAppVersionName), L, kHeight - 26.0f, 16, kFaint);
+  // Under every screen, between their own bottom buttons.
+  if ((model_.features & nlc::kFeatPassthrough) && !passthrough_open_)
+    ButtonAt(kWidth / 2 - 140, 744, 280, 44, t.passthrough, {PanelAction::kPassthroughPage, {}}, false);
 }
 
 void Panel::ButtonAt(int x, int y, int w, int h, const std::string& label, PanelAction a, bool primary, bool enabled) {
@@ -727,6 +733,33 @@ void Panel::PaintLink() {
   }
   ButtonAt(int(L), 696, 220, 52, t.back, {PanelAction::kLinkPage, {}}, false);
   if (model_.window && model_.usb_sharing) ButtonAt(int(R) - 420, 696, 420, 52, t.usb_cable, {PanelAction::kUsbSharing, {}}, false);
+  Footer();
+}
+
+void Panel::PaintPassthrough() {
+  const Strings& t = french_ ? kFr : kEn;
+  const MenuSettings& s = model_.settings;
+  Header(t.passthrough);
+  const int rh = 80, ch = 50, cx = int(L + 420), cw = int(R - L - 440);
+  float y = 150;
+  auto row = [&](const char* name, const char* note) {
+    Glass(L, y, W, rh, 20, 0x0AFFFFFF);
+    Text(name, L + 24, y + 30, 21, kText, true);
+    Wrap(note, L + 24, y + 52, 15, 18, 380, kDim);
+  };
+  auto choices = [&](const std::vector<std::string>& labels, int MenuSettings::*setting) {
+    std::vector<PanelAction> acts;
+    for (int i = 0; i < int(labels.size()); i++) {
+      PanelAction a{PanelAction::kSetting, {}};
+      a.value = i;
+      a.setting = setting;
+      acts.push_back(a);
+    }
+    Choices(cx, int(y) + (rh - ch) / 2, cw, ch, labels, s.*setting, acts);
+  };
+  row(t.around, t.around_note);
+  choices({t.virtual_room, t.real_room}, &MenuSettings::passthrough);
+  ButtonAt(int(L), 696, 220, 52, t.back, {PanelAction::kPassthroughPage, {}}, false);
   Footer();
 }
 
@@ -1140,6 +1173,7 @@ void Panel::Paint() {
 
   Background();
   if (link_open_ && !c.pairing) { PaintLink(); return; }
+  if (passthrough_open_ && !c.pairing) { PaintPassthrough(); return; }
 
   // The immersive activity before SteamVR's picture arrives.
   if (m.vr_activity && !m.streaming && !(m.vr_home && c.launch_target == 0)) {
@@ -1226,6 +1260,7 @@ PanelAction Panel::Update(const PanelModel& m, float u, float v, bool click) {
   if (dots_) s += "|d" + std::to_string(NowNs() / 33000000);   // the loading dots move: 30 repaints per second
   if (m.streaming && !m.menu_open) link_open_ = false;   // the menu closed
   s += std::string("|r") + (c.remote ? "1" : "0") + (m.usb_sharing ? "1" : "0") + std::to_string(c.link) + std::to_string(c.link_mode) + (link_open_ ? "o" : "");
+  s += std::string("|p") + (passthrough_open_ ? "o" : "") + ((m.features & nlc::kFeatPassthrough) ? "1" : "0") + std::to_string(m.settings.passthrough);
   if (c.connected || c.wanting) address_open_ = false;   // the address led to a PC
   s += "|a" + std::to_string(c.call) + (address_open_ ? "o" + address_ : "");
   signature_ = s;
@@ -1243,6 +1278,10 @@ PanelAction Panel::Update(const PanelModel& m, float u, float v, bool click) {
   if (click && hover >= 0) act = buttons_[size_t(hover)].action;
   if (act.kind == PanelAction::kLinkPage) {   // painted from the next frame on
     link_open_ = !link_open_;
+    act = {};
+  } else if (act.kind == PanelAction::kPassthroughPage) {
+    passthrough_open_ = !passthrough_open_;
+    link_open_ = false;
     act = {};
   } else if (act.kind == PanelAction::kAddressPage) {
     address_open_ = !address_open_;

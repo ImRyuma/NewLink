@@ -1,4 +1,4 @@
-// Settings chosen in the menu over a SteamVR game (panel.cpp, PaintGameMenu), kept on the headset in the app's own
+// Settings chosen in the headset's menus (panel.cpp, PaintGameMenu and PaintPassthrough), kept on the headset in the app's own
 // files (menu-settings.txt, key=value lines). They change the picture and the sound on the headset only; -1 means
 // "what NewLink on the PC asks for" (StreamConfig).
 #pragma once
@@ -15,6 +15,7 @@ struct MenuSettings {
   bool mic = true;    // the microphone goes to the PC (muted: silence is sent instead)
   bool dimming = true;   // local dimming, on headsets whose runtime offers it (XR_META_local_dimming)
   int desktop_size = 220;   // the desktop's virtual screen in the VR view, centimetres wide
+  int passthrough = 0;      // 1: the real room instead of NewLink's own around the panel and the desktop
 
   void Load(const std::string& path) {
     FILE* f = std::fopen(path.c_str(), "r");
@@ -31,6 +32,7 @@ struct MenuSettings {
       else if (!std::strcmp(line, "mic")) mic = v != 0;
       else if (!std::strcmp(line, "dimming")) dimming = v != 0;
       else if (!std::strcmp(line, "desktopSize")) desktop_size = std::max(140, std::min(400, v));
+      else if (!std::strcmp(line, "passthrough")) passthrough = v != 0;
     }
     std::fclose(f);
   }
@@ -42,6 +44,7 @@ struct MenuSettings {
     if (!f) return false;
     std::fprintf(f, "sharpen=%d\ncolor=%d\nvolume=%d\nmic=%d\ndimming=%d\ndesktopSize=%d\n", sharpen, color, volume,
                  mic ? 1 : 0, dimming ? 1 : 0, desktop_size);
+    std::fprintf(f, "passthrough=%d\n", passthrough);
     const bool ok = std::fclose(f) == 0;
     return ok && std::rename(tmp.c_str(), path.c_str()) == 0;
   }
