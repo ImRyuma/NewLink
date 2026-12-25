@@ -7,6 +7,9 @@
 #define XR_USE_GRAPHICS_API_OPENGL_ES
 #include <openxr/openxr.h>
 
+#include <cstdint>
+#include <vector>
+
 class Scene {
  public:
   bool Init();
@@ -20,15 +23,25 @@ class Scene {
   // both sides), from convert_webxr_controllers.py --headset.
   bool LoadControllers(AAssetManager* assets, const char* profile);
   bool HasControllers() const { return mesh_[0].count && mesh_[1].count; }
+  // What moves a controller's parts, each 0 to 1 (the stick's axes rest at 0.5): the order is the .bin files'.
+  enum Input { kTrigger, kSqueeze, kButtonA /* X */, kButtonB /* Y */, kMenu, kStickX /* 1: right */,
+               kStickY /* 1: down */, kStickClick, kInputs };
   // Controller `side` (0 left) at its OpenXR grip pose, depth-tested: the bound framebuffer needs a depth buffer.
-  void DrawController(const XrPosef& eye, const XrFovf& fov, int side, const XrPosef& grip);
+  void DrawController(const XrPosef& eye, const XrFovf& fov, int side, const XrPosef& grip, const float (&input)[kInputs]);
   // 4x MSAA for a framebuffer that renders into `texture` (GL_EXT_multisampled_render_to_texture: resolved on the
   // tile, no extra pass): attaches it to the bound framebuffer and gives `depth` multisampled storage. False without
   // the extension (then attach and allocate as usual).
   bool AttachMultisampled(GLuint texture, GLuint depth, int w, int h);
 
  private:
-  struct Mesh { GLuint vao = 0, vbo = 0, ibo = 0, tex = 0; GLsizei count = 0; };
+  // One motion of a part (convert_webxr_controllers.py, headset_mesh): its triangles, the point it turns about, and its
+  // turn and move at both ends of the input's travel.
+  struct Motion {
+    uint32_t input, first, count;
+    XrVector3f pivot;
+    XrPosef end[2];
+  };
+  struct Mesh { GLuint vao = 0, vbo = 0, ibo = 0, tex = 0; GLsizei count = 0; std::vector<Motion> motions; };
   GLuint room_ = 0, veil_ = 0, ray_ = 0, model_ = 0, vao_ = 0;
   Mesh mesh_[2];
   float aniso_ = 0;   // GL_EXT_texture_filter_anisotropic's limit, 0 without it
