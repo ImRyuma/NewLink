@@ -123,6 +123,9 @@ void Control::SaveRemote() {
 
 bool Control::LinkAllowed(int link) const {
   if (!link_mode_ || link == link_mode_) return true;
+  // Windows gives 192.168.137.x to its hotspot and to any connection it shares (ICS), such as an access point plugged
+  // into the PC: for the headset both are Wi-Fi.
+  if (link_mode_ == int(nlc::kLinkWifi) && link == int(nlc::kLinkHotspot)) return true;
   // The PC gives its Internet address over a local connection only: without one, or with one that no longer answers,
   // the Internet mode would wait forever next to the PC.
   return link_mode_ == int(nlc::kLinkInternet) &&
