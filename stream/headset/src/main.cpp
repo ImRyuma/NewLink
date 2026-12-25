@@ -35,6 +35,7 @@
 #include "body_face.h"
 #include "control.h"
 #include "menu_settings.h"
+#include "microgestures.h"
 #include "telemetry.h"
 #include "wifi_lock.h"
 #include "decoder.h"
@@ -387,10 +388,11 @@ class App {
   void SaveMenuSettings() {
     ApplyMenuSettings();
     if (!menu_settings_.Save(menu_settings_path_)) LOGE("menu settings: could not save %s", menu_settings_path_.c_str());
-    LOGI("menu settings: sharpen %d, colour %d, volume %d%%, microphone %s, local dimming %s", menu_settings_.sharpen,
+    LOGI("menu settings: sharpen %d, colour %d, volume %d%%, microphone %s, local dimming %s, thumb gestures %s", menu_settings_.sharpen,
          menu_settings_.color, menu_settings_.volume, menu_settings_.mic ? "on" : "muted",
-         menu_settings_.dimming ? "on" : "off");
+         menu_settings_.dimming ? "on" : "off", menu_settings_.gestures ? "on" : "off");
   }
+  void ThumbGestures(float* u, float* v, bool* click);
   bool UpdateTriggers(const nlp::Tracking& t);   // picks the ray's hand; true: that hand's trigger was just pressed
   // Where the ray of a controller meets a quad (pose, size in metres): u, v from its top-left, and the distance.
   static bool RayHit(const nlp::ControllerState& c, const XrPosef& quad, float w, float h, float* u, float* v,
@@ -573,6 +575,9 @@ class App {
   float display_hz_ = 0;
   Panel panel_;
   Scene scene_;
+  Microgestures gestures_;
+  float focus_[2] = {-1, -1};       // the panel point thumb swipes moved to (-1: the ray points)
+  float focus_ray_[2] = {-1, -1};   // where the ray was then
   BodyFace body_face_;   // face and body tracking for the PC (StreamConfig.tracking)
   std::atomic<int64_t> tracking_request_{-1};   // kTrackingRequest not applied yet (-1: none)
   bool panel_ok_ = false, panel_shown_ = false, menu_open_ = false;
@@ -756,6 +761,7 @@ bool App::InitXr() {
   // What this app does with the stream, whatever the runtime.
   caps_.features = xr_.features | kAppFeatures | (xr_.pico_layer_settings ? nlc::kFeatSuperResolution : 0);
   body_face_.PickExtensions(exts, &enable);
+  gestures_.PickExtensions(exts, menu_settings_.gestures, &enable);
   for (auto& e : exts)
     if (!std::strcmp(e.extensionName, XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME)) {
       bool added = false;
@@ -964,10 +970,13 @@ void App::InitActions() {
     sc.action = a_aim_pose_;
     xrCreateActionSpace(session_, &sc, &aim_space_[h]);
   }
-  XrActionSet sets[2] = {action_set_, gaze_set_};
+  gestures_.Init(instance_, session_, a_grip_pose_, a_aim_pose_, a_trigger_);
+  std::vector<XrActionSet> sets = {action_set_};
+  if (gaze_set_) sets.push_back(gaze_set_);
+  if (gestures_.set()) sets.push_back(gestures_.set());
   XrSessionActionSetsAttachInfo at{XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO};
-  at.countActionSets = gaze_set_ ? 2 : 1;
-  at.actionSets = sets;
+  at.countActionSets = uint32_t(sets.size());
+  at.actionSets = sets.data();
   XrOk(xrAttachSessionActionSets(session_, &at), "xrAttachSessionActionSets");
 }
 
@@ -1589,9 +1598,11 @@ nlp::Tracking App::ReadTracking(XrTime target, XrTime display, const XrSpaceLoca
     std::memcpy(t.head_angular_velocity, &head_vel.angularVelocity, 12);
   }
   if (state_ == XR_SESSION_STATE_FOCUSED && action_set_) {
-    XrActiveActionSet aas[2] = {{action_set_, XR_NULL_PATH}, {gaze_set_, XR_NULL_PATH}};
+    XrActiveActionSet aas[3] = {{action_set_, XR_NULL_PATH}};
     XrActionsSyncInfo si{XR_TYPE_ACTIONS_SYNC_INFO};
-    si.countActiveActionSets = gaze_set_ ? 2 : 1;
+    si.countActiveActionSets = 1;
+    if (gaze_set_) aas[si.countActiveActionSets++] = {gaze_set_, XR_NULL_PATH};
+    if (gestures_.set() && panel_shown_) aas[si.countActiveActionSets++] = {gestures_.set(), XR_NULL_PATH};   // never in a game
     si.activeActionSets = aas;
     xrSyncActions(session_, &si);
     for (int h = 0; h < 2; h++) {
@@ -1645,6 +1656,7 @@ nlp::Tracking App::ReadTracking(XrTime target, XrTime display, const XrSpaceLoca
       XrSpaceLocation la{XR_TYPE_SPACE_LOCATION};
       if (XR_SUCCEEDED(xrLocateSpace(aim_space_[h], base_space_, display, &la))) PutPose(c.aim, la.pose);
     }
+    if (gestures_.MenuPressed(base_space_, display)) t.hand[0].buttons |= nlp::kBtnMenu;
     std::vector<nlp::Haptics> hs;
     {
       std::lock_guard<std::mutex> l(haptic_mu_);
@@ -1730,7 +1742,10 @@ bool App::UpdatePanel(nlp::Tracking& t, const XrSpaceLocation& head, bool stream
   if (shown && !panel_shown_) PlacePanel(head.pose);
   panel_shown_ = shown;
   ray_hit_ = false;
-  if (!shown) return false;
+  if (!shown) {
+    focus_[0] = -1;
+    return false;
+  }
 
   // Ray of the hand that last pressed its trigger.
   bool click = UpdateTriggers(t);
@@ -1743,6 +1758,7 @@ bool App::UpdatePanel(nlp::Tracking& t, const XrSpaceLocation& head, bool stream
     if (!RayHit(c, panel_pose_, Panel::kMetersWide, Panel::kMetersHigh, &u, &v, &dist)) dist = 1.5f;
     SetRay(c, dist);
   }
+  ThumbGestures(&u, &v, &click);
 
   PanelModel m;
   m.ctl = control_.Get();
@@ -1781,6 +1797,8 @@ bool App::UpdatePanel(nlp::Tracking& t, const XrSpaceLocation& head, bool stream
   m.mic_used = (audio_state_ & nlp::kMicToPc) != 0;
   m.dimming_available = xr_.local_dimming;
   m.dimming = menu_settings_.dimming;
+  m.gestures_available = gestures_.available();
+  m.gestures = menu_settings_.gestures;
   if (test_u >= 0) {   // hover first so the click lands on the button under that point
     panel_.Update(m, test_u, test_v, false);
     u = test_u;
@@ -1823,6 +1841,7 @@ bool App::UpdatePanel(nlp::Tracking& t, const XrSpaceLocation& head, bool stream
     case PanelAction::kColor: menu_settings_.color = a.value; SaveMenuSettings(); break;
     case PanelAction::kVolume: menu_settings_.volume = a.value; SaveMenuSettings(); SendAudioSettings(true); break;
     case PanelAction::kMic: menu_settings_.mic = a.value != 0; SaveMenuSettings(); SendAudioSettings(true); break;
+    case PanelAction::kGestures: menu_settings_.gestures = a.value != 0; SaveMenuSettings(); break;
     case PanelAction::kDimming: menu_settings_.dimming = a.value != 0; SaveMenuSettings(); break;
     case PanelAction::kBackHome:
       if (VrHome()) { StopStream(); control_.ClearLaunch(); menu_open_ = false; }   // the home is here
@@ -1834,6 +1853,26 @@ bool App::UpdatePanel(nlp::Tracking& t, const XrSpaceLocation& head, bool stream
     for (auto& h : t.hand) { h.buttons = 0; h.trigger = h.grip = h.stick_x = h.stick_y = 0; }
   }
   return true;
+}
+
+// Thumb gestures of bare hands in the panel: a swipe moves to the next button that way, from the last one or from where
+// the ray points; a tap clicks. The ray takes over again once it moves away from where it was.
+void App::ThumbGestures(float* u, float* v, bool* click) {
+  const Microgestures::Gesture g = state_ == XR_SESSION_STATE_FOCUSED ? gestures_.Read(session_) : Microgestures::kNone;
+  const bool focused = focus_[0] >= 0;
+  if (g >= Microgestures::kLeft && g <= Microgestures::kBackward) {
+    float x = focused ? focus_[0] : *u >= 0 ? *u : 0.5f, y = focused ? focus_[1] : *u >= 0 ? *v : 0.5f;
+    const int dx = g == Microgestures::kLeft ? -1 : g == Microgestures::kRight ? 1 : 0;
+    const int dy = g == Microgestures::kForward ? -1 : g == Microgestures::kBackward ? 1 : 0;
+    if (panel_.Step(dx, dy, &x, &y)) {
+      focus_[0] = x; focus_[1] = y;
+      focus_ray_[0] = *u; focus_ray_[1] = *v;
+    }
+  } else if (focused && *u >= 0 && (focus_ray_[0] < 0 || std::hypot(*u - focus_ray_[0], *v - focus_ray_[1]) > 0.15f)) {
+    focus_[0] = -1;
+  }
+  if (focus_[0] >= 0) { *u = focus_[0]; *v = focus_[1]; }
+  if (g == Microgestures::kTap) *click = true;
 }
 
 bool App::UpdateTriggers(const nlp::Tracking& t) {
@@ -2671,6 +2710,9 @@ bool App::Init() {
   if (__system_property_get("debug.newlink.model", test_model) > 0) std::strcpy(model, test_model);
   device_name_ = model[0] ? model : "PICO";
   app_->activity->vm->AttachCurrentThread(&env_, nullptr);
+  const std::string files = app_->activity->internalDataPath ? app_->activity->internalDataPath : ".";
+  menu_settings_path_ = files + "/menu-settings.txt";
+  menu_settings_.Load(menu_settings_path_);   // before OpenXR: the thumb gestures need their extensions
   if (!InitXr()) return false;
   // Ask for the microphone, and PICO's face and eye data where the runtime has them, at start: the headset's
   // permission dialogs pause the app, better now than mid-game.
@@ -2686,9 +2728,6 @@ bool App::Init() {
   if (!panel_ok_) LOGE("panel unavailable");
   const char* look = ControllerModel(device_name_);
   LOGI("controller models: %s", look && scene_.LoadControllers(app_->activity->assetManager, look) ? look : "none");
-  const std::string files = app_->activity->internalDataPath ? app_->activity->internalDataPath : ".";
-  menu_settings_path_ = files + "/menu-settings.txt";
-  menu_settings_.Load(menu_settings_path_);
   ApplyMenuSettings();
   links::Init(app_->activity->vm, app_->activity->clazz);
   StartSharedControl(files, device_name_);
@@ -2735,6 +2774,7 @@ void App::Shutdown() {
   if (!panel_sc_.fbos.empty()) glDeleteFramebuffers(GLsizei(panel_sc_.fbos.size()), panel_sc_.fbos.data());
   if (panel_sc_.handle) xrDestroySwapchain(panel_sc_.handle);
   body_face_.Shutdown();
+  gestures_.Shutdown();
   if (session_) xrDestroySession(session_);
   if (instance_) xrDestroyInstance(instance_);
   if (display_ != EGL_NO_DISPLAY) {

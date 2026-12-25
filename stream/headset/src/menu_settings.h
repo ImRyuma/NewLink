@@ -14,6 +14,7 @@ struct MenuSettings {
   int volume = 100;   // the PC's sound on the headset, percent
   bool mic = true;    // the microphone goes to the PC (muted: silence is sent instead)
   bool dimming = true;   // local dimming, on headsets whose runtime offers it (XR_META_local_dimming)
+  bool gestures = false;    // thumb gestures of bare hands in the panel (microgestures.h), from the next start
   int desktop_size = 220;   // the desktop's virtual screen in the VR view, centimetres wide
 
   void Load(const std::string& path) {
@@ -30,6 +31,7 @@ struct MenuSettings {
       else if (!std::strcmp(line, "volume")) volume = std::max(0, std::min(100, v));
       else if (!std::strcmp(line, "mic")) mic = v != 0;
       else if (!std::strcmp(line, "dimming")) dimming = v != 0;
+      else if (!std::strcmp(line, "gestures")) gestures = v != 0;
       else if (!std::strcmp(line, "desktopSize")) desktop_size = std::max(140, std::min(400, v));
     }
     std::fclose(f);
@@ -40,8 +42,8 @@ struct MenuSettings {
     const std::string tmp = path + ".tmp";
     FILE* f = std::fopen(tmp.c_str(), "w");
     if (!f) return false;
-    std::fprintf(f, "sharpen=%d\ncolor=%d\nvolume=%d\nmic=%d\ndimming=%d\ndesktopSize=%d\n", sharpen, color, volume,
-                 mic ? 1 : 0, dimming ? 1 : 0, desktop_size);
+    std::fprintf(f, "sharpen=%d\ncolor=%d\nvolume=%d\nmic=%d\ndimming=%d\ngestures=%d\ndesktopSize=%d\n", sharpen, color, volume,
+                 mic ? 1 : 0, dimming ? 1 : 0, gestures ? 1 : 0, desktop_size);
     const bool ok = std::fclose(f) == 0;
     return ok && std::rename(tmp.c_str(), path.c_str()) == 0;
   }

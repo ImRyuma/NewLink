@@ -37,6 +37,8 @@ struct PanelModel {
   bool mic_used = false;         // the PC asked for the microphone
   bool dimming_available = false;   // the runtime offers local dimming (Quest Pro)
   bool dimming = true;
+  bool gestures_available = false;  // the runtime offers thumb gestures (Quest)
+  bool gestures = false;
   bool library_settings = false;   // the Library's settings screen is open (in place of its games)
   int library_page = 0;            // the Library's page of 12 games shown
 };
@@ -44,7 +46,7 @@ struct PanelModel {
 struct PanelAction {
   enum Kind { kNone, kChoose, kShowList, kLaunchSteamVr, kLaunchLibrary, kResume, kLaunchDesktop,
               kQuitDesktop, kBackHome, kSelectScreen, kSharpen, kColor, kVolume, kMic,
-              kDimming, kLaunchGame, kQuitGame, kLibrarySettings, kLibraryBack, kRenderSize, kLibBitrate,
+              kDimming, kGestures, kLaunchGame, kQuitGame, kLibrarySettings, kLibraryBack, kRenderSize, kLibBitrate,
               kLibAudio, kLibraryPage, kBigScreen, kScreenSize, kRecenter, kUsbSharing, kLinkMode, kCallAddress,
               kAddressPage, kAddressKey /* the panel's own: the keypad that enters a PC's address */,
               kLinkPage /* the panel's own: opens or closes the connection screen */,
@@ -53,7 +55,7 @@ struct PanelAction {
   nlp::KeyPress key{};        // kKey: what goes to the PC
   int screen = 0;             // kSelectScreen: 0-based PC screen
   std::string text{};         // kCallAddress: the address
-  int value = 0;              // kScreenSize: centimetres; kLibraryPage: the page; kLaunchGame: the game's id; kRenderSize: px per eye; kLibBitrate: Mb/s; kLibAudio: 1 on; kSharpen, kColor: the choice (-1: the PC's); kVolume: percent; kMic, kDimming: 1 on, 0 off; kLinkMode: nlc::Link
+  int value = 0;              // kScreenSize: centimetres; kLibraryPage: the page; kLaunchGame: the game's id; kRenderSize: px per eye; kLibBitrate: Mb/s; kLibAudio: 1 on; kSharpen, kColor: the choice (-1: the PC's); kVolume: percent; kMic, kDimming, kGestures: 1 on, 0 off; kLinkMode: nlc::Link
 };
 
 class Panel {
@@ -69,6 +71,8 @@ class Panel {
   // Lays out the panel for this model, redraws it when something changed and handles a click at (u, v) (0..1 from the
   // top-left; negative when the ray misses). Returns what the user asked for.
   PanelAction Update(const PanelModel& m, float u, float v, bool click);
+  // The middle of the button next to the point (u, v) in a direction (dx, dy: -1, 0 or 1); false: none that way.
+  bool Step(int dx, int dy, float* u, float* v) const;
   // Draws the panel and the cursor into the bound framebuffer (the quad layer's swapchain image).
   // blend: over what is already drawn (the window's desktop bar, at the bottom; the rest of the panel transparent).
   void Draw(bool blend = false);
