@@ -35,6 +35,7 @@
 #include "body_face.h"
 #include "control.h"
 #include "menu_settings.h"
+#include "motion.h"
 #include "telemetry.h"
 #include "wifi_lock.h"
 #include "decoder.h"
@@ -359,8 +360,8 @@ class App {
   std::vector<RetiredVideo> retired_;
   nlp::Tracking ReadTracking(XrTime target, XrTime display, const XrSpaceLocation& head, const XrSpaceVelocity& head_vel);
   // HTC's runtime gives velocities in another frame than the poses (as ALVR found): on HTC headsets they are worked
-  // out from the pose `space` has a little after `time` instead. False when that later pose is not known.
-  bool VelocityFromPoses(XrSpace space, XrTime time, const XrPosef& now, float linear[3], float angular[3]);
+  // out from the controller's own poses, frame after frame, instead.
+  PoseMotion hand_motion_[2];
   bool htc_ = false;   // an HTC VIVE headset (ro.product.manufacturer)
   // HTC: the head pose sent to the PC, `ahead_ns` after the display time, worked out here from the head's motion over
   // the 10 ms before the display time instead of asked of the runtime for that later time: a VIVE XR Elite showed wide
@@ -1476,34 +1477,6 @@ void App::SendInfoIfChanged(const XrView* views, const XrFrameState& fs) {
 // Called once per display frame, after the pictures are updated: when a new picture is shown, its pose was sampled
 // for pose_time = (display time then + horizon then); it is on screen at this display time, so the full pipeline
 // latency is (display time - pose_time + horizon). The horizon follows it, smoothed.
-void TurnRate(const XrPosef& from, const XrPosef& to, float dt, float linear[3], float angular[3]);
-bool App::VelocityFromPoses(XrSpace space, XrTime time, const XrPosef& now, float linear[3], float angular[3]) {
-  constexpr XrTime kStep = 10'000'000;   // 10 ms
-  XrSpaceLocation later{XR_TYPE_SPACE_LOCATION};
-  const XrSpaceLocationFlags ok = XR_SPACE_LOCATION_ORIENTATION_VALID_BIT | XR_SPACE_LOCATION_POSITION_VALID_BIT;
-  if (XR_FAILED(xrLocateSpace(space, base_space_, time + kStep, &later)) || (later.locationFlags & ok) != ok)
-    return false;
-  TurnRate(now, later.pose, kStep * 1e-9f, linear, angular);
-  return true;
-}
-
-// Velocities of a motion from `from` to `to` in `dt` seconds: linear, and the turn in the base space
-// (to * inverse(from)) as an axis scaled by its rate in radians per second.
-void TurnRate(const XrPosef& from, const XrPosef& to, float dt, float linear[3], float angular[3]) {
-  linear[0] = (to.position.x - from.position.x) / dt;
-  linear[1] = (to.position.y - from.position.y) / dt;
-  linear[2] = (to.position.z - from.position.z) / dt;
-  const XrQuaternionf& a = to.orientation;
-  const XrQuaternionf b{-from.orientation.x, -from.orientation.y, -from.orientation.z, from.orientation.w};
-  float d[4] = {a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y, a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
-                a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w, a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z};
-  if (d[3] < 0) for (float& x : d) x = -x;   // the short way round
-  const float sin_half = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
-  const float angle = 2.0f * std::atan2(sin_half, d[3]);
-  const float k = sin_half > 1e-6f ? angle / sin_half / dt : 2.0f / dt;
-  for (int i = 0; i < 3; i++) angular[i] = d[i] * k;
-}
-
 void App::UpdatePrediction(const XrFrameState& fs) {
   const FramePose& p = video_[0].pose;
   if (!video_[0].image || p.frame == last_shown_frame_ || p.pose_time <= 0) return;
@@ -1634,13 +1607,13 @@ nlp::Tracking App::ReadTracking(XrTime target, XrTime display, const XrSpaceLoca
           (l.locationFlags & pose_ok) == pose_ok) {
         c.flags |= 2;
         PutPose(c.pose, l.pose);
-        if (v.velocityFlags & XR_SPACE_VELOCITY_LINEAR_VALID_BIT) {
+        if (htc_) {
+          if (hand_motion_[h].Update(display, l.pose, c.linear_velocity, c.angular_velocity)) c.flags |= 4;
+        } else if (v.velocityFlags & XR_SPACE_VELOCITY_LINEAR_VALID_BIT) {
           c.flags |= 4;
           std::memcpy(c.linear_velocity, &v.linearVelocity, 12);
           std::memcpy(c.angular_velocity, &v.angularVelocity, 12);
         }
-        if (htc_ && VelocityFromPoses(grip_space_[h], display, l.pose, c.linear_velocity, c.angular_velocity))
-          c.flags |= 4;
       }
       XrSpaceLocation la{XR_TYPE_SPACE_LOCATION};
       if (XR_SUCCEEDED(xrLocateSpace(aim_space_[h], base_space_, display, &la))) PutPose(c.aim, la.pose);
