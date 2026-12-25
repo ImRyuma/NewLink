@@ -101,6 +101,8 @@
   "app.tracking.hands.smoothing.desc": "Calms the tremor of the tracked hands; a fast hand is barely held back. Higher: steadier, a little slower. Applies at once.",
   "app.tracking.hands.ring": "Ring finger apart from the little finger",
   "app.tracking.hands.ring.desc": "Bending only the little finger (to touch the thumb) also pulls the ring finger: it is opened again so that gestures tell them apart. A fist stays as it is. Applies at once.",
+  "app.tracking.controllers.prediction": "Controller prediction",
+  "app.tracking.controllers.prediction.desc": "Moves the controllers ahead along their motion, to make up for the delay of the stream. Raise it if they trail behind your hands, lower it if they overshoot or shake when you move. 0 is the automatic setting; the head and the tracked hands do not change. Applies at once.",
   "app.tracking.body.title": "Full body · PICO Motion Tracker",
   "app.tracking.body.nopoints": "No skeleton point selected",
   "app.tracking.body.quick.legs": "Legs",

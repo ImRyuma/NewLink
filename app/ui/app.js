@@ -696,6 +696,8 @@
           r.querySelector("input").checked = get("game.handSeparateRing") !== false;   // on unless turned off
           return r;
         })() : null,
+        // Added to the automatic prediction, applied at once (PredictController, stream/desktop/headset_feedback.h).
+        slider("game.controllerPrediction", -50, 50, 5, (v) => (v > 0 ? "+" : "") + v + " ms", t("app.tracking.controllers.prediction"), t("app.tracking.controllers.prediction.desc"), { fallback: 0 }),
       ]),
     ].filter(Boolean));
     const note = el("p", "note", t("app.tracking.newlink.note"));

@@ -143,19 +143,9 @@ class Desktop {
 // shortcut: the microphone's output device is read once (--mic), its noise suppression and boost fix keep their
 // defaults; read them here too if they must change while the desktop is shown.
 void Desktop::ReadVolume() {
-  char dir[MAX_PATH] = "";
-  const DWORD n = GetEnvironmentVariableA("LOCALAPPDATA", dir, MAX_PATH);
-  if (!n || n >= MAX_PATH) return;
-  FILE* f = std::fopen((std::string(dir) + "\\NewLink\\stream-live.txt").c_str(), "rb");
-  if (!f) return;
-  char buf[1024];
-  const std::string text = "\n" + std::string(buf, std::fread(buf, 1, sizeof buf - 1, f));
-  std::fclose(f);
-  auto value = [&text](const std::string& key) {   // -1: not in the file
-    const size_t at = text.find("\n" + key + "=");
-    return at == std::string::npos ? -1 : std::max(0, std::atoi(text.c_str() + at + key.size() + 2));
-  };
-  const int v = value("headsetVolume"), mv = value("micVolume"), me = value("micEnabled");
+  const std::string text = LiveSettings();
+  const int v = LiveSetting(text, "headsetVolume", -1), mv = LiveSetting(text, "micVolume", -1),
+            me = LiveSetting(text, "micEnabled", -1);
   if (v >= 0 && std::min(v, 100) != volume_) { volume_ = std::min(v, 100); Log("desktop: headset volume " + std::to_string(volume_) + "%"); }
   if (mv >= 0 && std::min(mv, 200) != mic_volume_) { mic_volume_ = std::min(mv, 200); Log("desktop: microphone volume " + std::to_string(mic_volume_) + "%"); }
   if (me >= 0 && (me != 0) != mic_enabled_) { mic_enabled_ = me != 0; Log(mic_enabled_ ? "desktop: microphone on" : "desktop: microphone muted"); }
