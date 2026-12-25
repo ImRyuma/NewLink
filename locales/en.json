@@ -570,6 +570,8 @@
   "app.general.startup.on": "NewLink will start with Windows",
   "app.general.startup.off": "NewLink will no longer start with Windows",
   "app.general.startup.failed": "Windows did not accept the change. Check the startup apps in Task Manager.",
+  "app.general.startMinimized": "Start minimised",
+  "app.general.startMinimized.desc": "NewLink also opens minimised when you start it yourself. Started with Windows, it always does.",
   "app.general.tray": "Minimise to the notification area",
   "app.general.tray.desc": "NewLink has an icon next to the clock, and its window leaves the taskbar when you minimise it. Click the icon to open the window again. The window's close button still closes NewLink.",
   "app.tray.open": "Open NewLink",

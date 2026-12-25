@@ -864,6 +864,7 @@
       langRow,
       row(t("app.general.theme"), "", themeChoices()),
       row(t("app.general.startup"), t("app.general.startup.desc"), startupSwitch()),
+      toggle("general.startMinimized", t("app.general.startMinimized"), t("app.general.startMinimized.desc")),
       toggle("general.tray", t("app.general.tray"), t("app.general.tray.desc")),
     ]));
     panel.append(group(t("app.hotspot.title"), hotspotRows()), group(t("app.remote.title"), remoteRows()));
