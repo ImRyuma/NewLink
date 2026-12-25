@@ -493,13 +493,15 @@ function quitLibraryGame() {
   execFile("taskkill", ["/pid", String(gamePid), "/t", "/f"], { windowsHide: true }, () => {});
 }
 
+let steamvrBackBy = 0;       // SteamVR is being restarted from here: until when it is expected back (ms, 0: it is not)
 let steamvrStarting = null;   // the start a headset asked for, until it is over
 function syncControl() {
   if (!control) {
     control = new HeadsetControl({
       pcId: loadPcId(), pairing: pairing(), name: os.hostname(), log: sessionLog,
       // "SteamVR runs" for the headset means a SteamVR whose NewLink driver took the headset.
-      flags: () => (service.steamvrRunning && readDriverActive() !== false ? 1 : 0) | (gamePid ? 4 : 0),
+      // Still said during a restart asked here, so that the headset waits for it instead of going back to its home.
+      flags: () => ((service.steamvrRunning ? readDriverActive() !== false : Date.now() < steamvrBackBy) ? 1 : 0) | (gamePid ? 4 : 0),
       launchGame: launchLibraryGame,
       quitGame: quitLibraryGame,
       librarySettings: setLibraryRender,
@@ -698,6 +700,7 @@ async function superviseService() {
   const p = await processes();
   const vrWas = service.steamvrRunning;
   service.steamvrRunning = p.has("vrserver.exe");
+  if (!vrWas && service.steamvrRunning && steamvrBackBy !== Infinity) steamvrBackBy = 0;   // it is back
   const loggerWas = service.loggerRunning;
   service.loggerRunning = loggerProcessIn(p);
   if (loggerWas !== service.loggerRunning) sendToWindow("newlink:logger", loggerState());
@@ -845,8 +848,13 @@ async function stopSteamVR() {
 
 /** Closes SteamVR and starts it again; the headset must be connected. */
 async function restartSteamVR() {
-  await stopSteamVR();
-  return launchSteamVRNow();
+  steamvrBackBy = Infinity;
+  let r = null;
+  try {
+    await stopSteamVR();
+    r = await launchSteamVRNow();
+  } finally { steamvrBackBy = r && r.ok ? Date.now() + 60000 : 0; }
+  return r;
 }
 
 function pushSession() {

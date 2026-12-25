@@ -413,6 +413,7 @@ class App {
   void StopStream();
   void StopAudio();   // PC sound and microphone off now (UpdateAudio only runs every 250 ms)
   bool stream_on_ = false, desktop_asked_ = false;
+  int64_t opened_ns_ = NowNs();   // this view, or its last return to the home
   bool stream_paused_ = false;   // closed because the app left VR: opened again when the session runs
 
   android_app* app_;
@@ -1788,6 +1789,14 @@ bool App::UpdatePanel(nlp::Tracking& t, const XrSpaceLocation& head, bool stream
     click = true;
   }
   PanelAction a = panel_.Update(m, u, v, click);
+  // SteamVR closed on the PC (which keeps saying it runs while NewLink restarts it): back to the home by itself, after
+  // 2 s in case it was only a moment. One closed before this view opened does not count.
+  if (!a.kind && !streaming && !net_.connected() && m.ctl.steamvr_closed_ns > opened_ns_ &&
+      now - m.ctl.steamvr_closed_ns > 2000000000 && (m.ctl.launch_target == 0 || m.ctl.launch_target == nlc::kSteamVr)) {
+    LOGI("SteamVR closed on the PC: back to the home");
+    opened_ns_ = now;   // once
+    a.kind = PanelAction::kBackHome;
+  }
   switch (a.kind) {
     case PanelAction::kChoose: control_.Choose(a.pc); break;
     case PanelAction::kShowList: control_.ShowList(); break;

@@ -285,6 +285,7 @@ Control::Snapshot Control::Get() {
     s.pairing_wrong = call_wrong_;
   }
   s.flags = flags_;
+  s.steamvr_closed_ns = steamvr_closed_ns_;
   s.launch_target = launch_target_;
   s.launch_result = launch_result_;
   s.launch_ns = launch_ns_;
@@ -342,10 +343,17 @@ bool Control::Launch(uint32_t target) {
   nlc::Launch l{target};
   if (!authed_ || !SendLocked(nlc::kLaunch, &l, sizeof l)) return false;
   launch_target_ = int(target);
+  steamvr_closed_ns_ = 0;
   launch_result_ = -1;
   launch_ns_ = NowNs();
   LOGI("control: asked the PC to start target %u", target);
   return true;
+}
+
+void Control::SetFlags(uint32_t flags) {
+  if (flags & nlc::kSteamVrRunning) steamvr_closed_ns_ = 0;
+  else if (flags_ & nlc::kSteamVrRunning) steamvr_closed_ns_ = NowNs();
+  flags_ = flags;
 }
 
 void Control::ClearLaunch() {
@@ -359,6 +367,7 @@ bool Control::LaunchGame(uint32_t id) {
   nlc::LaunchGame l{id};
   if (!authed_ || !SendLocked(nlc::kLaunchGame, &l, sizeof l)) return false;
   launch_target_ = nlc::kGame;
+  steamvr_closed_ns_ = 0;
   launch_result_ = -1;
   launch_ns_ = NowNs();
   LOGI("control: asked the PC to start game %u", id);
@@ -506,7 +515,7 @@ void Control::Serve(int c) {
     code_.clear();
     pc_id_ = id;
     connected_name_ = FixedString(h.name, sizeof h.name);
-    flags_ = h.flags;
+    SetFlags(h.flags);
     launch_target_ = 0;
     launch_result_ = -1;
     library_.clear();
@@ -525,7 +534,9 @@ void Control::Serve(int c) {
       if (!OnSecurity(head[0], buf.data(), n)) break;
     } else if (head[0] == nlc::kStatus && n >= sizeof(nlc::Status)) {
       const uint32_t was = flags_;
-      std::memcpy(&flags_, buf.data(), 4);
+      uint32_t now;
+      std::memcpy(&now, buf.data(), 4);
+      SetFlags(now);
       NoteDriverLink();
       // The Library's game ended (quit or closed by itself): its launch is over, the list is free again.
       if ((was & nlc::kGameRunning) && !(flags_ & nlc::kGameRunning) && launch_target_ == nlc::kGame)
