@@ -169,6 +169,11 @@ for the design, and [docs/adding-a-headset.md](docs/adding-a-headset.md) to add 
 
 The VR Performance Logger lives in its own repository, [ImRyuma/VRPL](https://github.com/ImRyuma/VRPL).
 
+## Test and contribute
+
+Testers and contributors are welcome, with or without an AI agent. [AGENTS.md](AGENTS.md) says how to report a problem,
+build NewLink, check a change and propose it.
+
 ## Made with AI
 
 NewLink is a 100% vibe-coded project: the code, the tests and the documentation were written by an AI coding agent,
