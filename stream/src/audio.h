@@ -31,7 +31,10 @@ inline void ScaleVolume(const int16_t* in, int16_t* out, size_t samples, int per
 // Steam Streaming Microphone (installed with Steam, so nearly always there), VB-Audio Virtual Cable ("CABLE Input"),
 // Virtual Audio Cable ("Line 1"). Empty if none is installed. AudioPlayback takes off the +30 dB boost of Steam
 // Streaming Microphone's recording side.
-std::string FindVirtualCable();
+// option: "" the above, "off" none, else the output picked by hand. An output picked by hand in `source` (AudioCapture)
+// carries the PC sound: the microphone never plays on it, the next cable is taken, else there is no microphone ("").
+std::string ChooseMicDevice(const std::vector<std::string>& devices, const std::string& option, const std::string& source);
+std::string MicDevice(const std::string& option, const std::string& source);   // on this PC's outputs
 
 // 48 kHz stereo from one output's loopback packets: any channel layout mixed down to stereo (centre and surrounds at
 // -3 dB, LFE left out), any rate converted by linear interpolation. Input: interleaved float frames.
@@ -63,10 +66,24 @@ class DriftBuffer {
   bool primed_ = false;
 };
 
+// An active output, as the choice of what to capture sees it.
+struct AudioOutput {
+  std::string id, name;
+  bool playing = false;     // automatic mode takes it: hardware or a streaming app's speakers, with a program playing
+  bool is_default = false;  // Windows' default output
+};
+// The render device whose name contains `match` (case-insensitive), the first one, as AudioPlayback opens it; -1: none.
+int MatchOutput(const std::vector<AudioOutput>& all, const std::string& match);
+// Indexes in `all` of the outputs to capture for `source` (see AudioCapture). The output the headset microphone plays
+// on (`mic`, empty: none) is never one of them, even as the default: the user would hear themselves. Outputs picked by
+// hand are never replaced by others: the user may keep a voice chat out of the headset that way.
+std::vector<size_t> ChooseOutputs(const std::vector<AudioOutput>& all, const std::string& source, const std::string& mic);
+
 // PC sound for the headset, as 10 ms blocks of 48 kHz stereo sent at a steady pace (silence included). `source`:
 //   ""     automatic: every hardware output a program plays on, so the final mix of a software mixer (SteelSeries
 //          Sonar, Voicemeeter...) on the real headphones or speakers, and a streaming app's virtual speakers
 //          (Virtual Desktop, Steam Link...) a program plays on; the default output when none plays;
+//          The microphone's output (SetMicDevice) is left out: nothing is sent when it is the only one;
 //   names  outputs separated by '|' (a full name, or part of one), mixed together.
 class AudioCapture {
  public:
@@ -77,14 +94,15 @@ class AudioCapture {
   bool Start(const std::string& source, BlockFn fn, std::function<void(const std::string&)> log,
              SourcesFn on_sources = nullptr);
   void SetSource(const std::string& source);  // while running
+  void SetMicDevice(const std::string& match);  // AudioPlayback's device for the microphone, never captured; any time
   void Stop();
   struct Device;
 
  private:
   void Run();
-  void Choose(void* enumerator, const std::string& source, bool force);
+  void Choose(void* enumerator, const std::string& source, const std::string& mic, bool force);
   std::mutex source_mu_;
-  std::string source_;
+  std::string source_, mic_;
   BlockFn fn_;
   SourcesFn on_sources_;
   std::function<void(const std::string&)> log_;
@@ -93,6 +111,7 @@ class AudioCapture {
   std::thread th_;
   std::vector<std::unique_ptr<Device>> devices_;
   std::string chosen_;                // names last reported
+  bool mic_skipped_ = false;          // the microphone's output was wanted and left out (logged once per source)
 };
 
 class AudioPlayback {
