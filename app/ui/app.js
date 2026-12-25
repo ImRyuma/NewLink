@@ -686,12 +686,16 @@
     box.append(...[
       faceGroup,
       group(t("app.tracking.hands.title"), [
-        toggle("game.handTracking", t("app.tracking.hands"), t("app.tracking.hands.newlink.desc")),
+        (() => {
+          const r = toggle("game.handTracking", t("app.tracking.hands"), t("app.tracking.hands.newlink.desc"));
+          r.querySelector("input").checked = get("game.handTracking") !== false;   // on unless turned off
+          return r;
+        })(),
         // Smoothing of the tracked hands against tremor (HandSmoother in the driver), applied at once.
-        get("game.handTracking")
+        get("game.handTracking") !== false
           ? slider("game.handSmoothing", 0, 100, 5, (v) => v + " %", t("app.tracking.hands.smoothing"), t("app.tracking.hands.smoothing.desc"), { fallback: 30 })
           : null,
-        get("game.handTracking") ? (() => {
+        get("game.handTracking") !== false ? (() => {
           const r = toggle("game.handSeparateRing", t("app.tracking.hands.ring"), t("app.tracking.hands.ring.desc"));
           r.querySelector("input").checked = get("game.handSeparateRing") !== false;   // on unless turned off
           return r;
