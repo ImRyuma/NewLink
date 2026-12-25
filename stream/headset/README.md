@@ -22,6 +22,9 @@ Protocol: [../src/nl_protocol.h](../src/nl_protocol.h).
   announce themselves on UDP 9946, asks the chosen one (the last one used, by default) to connect on TCP 9945, and
   asks it to start SteamVR. The last PC is kept in the app's private files, so the next start reconnects to it and
   opens on the home screen.
+- `src/microgestures.h`: on Quest, thumb gestures of bare hands in the panel (switch in the menu over a game, off by
+  default, from the next start of the VR view): a swipe over the side of the index finger moves to the next button
+  that way (forward is up), a thumb tap clicks. Pointing and pinching go on working.
 - `src/audio.cpp`: AAudio in low-latency mode: PC sound played from a 30 to 90 ms jitter buffer, microphone sent
   in 10 ms blocks (48 kHz, 16-bit PCM). The microphone only runs while a connected PC asks for it; the permission
   is asked when the app starts (PICO shows its own dialog in VR). It runs in desktop mode too, on the big screen and

@@ -1,4 +1,5 @@
 #include "panel.h"
+#include "panel_step.h"
 
 #include "shared.h"
 
@@ -39,6 +40,7 @@ struct Strings {
       *library, *library_title, *library_waiting, *library_empty, *game_starting, *game_failed, *quit_game,
       *settings, *library_settings, *render_res, *render_note, *bitrate_note, *library_saved, *back_library,
       *library_desc, *beta, *big_screen, *leave_big_screen, *recenter,
+      *gestures, *gestures_note,
       *usb_cable, *remote_connecting, *remote_hint,
       *link_title, *link_mode, *link_now, *link_none, *choose, *chosen, *back,
       *address, *address_title, *address_hint, *call_unreachable, *call_refused, *pair_hint_away;
@@ -83,6 +85,7 @@ const Strings kEn = {
     "Fewer blocks when higher; needs a strong Wi-Fi link.",
     "Saved on the PC. Used by the next game you start.", "Back to the Library",
     "Your OpenXR games, started on the PC without SteamVR.", "Beta", "Big screen", "Leave big screen", "Recenter",
+    "Thumb gestures", "Bare hands; from the next VR start",
     "Turn on USB tethering",
     "Calling %s over the Internet…", "This PC is not on this network. It must be on, with NewLink open and remote access turned on.",
     "Connection to the PC", "Connection: %s", "Now: %s", "Not connected", "Choose", "Chosen", "Back",
@@ -139,6 +142,7 @@ const Strings kFr = {
     "Moins de blocs quand plus haut ; demande un bon Wi-Fi.",
     "Enregistré sur le PC. Utilisé par le prochain jeu lancé.", "Retour à la Bibliothèque",
     "Tes jeux OpenXR, lancés sur le PC sans SteamVR.", "Bêta", "Grand écran", "Quitter le grand écran", "Recentrer",
+    "Gestes du pouce", "Mains nues ; au prochain lancement VR",
     "Activer « Partage via USB »",
     "Appel de %s par Internet…", "Ce PC n'est pas sur ce réseau. Il doit être allumé, avec NewLink ouvert et l'accès à distance activé.",
     "Connexion au PC", "Connexion : %s", "En ce moment : %s", "Pas connecté", "Choisir", "Choisi", "Retour",
@@ -758,9 +762,10 @@ void Panel::PaintGameMenu() {
   }
 
   // Settings, one row each: name (and a note) on the left, the choices on the right.
-  // Four rows of 84 pixels, or five of 70 when local dimming is offered.
-  const bool five = m.dimming_available;
-  const int step = five ? 70 : 84, rh = step - 8, ch = five ? 46 : 56, pad = (rh - ch) / 2;
+  // Four rows of 84 pixels, five of 70 or six of 58: local dimming and thumb gestures only where they are offered.
+  const int rows = 4 + m.dimming_available + m.gestures_available;
+  const bool five = rows > 4;
+  const int step = rows > 5 ? 58 : five ? 70 : 84, rh = step - 8, ch = rows > 5 ? 40 : five ? 46 : 56, pad = (rh - ch) / 2;
   Text(t.picture_sound, L, five ? 260 : 268, 22, kText, true);
   const int cx = int(L + 300), cw = int(R - L - 300);
   float y = five ? 278 : 290;
@@ -829,6 +834,14 @@ void Panel::PaintGameMenu() {
     PanelAction on{PanelAction::kMic, {}}, off{PanelAction::kMic, {}};
     on.value = 1;
     Choices(cx, int(y + pad), cw, ch, {t.on, t.muted}, m.mic ? 0 : 1, {on, off}, m.mic_used);
+    y += step;
+  }
+  // Thumb gestures of bare hands in this menu (Quest).
+  if (m.gestures_available) {
+    row(t.gestures, t.gestures_note);
+    PanelAction on{PanelAction::kGestures, {}}, off{PanelAction::kGestures, {}};
+    on.value = 1;
+    Choices(cx, int(y + pad), cw, ch, {t.on, t.off}, m.gestures ? 0 : 1, {on, off});
     y += step;
   }
   Text(t.saved_hint, L, y + 18, 16, kFaint, false, 0, W);
@@ -1210,12 +1223,12 @@ PanelAction Panel::Update(const PanelModel& m, float u, float v, bool click) {
   const auto& c = m.ctl;
   bool waiting_launch = c.launch_target && c.launch_result < 0 && NowNs() - c.launch_ns < 30000000000;
   bool recent_start = c.launch_target && c.launch_result >= 0 && NowNs() - c.launch_ns < 60000000000;
-  std::snprintf(sig, sizeof sig, "%d%d%d%d|%s|%s|%u|%d|%d%d|%d|%.0f|%.0f|%.1f|%d%d/%d|%d|%d%d|%d,%d,%d,%d,%d,%d,%d,%d,%d%d",
+  std::snprintf(sig, sizeof sig, "%d%d%d%d|%s|%s|%u|%d|%d%d|%d|%.0f|%.0f|%.1f|%d%d/%d|%d|%d%d|%d,%d,%d,%d,%d,%d,%d,%d,%d%d%d%d",
                 m.streaming, m.menu_open, c.connected, c.wanting, c.connected_name.c_str(), c.wanted.name.c_str(),
                 c.flags, c.launch_result, waiting_launch, recent_start, m.eye_width, m.fps, m.mbps, m.decode_ms,
                 m.desktop, m.desktop_screen, m.desktop_screens, c.launch_target * 2 + m.stream_on, m.window,
                 m.vr_activity, m.sharpen, m.pc_sharpen, m.sharpen_by_runtime, m.color, m.pc_color, m.volume, m.mic,
-                m.mic_used, m.dimming_available, m.dimming);
+                m.mic_used, m.dimming_available, m.dimming, m.gestures_available, m.gestures);
   std::string s = sig;
   if (c.pairing) s += "|pair " + c.pairing_pc + c.pairing_code + (c.pairing_wrong ? "!" : "");
   for (auto& p : c.pcs) s += "|" + p.name + (p.last_used ? "*" : "") + std::to_string(p.flags) + std::to_string(p.id[0]) + (p.away ? "a" : "");
@@ -1274,6 +1287,17 @@ void Panel::HideKeyboard() {
   keyboard_open_ = false;
   keyboard_ = {};
   painted_.clear();
+}
+
+bool Panel::Step(int dx, int dy, float* u, float* v) const {
+  std::vector<StepRect> r;
+  for (const Button& b : buttons_)
+    if (b.enabled) r.push_back({float(b.x), float(b.y), float(b.w), float(b.h)});
+  const int i = StepTo(r, *u * kWidth, *v * kHeight, dx, dy);
+  if (i < 0) return false;
+  *u = (r[size_t(i)].x + r[size_t(i)].w / 2) / kWidth;
+  *v = (r[size_t(i)].y + r[size_t(i)].h / 2) / kHeight;
+  return true;
 }
 
 bool Panel::Hit(float u, float v) const { return u >= 0 && u <= 1 && v >= 0 && v <= 1; }
