@@ -2133,7 +2133,7 @@ void App::StopStream() {
     cfg_pending_ = false;
   }
   cfg_.mode = nlp::kModeVr;
-  body_face_.Configure(0);
+  ConfigureTracking(0);   // the hands still point in a VIVE's home
   LOGI("stream: closed, back to the home screen");
 }
 
@@ -2281,6 +2281,7 @@ void App::PollXrEvents() {
         XrSessionBeginInfo bi{XR_TYPE_SESSION_BEGIN_INFO};
         bi.primaryViewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
         session_running_ = XrOk(xrBeginSession(session_, &bi), "xrBeginSession");
+        ConfigureTracking(0);   // the hands again; the stream asks for its own trackers when it is back
         // Back in VR (the app was left for the PICO home, then picked again): the PC's picture and sound are welcome.
         if (session_running_ && stream_paused_) {
           stream_paused_ = false;
@@ -2306,6 +2307,7 @@ void App::PollXrEvents() {
           StopAudio();
           stream_paused_ = true;
         }
+        body_face_.Configure(0);   // the trackers stop with the session
       } else if (state_ == XR_SESSION_STATE_EXITING || state_ == XR_SESSION_STATE_LOSS_PENDING) {
         quit_ = true;
       }
