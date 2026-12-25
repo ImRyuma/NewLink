@@ -248,6 +248,8 @@ class WindowApp {
   android_app* app_;
   JNIEnv* env_ = nullptr;
   std::string files_, device_name_;
+  uint64_t features_ = 0;   // nlc::Feature, as the VR view last saw them
+  MenuSettings menu_settings_;
   // EGL
   EGLDisplay display_ = EGL_NO_DISPLAY;
   EGLConfig config_ = nullptr;
@@ -704,6 +706,8 @@ void WindowApp::Frame() {
       (ctl.launch_result == nlc::kStarted || ctl.launch_result == nlc::kAlreadyRunning))
     m.ctl.launch_target = 0;
   m.window = true;
+  m.features = features_;
+  m.settings = menu_settings_;
   m.usb_sharing = usb_sharing_;
   m.streaming = showing;
   m.desktop = showing;
@@ -730,6 +734,12 @@ void WindowApp::Frame() {
     case PanelAction::kLinkMode: SharedControl().SetLinkMode(a.value); break;
     case PanelAction::kCallAddress: SharedControl().CallAddress(a.text); break;
     case PanelAction::kUsbSharing: links::UsbSharing(env_, app_->activity->clazz, true); break;
+    case PanelAction::kSetting:   // for the VR view, which reads the file when it is shown and may have changed it
+      menu_settings_.Load(files_ + "/menu-settings.txt");
+      menu_settings_.*a.setting = a.value;
+      if (!menu_settings_.Save(files_ + "/menu-settings.txt")) LOGE("window: could not save the menu settings");
+      if (a.setting == &MenuSettings::occlusion && a.value) RequestPermissions(env_, app_->activity->clazz, {kMetaScenePermission});
+      break;
     case PanelAction::kLaunchSteamVr:
       SharedControl().Launch(nlc::kSteamVr);   // an open SteamVR: the PC stops the Library's runtime server
       StartStreamActivity();
@@ -829,6 +839,8 @@ void WindowApp::Run() {
   nlc::Capabilities caps;
   if (!LoadCapabilities(files_, &caps)) BasicCapabilities(&caps);
   SharedControl().SetCapabilities(caps);
+  features_ = caps.features;
+  menu_settings_.Load(files_ + "/menu-settings.txt");
   device_.Start(app_->activity->vm, app_->activity->clazz);
   if (!InitEgl()) LOGE("window: EGL unavailable");
   LOGI("window: ready, %s", device_name_.c_str());

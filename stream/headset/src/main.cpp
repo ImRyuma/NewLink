@@ -33,6 +33,7 @@
 
 #include "audio.h"
 #include "body_face.h"
+#include "chroma_key.h"
 #include "control.h"
 #include "menu_settings.h"
 #include "telemetry.h"
@@ -40,6 +41,7 @@
 #include "decoder.h"
 #include "net.h"
 #include "panel.h"
+#include "passthrough.h"
 #include "links.h"
 #include "scene.h"
 #include "shared.h"
@@ -152,8 +154,9 @@ void main() {
 // Lanczos-2 like kernel that is stretched along the local edge and kept narrow across it: edges stay sharp instead of
 // the blur of a plain bilinear upscale, flat areas stay smooth, and the result is clamped to the four nearest pixels
 // so the kernel's negative lobe does not ring.
-// Built twice: without UPSCALE (one or five taps, mediump) and with it (twelve taps, highp positions). One program
-// holding both paths cost three times the GPU time even when the upscaling branch was not taken.
+// Built several times: without UPSCALE (one or five taps, mediump) and with it (twelve taps, highp positions). One program
+// holding both paths cost three times the GPU time even when the upscaling branch was not taken. With KEY, for the
+// chroma key, only once it is switched on.
 const char* kFsHeader = "#version 300 es\n#extension GL_OES_EGL_image_external_essl3 : require\n";
 const char* kFsBody = R"(
 #ifdef UPSCALE
@@ -178,6 +181,17 @@ uniform float saturation;  // saturated mode: factor on the HSV saturation (PICO
 in highp vec2 uv;
 in highp vec2 at;   // edge compression undone per vertex (kVs)
 out vec4 color;
+
+#ifdef KEY
+uniform vec3 key_rgb;
+uniform vec4 key_ycc;     // Y, Cb, Cr, weight of Y
+uniform vec2 key_range;
+float KeyAlpha(vec3 c) {   // chroma_key.h, ChromaKey::Alpha
+  float y = dot(c, vec3(0.299, 0.587, 0.114));
+  vec3 d = vec3(y, 0.564 * (c.b - y), 0.713 * (c.r - y)) - key_ycc.xyz;
+  return smoothstep(key_range.x, key_range.y, sqrt(dot(d * d, vec3(key_ycc.w, 1.0, 1.0))));
+}
+#endif
 
 #ifdef UPSCALE
 float Luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
@@ -294,7 +308,14 @@ void main() {
     highp vec2 z = abs(uv - fovea.xy) - vec2(warp.x);
     s *= 1.0 - smoothstep(0.0, 0.05, max(z.x, z.y));
   }
+#ifdef KEY
+  float alpha = KeyAlpha(c);
+#endif
   if (s > 0.0) c = Sharpen(c, at, s);
+#endif
+#ifdef KEY
+  // On the soft edge, the key colour's share is taken out: no green fringe.
+  c = clamp((c - (1.0 - alpha) * key_rgb) / max(alpha, 0.01), 0.0, 1.0);
 #endif
   if (color_mode == 2) c = Saturate(c);
   vec3 l = Linear(c);
@@ -306,8 +327,37 @@ void main() {
     if (max(z.x, z.y) < 0.0) l = mix(l, vec3(0.0, 0.6, 0.15), tint);
     if (abs(max(z.x, z.y)) < 0.0025) l = vec3(0.0, 1.0, 0.2);
   }
+#ifdef KEY
+  color = vec4(l * alpha, alpha);   // premultiplied
+#else
   color = vec4(l, 1.0);
+#endif
 })";
+
+// The program that draws the video, 0 when it does not build.
+GLuint LinkVideo(const char* defines) {
+  auto compile = [](GLenum type, const char* src) {
+    GLuint s = glCreateShader(type);
+    glShaderSource(s, 1, &src, nullptr);
+    glCompileShader(s);
+    GLint ok = 0;
+    glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
+    if (!ok) {
+      char log[1024];
+      glGetShaderInfoLog(s, sizeof log, nullptr, log);
+      LOGE("shader: %s", log);
+    }
+    return s;
+  };
+  const std::string fs = std::string(kFsHeader) + defines + kFsBody;
+  GLuint p = glCreateProgram();
+  glAttachShader(p, compile(GL_VERTEX_SHADER, kVs));
+  glAttachShader(p, compile(GL_FRAGMENT_SHADER, fs.c_str()));
+  glLinkProgram(p);
+  GLint ok = 0;
+  glGetProgramiv(p, GL_LINK_STATUS, &ok);
+  return ok ? p : 0u;
+}
 
 constexpr int kWarpGrid = 64;   // quads per side when edge compression is undone (kVs)
 
@@ -426,6 +476,8 @@ class App {
   PFNEGLDESTROYIMAGEKHRPROC eglDestroyImageKHR_ = nullptr;
   PFNGLEGLIMAGETARGETTEXTURE2DOESPROC glEGLImageTargetTexture2DOES_ = nullptr;
   GLuint program_ = 0, upscale_program_ = 0, vao_ = 0;
+  GLuint key_program_ = 0;        // the chroma key's, built when it is first switched on
+  bool key_program_tried_ = false;
   // OpenXR
   XrInstance instance_ = XR_NULL_HANDLE;
   XrSystemId system_ = XR_NULL_SYSTEM_ID;
@@ -573,13 +625,26 @@ class App {
   float display_hz_ = 0;
   Panel panel_;
   Scene scene_;
+  Passthrough passthrough_;   // the real room behind the panel (menu_settings_.passthrough)
   BodyFace body_face_;   // face and body tracking for the PC (StreamConfig.tracking)
   std::atomic<int64_t> tracking_request_{-1};   // kTrackingRequest not applied yet (-1: none)
   bool panel_ok_ = false, panel_shown_ = false, menu_open_ = false;
   bool recenter_flip_ = false;   // nlp::kHeadRecenter, flipped by the menu's Recenter button
   bool library_settings_ = false;   // the Library's settings screen is open
   int library_page_ = 0;
+  EnvironmentDepth depth_;    // the real room's, while real things hide the panel (menu_settings_.occlusion)
+  bool scene_permission_ = false;
+  int64_t scene_permission_read_ns_ = 0;
+  bool ScenePermission(int64_t now_ns) {   // granted while the app runs, by the user: looked at once a second
+    if (!scene_permission_ && now_ns - scene_permission_read_ns_ > 1000000000) {
+      scene_permission_read_ns_ = now_ns;
+      scene_permission_ = HasPermission(env_, app_->activity->clazz, kMetaScenePermission);
+    }
+    return scene_permission_;
+  }
   Swapchain panel_sc_;
+  Swapchain panel_right_sc_;  // the right eye's panel, when real things hide parts of it (each eye its own)
+  void DrawPanel(Swapchain& sc, bool hide_behind_room);
   XrPosef panel_pose_{{0, 0, 0, 1}, {0, 1.5f, -2}};
   XrPosef grid_inv_{{0, 0, 0, 1}, {0, 0, 0}};   // base space -> floor grid anchored under the user (PlacePanel)
   int ray_hand_ = 1;              // hand whose ray points at the panel (the last one that pressed its trigger)
@@ -641,31 +706,8 @@ bool App::InitEgl() {
       reinterpret_cast<PFNGLEGLIMAGETARGETTEXTURE2DOESPROC>(eglGetProcAddress("glEGLImageTargetTexture2DOES"));
   if (!eglGetNativeClientBufferANDROID_ || !eglCreateImageKHR_ || !glEGLImageTargetTexture2DOES_) return false;
 
-  auto compile = [](GLenum type, const char* src) {
-    GLuint s = glCreateShader(type);
-    glShaderSource(s, 1, &src, nullptr);
-    glCompileShader(s);
-    GLint ok = 0;
-    glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
-    if (!ok) {
-      char log[1024];
-      glGetShaderInfoLog(s, sizeof log, nullptr, log);
-      LOGE("shader: %s", log);
-    }
-    return s;
-  };
-  auto link = [&](bool upscale) {
-    std::string fs = std::string(kFsHeader) + (upscale ? "#define UPSCALE 1\n" : "") + kFsBody;
-    GLuint p = glCreateProgram();
-    glAttachShader(p, compile(GL_VERTEX_SHADER, kVs));
-    glAttachShader(p, compile(GL_FRAGMENT_SHADER, fs.c_str()));
-    glLinkProgram(p);
-    GLint ok = 0;
-    glGetProgramiv(p, GL_LINK_STATUS, &ok);
-    return ok ? p : 0u;
-  };
-  program_ = link(false);
-  upscale_program_ = link(true);
+  program_ = LinkVideo("");
+  upscale_program_ = LinkVideo("#define UPSCALE 1\n");
   if (!program_) return false;
   if (!upscale_program_) LOGE("upscaling shader failed: pictures are shown with plain filtering");
   glGenVertexArrays(1, &vao_);
@@ -763,6 +805,9 @@ bool App::InitXr() {
       if (!added) enable.push_back(XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME);
       has_eye_gaze_ = true;   // confirmed below, from the system's properties
     }
+  const size_t without_passthrough = enable.size();
+  passthrough_.PickExtensions(exts, &enable);
+  depth_.PickExtensions(exts, &enable);
   // Logged in pieces: Android cuts log lines at about 4 KB, and the list is longer.
   for (size_t i = 0; i < list.size(); i += 900) LOGI("OpenXR extensions: %s", list.substr(i, 900).c_str());
   LOGI("PICO layer settings (super resolution): %s", xr_.pico_layer_settings ? "yes" : "no");
@@ -778,7 +823,14 @@ bool App::InitXr() {
   ci.applicationInfo.apiVersion = XR_MAKE_VERSION(1, 0, 34);
   ci.enabledExtensionCount = uint32_t(enable.size());
   ci.enabledExtensionNames = enable.data();
-  if (!XrOk(xrCreateInstance(&ci, &instance_), "xrCreateInstance")) return false;
+  if (!XrOk(xrCreateInstance(&ci, &instance_), "xrCreateInstance")) {
+    // Not worth losing the app for: once more without the passthrough's extensions.
+    if (enable.size() == without_passthrough) return false;
+    passthrough_ = {};
+    depth_ = {};
+    ci.enabledExtensionCount = uint32_t(without_passthrough);
+    if (!XrOk(xrCreateInstance(&ci, &instance_), "xrCreateInstance, without passthrough")) return false;
+  }
   XrInstanceProperties ip{XR_TYPE_INSTANCE_PROPERTIES};
   xrGetInstanceProperties(instance_, &ip);
   LOGI("runtime: %s %u.%u.%u", ip.runtimeName, XR_VERSION_MAJOR(ip.runtimeVersion), XR_VERSION_MINOR(ip.runtimeVersion),
@@ -830,6 +882,10 @@ bool App::InitXr() {
   sci.systemId = system_;
   if (!XrOk(xrCreateSession(instance_, &sci, &session_), "xrCreateSession")) return false;
   SetColorSpace();
+  passthrough_.Init(instance_, system_, session_);
+  if (passthrough_.available()) caps_.features |= nlc::kFeatPassthrough;
+  depth_.Init(instance_, system_, session_);
+  if (depth_.available()) caps_.features |= nlc::kFeatEnvironmentDepth;
   body_face_.Init(instance_, session_, nlv::PicoRuntimeGetProcAddr());
   if (body_face_.body_available()) caps_.features |= nlc::kFeatBodyTrackingBd;
   if (body_face_.pico_face_available()) caps_.features |= nlc::kFeatFaceTrackingPico;
@@ -1781,6 +1837,8 @@ bool App::UpdatePanel(nlp::Tracking& t, const XrSpaceLocation& head, bool stream
   m.mic_used = (audio_state_ & nlp::kMicToPc) != 0;
   m.dimming_available = xr_.local_dimming;
   m.dimming = menu_settings_.dimming;
+  m.features = caps_.features;
+  m.settings = menu_settings_;
   if (test_u >= 0) {   // hover first so the click lands on the button under that point
     panel_.Update(m, test_u, test_v, false);
     u = test_u;
@@ -1824,6 +1882,11 @@ bool App::UpdatePanel(nlp::Tracking& t, const XrSpaceLocation& head, bool stream
     case PanelAction::kVolume: menu_settings_.volume = a.value; SaveMenuSettings(); SendAudioSettings(true); break;
     case PanelAction::kMic: menu_settings_.mic = a.value != 0; SaveMenuSettings(); SendAudioSettings(true); break;
     case PanelAction::kDimming: menu_settings_.dimming = a.value != 0; SaveMenuSettings(); break;
+    case PanelAction::kSetting:
+      menu_settings_.*a.setting = a.value;
+      SaveMenuSettings();
+      if (a.setting == &MenuSettings::occlusion && a.value) RequestPermissions(env_, app_->activity->clazz, {kMetaScenePermission});
+      break;
     case PanelAction::kBackHome:
       if (VrHome()) { StopStream(); control_.ClearLaunch(); menu_open_ = false; }   // the home is here
       else ANativeActivity_finish(app_->activity);
@@ -2243,6 +2306,8 @@ void App::PollXrEvents() {
       state_ = sc->state;
       LOGI("session state %d", int(state_));
       if (state_ == XR_SESSION_STATE_READY) {
+        menu_settings_.Load(menu_settings_path_);   // the window may have changed them meanwhile
+        ApplyMenuSettings();
         XrSessionBeginInfo bi{XR_TYPE_SESSION_BEGIN_INFO};
         bi.primaryViewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
         session_running_ = XrOk(xrBeginSession(session_, &bi), "xrBeginSession");
@@ -2262,6 +2327,9 @@ void App::PollXrEvents() {
           LOGI("performance level sustained high: cpu %d, gpu %d", int(c), int(g));
         }
       } else if (state_ == XR_SESSION_STATE_STOPPING) {
+        passthrough_.HideBoundary(false, NowNs());
+        passthrough_.Show(false);
+        depth_.Update(false, XR_NULL_HANDLE, 0);
         xrEndSession(session_);
         session_running_ = false;
         // Left for the PICO home (the app keeps running behind it): the stream closes, so the PC's sound stops
@@ -2276,9 +2344,27 @@ void App::PollXrEvents() {
       }
     } else if (ev.type == XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING) {
       quit_ = true;
+    } else {
+      passthrough_.OnEvent(ev);
     }
     ev = {XR_TYPE_EVENT_DATA_BUFFER};
   }
+}
+
+void App::DrawPanel(Swapchain& sc, bool hide_behind_room) {
+  uint32_t idx = 0;
+  XrSwapchainImageAcquireInfo ai{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+  xrAcquireSwapchainImage(sc.handle, &ai, &idx);
+  XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
+  wi.timeout = XR_INFINITE_DURATION;
+  xrWaitSwapchainImage(sc.handle, &wi);
+  glBindFramebuffer(GL_FRAMEBUFFER, sc.fbos[idx]);
+  glViewport(0, 0, sc.width, sc.height);
+  panel_.Draw();
+  if (hide_behind_room) scene_.HideBehindRoom(panel_pose_, Panel::kMetersWide, Panel::kMetersHigh);
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+  xrReleaseSwapchainImage(sc.handle, &ri);
 }
 
 void App::Frame() {
@@ -2303,7 +2389,8 @@ void App::Frame() {
   XrCompositionLayerProjectionView rv[2] = {{XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW},
                                             {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW}};
   XrCompositionLayerProjection ray_layer{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
-  const XrCompositionLayerBaseHeader* layers[5];
+  XrCompositionLayerQuad quad_right{XR_TYPE_COMPOSITION_LAYER_QUAD};
+  const XrCompositionLayerBaseHeader* layers[7];
   uint32_t layer_count = 0;
 
   if (fs.shouldRender) {
@@ -2380,7 +2467,21 @@ void App::Frame() {
     // Once per frame: about 30 frames (a third of a second at 90 Hz) to reach a new sharpening strength.
     sharp_shown_ += (sharpen_ / 100.0f - sharp_shown_) * 0.1f;
 
-    if (panel_ok_ && (desktop || !video_[0].image || !video_[1].image)) scene_.DrawSky();
+    // The real room in place of NewLink's own (`room`), or of a game's key colour (`keyed`): there the boundary stays.
+    const bool home = desktop || (!video_[0].image && !video_[1].image);
+    const bool key_wanted = menu_settings_.key && !desktop && video_[0].image && video_[1].image;
+    if (key_wanted && !key_program_tried_) {
+      key_program_tried_ = true;
+      key_program_ = LinkVideo("#define KEY 1\n");
+    }
+    const bool see = passthrough_.Show(home ? menu_settings_.passthrough : key_wanted && key_program_);
+    const bool room = see && home, keyed = see && !home;
+    passthrough_.HideBoundary(room, now_ns);
+    if (see && passthrough_.Layer()) layers[layer_count++] = passthrough_.Layer();
+    const EnvironmentDepth::Frame* room_depth =
+        depth_.Update(room && !desktop && menu_settings_.occlusion && depth_.available() && ScenePermission(now_ns),
+                      base_space_, fs.predictedDisplayTime);
+    if (panel_ok_ && !room && (desktop || !video_[0].image || !video_[1].image)) scene_.DrawSky();
     for (int e = 0; e < 2; e++) {
       Swapchain& sc = swapchains_[e];
       uint32_t idx = 0;
@@ -2412,9 +2513,15 @@ void App::Frame() {
         else layer_fov = {sent_info_.fov[e][0], sent_info_.fov[e][1], sent_info_.fov[e][2], sent_info_.fov[e][3]};
       }
       if (vr_video) {
-        const bool up = upscale_program_ && cfg_.width && sc.width > int(cfg_.width) && upscale_on_ && !warp_.on;
-        const GLuint prog = up ? upscale_program_ : program_;
+        const bool up = !keyed && upscale_program_ && cfg_.width && sc.width > int(cfg_.width) && upscale_on_ && !warp_.on;
+        const GLuint prog = keyed ? key_program_ : up ? upscale_program_ : program_;
         glUseProgram(prog);
+        if (keyed) {
+          const ChromaKey k = ChromaKey::Make(menu_settings_.key_color, menu_settings_.key_tolerance);
+          glUniform3fv(glGetUniformLocation(prog, "key_rgb"), 1, k.rgb);
+          glUniform4f(glGetUniformLocation(prog, "key_ycc"), k.y, k.cb, k.cr, k.y_weight);
+          glUniform2f(glGetUniformLocation(prog, "key_range"), k.from, k.to);
+        }
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_EXTERNAL_OES, video_[e].texture);
         glUniform1i(glGetUniformLocation(prog, "tex"), 0);
@@ -2438,12 +2545,16 @@ void App::Frame() {
         glBindVertexArray(vao_);
         glDrawArrays(GL_TRIANGLES, 0, grid ? grid * grid * 6 : 3);
         if (panel) scene_.DrawVeil(0.55f);
+      } else if (room) {
+        glClearColor(0, 0, 0, 0);
+        glClear(GL_COLOR_BUFFER_BIT);
       } else if (panel_ok_) {
         scene_.DrawRoom(Compose(grid_inv_, eye_pose), views[e].fov);
       } else {
         glClearColor(0.005f, 0.01f, 0.04f, 1);
         glClear(GL_COLOR_BUFFER_BIT);
       }
+      scene_.SetRoomDepth(room_depth, e);
       if (ray_hit_ && !(show_desktop && !panel)) scene_.DrawRay(eye_pose, layer_fov, ray_from_, ray_to_);
       ray_eye_[e] = Compose(head.pose, views[e].pose);   // the controllers' layer: the current head, even over video
       ray_fov_[e] = views[e].fov;
@@ -2514,11 +2625,12 @@ void App::Frame() {
     // PICO's super resolution of the video (see pico_sr_ and PicoSrOnVideo). It
     // replaces the runtime's FB super-sampling, which would filter the same picture a second time.
     static nlv::XrLayerSettingsPico sr{nlv::kTypeLayerSettingsPico};
-    if (video_[0].image && PicoSrOnVideo()) {
+    if (video_[0].image && !see && PicoSrOnVideo()) {   // it may not keep the transparency the real room needs
       sr.next = nullptr;
       sr.layerFlags = pico_sr_ == 2 ? nlv::kLayerSettingsNeuralSuperResolutionPico : nlv::kLayerSettingsSuperResolutionPico;
       layer.next = &sr;
     }
+    layer.layerFlags = see ? XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT : 0;   // premultiplied
     layer.space = base_space_;
     layer.viewCount = 2;
     layer.views = pv;
@@ -2537,18 +2649,7 @@ void App::Frame() {
       screen.size = {DesktopMetersWide(), DesktopMetersWide() * float(desktop_sc_.height) / float(desktop_sc_.width)};
       layers[layer_count++] = reinterpret_cast<XrCompositionLayerBaseHeader*>(&screen);
       if (bar_shown_) {   // the panel's bottom strip (its bar, painted alone), under the screen
-        uint32_t idx = 0;
-        XrSwapchainImageAcquireInfo ai{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
-        xrAcquireSwapchainImage(panel_sc_.handle, &ai, &idx);
-        XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
-        wi.timeout = XR_INFINITE_DURATION;
-        xrWaitSwapchainImage(panel_sc_.handle, &wi);
-        glBindFramebuffer(GL_FRAMEBUFFER, panel_sc_.fbos[idx]);
-        glViewport(0, 0, panel_sc_.width, panel_sc_.height);
-        panel_.Draw();
-        glBindFramebuffer(GL_FRAMEBUFFER, 0);
-        XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
-        xrReleaseSwapchainImage(panel_sc_.handle, &ri);
+        DrawPanel(panel_sc_, false);
         static XrCompositionLayerQuad bar{XR_TYPE_COMPOSITION_LAYER_QUAD};
         bar.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
         bar.space = base_space_;
@@ -2561,18 +2662,9 @@ void App::Frame() {
       }
     }
     if (panel) {
-      uint32_t idx = 0;
-      XrSwapchainImageAcquireInfo ai{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
-      xrAcquireSwapchainImage(panel_sc_.handle, &ai, &idx);
-      XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
-      wi.timeout = XR_INFINITE_DURATION;
-      xrWaitSwapchainImage(panel_sc_.handle, &wi);
-      glBindFramebuffer(GL_FRAMEBUFFER, panel_sc_.fbos[idx]);
-      glViewport(0, 0, panel_sc_.width, panel_sc_.height);
-      panel_.Draw();
-      glBindFramebuffer(GL_FRAMEBUFFER, 0);
-      XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
-      xrReleaseSwapchainImage(panel_sc_.handle, &ri);
+      const bool each_eye = room_depth && (panel_right_sc_.handle || MakeSwapchain(panel_right_sc_, Panel::kWidth, Panel::kHeight));
+      scene_.SetRoomDepth(room_depth, 0);
+      DrawPanel(panel_sc_, each_eye);
       quad.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
       quad.space = base_space_;
       quad.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
@@ -2581,6 +2673,15 @@ void App::Frame() {
       quad.pose = panel_pose_;
       quad.size = {Panel::kMetersWide, Panel::kMetersHigh};
       layers[layer_count++] = reinterpret_cast<XrCompositionLayerBaseHeader*>(&quad);
+      if (each_eye) {
+        scene_.SetRoomDepth(room_depth, 1);
+        DrawPanel(panel_right_sc_, true);
+        quad_right = quad;
+        quad.eyeVisibility = XR_EYE_VISIBILITY_LEFT;
+        quad_right.eyeVisibility = XR_EYE_VISIBILITY_RIGHT;
+        quad_right.subImage.swapchain = panel_right_sc_.handle;
+        layers[layer_count++] = reinterpret_cast<XrCompositionLayerBaseHeader*>(&quad_right);
+      }
     }
     // Over everything: the ray over the virtual screen, and the controllers in NewLink's own world (the PC list, the
     // home screen, the wait for SteamVR, the desktop, the menu over the game; not over the game alone, which draws
@@ -2631,6 +2732,7 @@ void App::Frame() {
         glClearColor(0, 0, 0, 0);
         glClearDepthf(1);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        scene_.SetRoomDepth(room_depth, e);
         if (desktop_ray) scene_.DrawRay(ray_eye_[e], ray_fov_[e], ray_from_, ray_to_);
         for (int h = 0; h < 2; h++)
           if (hands[h]) scene_.DrawController(ray_eye_[e], ray_fov_[e], h, GetPose(t.hand[h].pose));
@@ -2657,7 +2759,7 @@ void App::Frame() {
   dimming.localDimmingMode = menu_settings_.dimming ? XR_LOCAL_DIMMING_MODE_ON_META : XR_LOCAL_DIMMING_MODE_OFF_META;
   if (xr_.local_dimming) fe.next = &dimming;
   fe.displayTime = fs.predictedDisplayTime;
-  fe.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+  fe.environmentBlendMode = passthrough_.BlendMode();
   fe.layerCount = layer_count;
   fe.layers = layers;
   xrEndFrame(session_, &fe);
@@ -2734,7 +2836,12 @@ void App::Shutdown() {
   panel_.Shutdown();
   if (!panel_sc_.fbos.empty()) glDeleteFramebuffers(GLsizei(panel_sc_.fbos.size()), panel_sc_.fbos.data());
   if (panel_sc_.handle) xrDestroySwapchain(panel_sc_.handle);
+  if (!panel_right_sc_.fbos.empty()) glDeleteFramebuffers(GLsizei(panel_right_sc_.fbos.size()), panel_right_sc_.fbos.data());
+  if (panel_right_sc_.handle) xrDestroySwapchain(panel_right_sc_.handle);
   body_face_.Shutdown();
+  passthrough_.HideBoundary(false, NowNs());
+  passthrough_.Show(false);
+  depth_.Update(false, XR_NULL_HANDLE, 0);
   if (session_) xrDestroySession(session_);
   if (instance_) xrDestroyInstance(instance_);
   if (display_ != EGL_NO_DISPLAY) {
