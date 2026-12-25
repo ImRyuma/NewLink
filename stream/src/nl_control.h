@@ -89,6 +89,9 @@ enum Feature : uint64_t {
   kFeatFaceTrackingPico = 1ull << 14,   // XR_PICO_eye_tracking with PICO's face data (PICO 4 Pro / Enterprise)
   kFeatLocalDimming = 1ull << 15,       // XR_META_local_dimming: the backlight dims behind dark areas (Quest Pro)
   kFeatColorSpaceFb = 1ull << 16,       // XR_FB_color_space: the compositor converts from the colour space we name
+  kFeatPassthrough = 1ull << 18,        // the real room can be shown (XR_FB_ or XR_HTC_passthrough, or ALPHA_BLEND)
+  kFeatEnvironmentDepth = 1ull << 19,   // XR_META_environment_depth: real things can hide virtual ones (Quest 3)
+  kFeatKeyboardTracking = 1ull << 20,   // XR_META_dynamic_object_keyboard: finds the physical keyboard (Quest 3)
   kFeatEdgeWarp = 1ull << 32,           // undoes the edge compression (StreamConfig.warp_*)
   kFeatColorModes = 1ull << 33,         // applies StreamConfig.color_mode
   kFeatAudioOut = 1ull << 34,           // plays the PC's sound

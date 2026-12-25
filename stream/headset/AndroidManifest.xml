@@ -36,6 +36,15 @@
   <uses-permission android:name="com.oculus.permission.FACE_TRACKING" />
   <uses-feature android:name="oculus.software.face_tracking" android:required="false" />
   <uses-feature android:name="oculus.software.handtracking" android:required="false" />
+  <!-- The real room around the panel (src/passthrough.cpp): Meta offers XR_FB_passthrough only to apps that declare it,
+       and hides the boundary meanwhile only for those with the permission. -->
+  <uses-feature android:name="com.oculus.feature.PASSTHROUGH" android:required="false" />
+  <uses-permission android:name="com.oculus.permission.BOUNDARY_VISIBILITY" />
+  <!-- The room's depth on Quest 3 (src/environment_depth.cpp): a runtime permission, asked when the user switches on
+       what needs it. -->
+  <uses-permission android:name="com.oculus.permission.USE_SCENE" />
+  <!-- The physical keyboard's place (src/keyboard_view.cpp), with the permission above. -->
+  <uses-permission android:name="com.oculus.permission.USE_ANCHOR_API" />
   <!-- HTC VIVE (Wave runtime): starts its hand, eye and lip tracking services for the app. Not required, so stores
        do not hide the app from headsets without them (HTC's own samples mark hand tracking required: check on a
        VIVE that hands still work with required="false"). -->

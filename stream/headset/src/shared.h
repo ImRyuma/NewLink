@@ -43,6 +43,8 @@ constexpr const char* kMicPermission = "android.permission.RECORD_AUDIO";
 bool HasPermission(JNIEnv* env, jobject activity, const char* name);
 // Asks for those of `names` not granted yet, in one request (the headset shows one dialog after the other).
 void RequestPermissions(JNIEnv* env, jobject activity, std::initializer_list<const char*> names);
+// Meta's "spatial data": asked only when a setting that needs it is switched on.
+constexpr const char* kMetaScenePermission = "com.oculus.permission.USE_SCENE";
 
 // Starts recording the headset microphone for the PC (kMicrophone, mono 10 ms blocks, numbered with *seq), while the
 // PC asks for it (StreamConfig kMicToPc). muted (may be null): silence instead. voice: Microphone::Start's.
