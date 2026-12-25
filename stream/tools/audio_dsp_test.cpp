@@ -81,9 +81,17 @@ int main() {
     Check(newlink::ChooseOutputs(o, "headphones|Speakers (Realtek)|usb", cable) == V{2, 0}, "outputs: picked by name, once each");
     Check(newlink::ChooseOutputs(o, cable + "|Headphones (USB)", "vb-audio virtual cable") == V{2}, "outputs: picked with the microphone's");
     Check(newlink::ChooseOutputs(o, "", "Speakers (Realtek)") == V{2}, "outputs: microphone on a hardware output that plays");
-    bool automatic = false;  // a tester's session: only the cable picked, the microphone on it
-    Check(newlink::ChooseOutputs(o, cable, cable, &automatic) == V{0, 2} && automatic, "outputs: only the microphone's picked, automatic instead");
-    Check(newlink::ChooseOutputs(o, "Unplugged", cable, &automatic).empty() && !automatic, "outputs: a picked output that is absent stays silent");
+    // Outputs picked by hand are never replaced by others (a voice chat kept on the headphones went to the headset).
+    Check(newlink::ChooseOutputs(o, cable, cable).empty(), "outputs: only the microphone's picked, nothing else sent");
+    Check(newlink::ChooseOutputs(o, "Unplugged", cable).empty(), "outputs: a picked output that is absent stays silent");
+    // The microphone leaves the cable picked as sound source.
+    const std::string steam = "Speakers (Steam Streaming Microphone)";
+    const std::vector<std::string> names = {"Speakers (Realtek)", cable, steam};
+    Check(newlink::ChooseMicDevice(names, "", "") == steam && newlink::ChooseMicDevice(names, "off", "").empty(), "microphone: found, or off");
+    Check(newlink::ChooseMicDevice(names, "", steam) == cable, "microphone: the next cable");
+    Check(newlink::ChooseMicDevice({cable}, "", cable).empty(), "microphone: no other cable, none");
+    Check(newlink::ChooseMicDevice(names, cable, "Speakers (Realtek)|" + cable).empty(), "microphone: picked by hand on the sound source, none");
+    Check(newlink::ChooseMicDevice(names, cable, "off") == cable && newlink::ChooseMicDevice(names, cable, "") == cable, "microphone: picked by hand");
     o[0] = {"a", "Speakers (Realtek)", false, false};
     o[2].playing = false;
     o[1].is_default = true;

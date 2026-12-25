@@ -345,9 +345,9 @@ void StreamServer::Start() {
   for (int e = 0; e < 2; e++) eye_[e].worker = std::thread([this, e] { EncoderThread(e); });
   // Apps get the headset microphone through a virtual audio cable: the one the user picked, or the first found
   // (Steam Streaming Microphone when no other cable is installed).
-  mic_name_ = s_.mic_device == "off" ? "" : s_.mic_device.empty() ? FindVirtualCable() : s_.mic_device;
-  if (s_.mic_device.empty())
-    Log(mic_name_.empty() ? "microphone: no virtual audio cable found (install VB-Audio Virtual Cable, or Steam's "
+  mic_name_ = MicDevice(s_.mic_device, s_.audio_device);
+  if (s_.mic_device != "off" && (s_.mic_device.empty() || mic_name_.empty()))
+    Log(mic_name_.empty() ? "microphone: no free virtual audio cable (one picked as sound source is not used; install VB-Audio Virtual Cable, or Steam's "
                             "Steam Streaming Microphone, to use the headset microphone)"
                           : "microphone: virtual audio cable found: " + mic_name_);
   // NewLink headset app: its own discovery, connection and reconnection (NewLinkLink).
@@ -549,6 +549,7 @@ void StreamServer::ApplyLive(const std::string& text) {
   // slider, that older value must not go back and move it.
   if (audio_changed && headset_audio_settings_ && NowMs() - menu_audio_ms_ > kMenuAudioQuietMs) SendAudioSettings();
   // Sound source picked in the audio tab: "auto", "off", or output names separated by '|'.
+  bool source_changed = false;
   const std::string src = LiveValue(text, "audioSource");
   if (!src.empty()) {
     const std::string dev = src == "auto" ? "" : src;
@@ -556,27 +557,26 @@ void StreamServer::ApplyLive(const std::string& text) {
       if ((dev == "off") != (s_.audio_device == "off")) config = true;  // the headset starts or stops its player
       s_.audio_device = dev;
       audio_on_ = dev != "off";
-      audio_out_.SetSource(dev);
+      source_changed = true;
       Log("live settings: sound source " + src);
     }
   }
   // Output the headset microphone plays on: "auto" (a virtual audio cable), "off", or a device picked by hand.
   const std::string md = LiveValue(text, "micDevice");
-  if (!md.empty()) {
-    const std::string dev = md == "auto" ? "" : md;
-    if (dev != s_.mic_device) {
-      s_.mic_device = dev;
-      const std::string name = dev == "off" ? "" : dev.empty() ? FindVirtualCable() : dev;
-      if (name != mic_name_) {
-        mic_.Stop();
-        if (mic_name_.empty() != name.empty()) config = true;   // the headset starts or stops sending the microphone
-        mic_name_ = name;
-        audio_out_.SetMicDevice(name);   // before the microphone plays there
-        if (!mic_name_.empty()) mic_.Start(mic_name_, log_);
-      }
+  const std::string mic_dev = md.empty() ? s_.mic_device : md == "auto" ? "" : md;
+  if (mic_dev != s_.mic_device || source_changed) {   // the microphone leaves an output picked as sound source
+    s_.mic_device = mic_dev;
+    const std::string name = MicDevice(mic_dev, s_.audio_device);
+    if (name != mic_name_) {
+      mic_.Stop();
+      if (mic_name_.empty() != name.empty()) config = true;   // the headset starts or stops sending the microphone
+      mic_name_ = name;
+      audio_out_.SetMicDevice(name);   // before the microphone plays there
+      if (!mic_name_.empty()) mic_.Start(mic_name_, log_);
       Log("live settings: microphone output " + (mic_name_.empty() ? std::string("none") : mic_name_));
     }
   }
+  if (source_changed) audio_out_.SetSource(s_.audio_device);
   // Hand smoothing strength (percent).
   const std::string hsm = LiveValue(text, "handSmoothing");
   if (!hsm.empty() && std::atoi(hsm.c_str()) != hand_smoothing_pct_) {

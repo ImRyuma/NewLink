@@ -77,7 +77,7 @@ is a software mixer's final mix, else the default output; `off`; or output names
 and mixed together; changed live through `audioSource` in stream-live.txt), `micDevice` (output device that plays the
 headset microphone: empty finds by itself, in this order, Voicemeeter's spare input (AUX, or VAIO3 on Potato; the
 user routes it to a B bus), Steam Streaming Microphone, VB-Audio Virtual Cable, Virtual Audio Cable; `off`; or part of
-a device name), `micBoostCompensation` (1, the default, takes off the +30 dB that Steam
+a device name; an output named in `audioDevice` is never used: the next one is taken, or none), `micBoostCompensation` (1, the default, takes off the +30 dB that Steam
 Streaming Microphone's recording side adds; 0 leaves it), `micNoiseSuppression` (1 uses the headset's noise suppressor, 0 turns it off; the headset cancels the echo of
 its speakers either way), `handTracking`, `faceTracking`, `bodyTrackers`, `alwaysActivate`.
 

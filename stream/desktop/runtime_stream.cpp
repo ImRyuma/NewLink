@@ -694,7 +694,7 @@ int RuntimeStream::Run() {
     else resend_ = true;
   });
   if (!link_.Start()) { Log("runtime: network unavailable"); return 1; }
-  mic_name_ = MicOutput(o_.mic);
+  mic_name_ = newlink::MicDevice(o_.mic, o_.audio);
   audio_.SetMicDevice(mic_name_);
   if (o_.audio != "off")
     audio_.Start(o_.audio, [this](const int16_t* pcm, size_t frames) {
@@ -747,10 +747,6 @@ int RuntimeStream::Run() {
 }
 
 }  // namespace
-
-std::string MicOutput(const std::string& option) {
-  return option == "off" ? "" : option.empty() ? newlink::FindVirtualCable() : option;
-}
 
 std::vector<int16_t> MicStereo(const uint8_t* data, size_t size) {
   std::vector<int16_t> st;

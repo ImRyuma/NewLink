@@ -617,7 +617,7 @@
         { count: (k) => t("app.audio.source.count", { n: k }) });
       dd.addEventListener("change", () => apply({ "audio.source": dd.value.join("|") }));
       rows.push(row(t("app.audio.source.outputs"), t("app.audio.source.pick.desc"), dd));
-      // The driver leaves out the output the headset microphone plays on (an echo otherwise): said here, not only in its log.
+      // The microphone leaves an output picked here (ChooseMicDevice, stream/src/audio.cpp), or the user would hear themselves.
       const mic = get("engine.micAuto") !== false ? a.cable : get("engine.micDevice");
       const both = picked.find((n) => mic && n.includes(mic));
       if (both) rows.push(row(t("app.audio.source.isMic"), t("app.audio.source.isMic.desc", { name: both })));
