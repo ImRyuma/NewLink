@@ -36,10 +36,10 @@
   <uses-permission android:name="com.oculus.permission.FACE_TRACKING" />
   <uses-feature android:name="oculus.software.face_tracking" android:required="false" />
   <uses-feature android:name="oculus.software.handtracking" android:required="false" />
-  <!-- HTC VIVE (Wave runtime): starts its hand, eye and lip tracking services for the app. Not required, so stores
-       do not hide the app from headsets without them (HTC's own samples mark hand tracking required: check on a
-       VIVE that hands still work with required="false"). -->
-  <uses-feature android:name="wave.feature.handtracking" android:required="false" />
+  <!-- HTC VIVE (Wave runtime): starts its hand, eye and lip tracking services for the app. Hand tracking must be marked
+       required, as HTC documents: with "false" an XR Elite asked for the controllers instead of using the hands. Other
+       headsets install the app all the same (ALVR's single APK does it too). -->
+  <uses-feature android:name="wave.feature.handtracking" android:required="true" />
   <uses-feature android:name="wave.feature.eyetracking" android:required="false" />
   <uses-feature android:name="wave.feature.lipexpression" android:required="false" />
   <uses-permission android:name="org.khronos.openxr.permission.OPENXR" />

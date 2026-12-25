@@ -33,6 +33,7 @@
 
 #include "audio.h"
 #include "body_face.h"
+#include "hand_pointer.h"
 #include "control.h"
 #include "menu_settings.h"
 #include "telemetry.h"
@@ -369,6 +370,8 @@ class App {
                    XrSpaceVelocity* vel);
   void UpdatePrediction(const XrFrameState& fs);
   bool UpdatePanel(nlp::Tracking& t, const XrSpaceLocation& head, bool streaming);
+  void ConfigureTracking(uint32_t flags);
+  uint32_t HandsAsControllers(XrTime time, const XrPosef& head, nlp::Tracking* t);
   void PlacePanel(const XrPosef& head);
   // The menu's sound settings take effect at once; picture settings are read where the video is drawn.
   void ApplyMenuSettings() {
@@ -839,6 +842,7 @@ bool App::InitXr() {
   if (!body_face_.htc_face_available()) caps_.features &= ~nlc::kFeatFaceTrackingHtc;   // listed but no tracker
   if (body_face_.htc_eye_available()) caps_.features |= nlc::kFeatEyeGaze;
   if (!body_face_.hands_available()) caps_.features &= ~nlc::kFeatHandTracking;   // listed but not usable
+  ConfigureTracking(0);
   FillCapabilities();
 
   uint32_t sn = 0;
@@ -1255,7 +1259,7 @@ void App::ApplyPendingConfig() {
       c.warp_edge == cfg_.warp_edge && c.super_resolution == cfg_.super_resolution) {
     cfg_ = c;
     want_audio_ = c.audio;
-    body_face_.Configure(c.tracking);
+    ConfigureTracking(c.tracking);
     RememberGazeWanted(c.tracking);
     return;
   }
@@ -1321,7 +1325,7 @@ void App::ApplyPendingConfig() {
   if (xrRequestDisplayRefreshRateFB_ && c.fps > 0) xrRequestDisplayRefreshRateFB_(session_, c.fps);
   cfg_ = c;
   want_audio_ = c.audio;
-  body_face_.Configure(c.tracking);
+  ConfigureTracking(c.tracking);
   RememberGazeWanted(c.tracking);
   video_ready_ = ok;
   if (ok) net_.Send(nlp::kKeyFrameRequest, nullptr, 0);
@@ -1671,6 +1675,37 @@ nlp::Tracking App::ReadTracking(XrTime target, XrTime display, const XrSpaceLoca
     }
   }
   return t;
+}
+
+// Starts the trackers the PC asks for. Where the whole home is in VR (VIVE), the hands too: they point in its menus.
+void App::ConfigureTracking(uint32_t flags) { body_face_.Configure(flags | (VrHome() ? uint32_t(nlp::kTrackHands) : 0u)); }
+
+// Bare hands in the menus of a VIVE, whose home is in VR: a tracked hand takes the place of a controller that is not in
+// use, its pinch the trigger's. Returns the hands that did (bit 0 left, bit 1 right).
+uint32_t App::HandsAsControllers(XrTime time, const XrPosef& head, nlp::Tracking* t) {
+  nlp::Hands hands;
+  if (!body_face_.ReadHands(base_space_, time, &hands)) return 0;
+  uint32_t bare = 0, held = 0;
+  for (int h = 0; h < 2; h++) {
+    nlp::ControllerState& c = t->hand[h];
+    if (!hands.flags[h] || (hands.joints[h][XR_HAND_JOINT_PALM_EXT].flags & 3) != 3) continue;
+    if (c.flags & 1) { held |= 1u << h; continue; }   // the runtime still gives this controller
+    XrVector3f joints[XR_HAND_JOINT_COUNT_EXT];
+    for (int j = 0; j < XR_HAND_JOINT_COUNT_EXT; j++) joints[j] = GetPose(hands.joints[h][j].pose).position;
+    const HandPointer p = PointWithHand(head, joints, h == 1);
+    c = {};
+    c.flags = 1 | 2;
+    PutPose(c.pose, p.aim);
+    PutPose(c.aim, p.aim);
+    c.trigger = p.pinch;
+    bare |= 1u << h;
+  }
+  static uint32_t logged = 0;
+  if ((bare | held << 2) != logged) {
+    logged = bare | held << 2;
+    LOGI("menus: hands pointing 0x%x, hands tracked next to an active controller 0x%x", bare, held);
+  }
+  return bare;
 }
 
 // Puts the panel 2 m in front of the head, facing it, a little below eye level.
@@ -2098,7 +2133,7 @@ void App::StopStream() {
     cfg_pending_ = false;
   }
   cfg_.mode = nlp::kModeVr;
-  body_face_.Configure(0);
+  ConfigureTracking(0);   // the hands still point in a VIVE's home
   LOGI("stream: closed, back to the home screen");
 }
 
@@ -2246,6 +2281,7 @@ void App::PollXrEvents() {
         XrSessionBeginInfo bi{XR_TYPE_SESSION_BEGIN_INFO};
         bi.primaryViewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
         session_running_ = XrOk(xrBeginSession(session_, &bi), "xrBeginSession");
+        ConfigureTracking(0);   // the hands again; the stream asks for its own trackers when it is back
         // Back in VR (the app was left for the PICO home, then picked again): the PC's picture and sound are welcome.
         if (session_running_ && stream_paused_) {
           stream_paused_ = false;
@@ -2271,6 +2307,7 @@ void App::PollXrEvents() {
           StopAudio();
           stream_paused_ = true;
         }
+        body_face_.Configure(0);   // the trackers stop with the session
       } else if (state_ == XR_SESSION_STATE_EXITING || state_ == XR_SESSION_STATE_LOSS_PENDING) {
         quit_ = true;
       }
@@ -2348,19 +2385,22 @@ void App::Frame() {
     if (htc_ && PredictHead(fs.predictedDisplayTime, target - fs.predictedDisplayTime, head, &pred, &pred_vel))
       pred.next = &pred_vel;
     nlp::Tracking t = ReadTracking(target, fs.predictedDisplayTime, pred, pred_vel);
+    const uint32_t bare = VrHome() && (!streaming || desktop) ? HandsAsControllers(target, pred.pose, &t) : 0;
     bool panel = UpdatePanel(t, head, streaming);
     const int64_t now_ns = NowNs();
     const float dt = last_frame_ns_ ? std::min(0.1f, float(now_ns - last_frame_ns_) / 1e9f) : 0.0f;
     last_frame_ns_ = now_ns;
     bar_shown_ = show_desktop && !panel && panel_ok_;
     if (bar_shown_ && !UpdateDesktopBar(t)) UpdateDesktopPointer(t, dt);
+    for (int h = 0; h < 2; h++)
+      if (bare & (1u << h)) t.hand[h] = {};   // for the menus only: the PC gets the hands themselves, and no model is drawn
     if (net_.connected()) {
       SendInfoIfChanged(views, fs);
       if (!desktop) {
         const int64_t req = tracking_request_.exchange(-1);
         if (req >= 0) {
           cfg_.tracking = uint32_t(req);
-          body_face_.Configure(cfg_.tracking);
+          ConfigureTracking(cfg_.tracking);
           RememberGazeWanted(cfg_.tracking);
         }
         net_.Send(nlp::kTracking, &t, sizeof t);
@@ -2370,7 +2410,8 @@ void App::Frame() {
         nlp::Body body;
         if (body_face_.ReadBody(base_space_, target, &body)) net_.Send(nlp::kBody, &body, sizeof body);
         nlp::Hands hands;
-        if (body_face_.ReadHands(base_space_, target, &hands)) net_.Send(nlp::kHands, &hands, sizeof hands);
+        if ((cfg_.tracking & nlp::kTrackHands) && body_face_.ReadHands(base_space_, target, &hands))
+          net_.Send(nlp::kHands, &hands, sizeof hands);
       }
     } else {
       info_sent_ = false;

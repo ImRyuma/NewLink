@@ -1,0 +1,44 @@
+// Checks how a bare hand points and pinches in the headset app's menus (stream/headset/src/hand_pointer.h).
+#include "../headset/src/hand_pointer.h"
+
+#include <cstdio>
+
+static int failed = 0;
+static void Near(const char* what, float got, float want, float tol) {
+  const bool ok = std::fabs(got - want) <= tol;
+  std::printf("%s %s: %.4f, expected %.4f\n", ok ? "ok  " : "FAIL", what, got, want);
+  failed += !ok;
+}
+
+// -Z of an orientation.
+static XrVector3f Forward(const XrQuaternionf& q) {
+  return {-2 * (q.x * q.z + q.w * q.y), -2 * (q.y * q.z - q.w * q.x), 2 * (q.x * q.x + q.y * q.y) - 1};
+}
+
+int main() {
+  // Head 1.6 m up at yaw 0, 90 degrees to the left and 180; the hand 45 cm away from the shoulder along a known ray.
+  for (float yaw : {0.0f, 1.5707963f, 3.1415927f}) {
+    for (bool right : {false, true}) {
+      const XrPosef head{{0, std::sin(yaw / 2), 0, std::cos(yaw / 2)}, {1, 1.6f, 2}};
+      const float s = std::sin(yaw), c = std::cos(yaw);
+      auto world = [&](float x, float y, float z) { return XrVector3f{1 + x * c + z * s, 1.6f + y, 2 - x * s + z * c}; };
+      // Shoulder (+-0.17, -0.20, 0.05) in the head's frame, ray ahead, slightly up and to the right.
+      const float dx = 0.2f, dy = 0.1f, dz = -std::sqrt(1 - dx * dx - dy * dy), sx = right ? 0.17f : -0.17f;
+      const float hx = sx + 0.45f * dx, hy = -0.20f + 0.45f * dy, hz = 0.05f + 0.45f * dz;
+      XrVector3f j[XR_HAND_JOINT_COUNT_EXT] = {};
+      j[XR_HAND_JOINT_THUMB_PROXIMAL_EXT] = world(hx - 0.02f, hy, hz);
+      j[XR_HAND_JOINT_INDEX_PROXIMAL_EXT] = world(hx + 0.02f, hy, hz);
+      j[XR_HAND_JOINT_THUMB_TIP_EXT] = world(hx, hy, hz - 0.05f);
+      j[XR_HAND_JOINT_INDEX_TIP_EXT] = world(hx, hy + 0.07f, hz - 0.05f);
+      HandPointer p = PointWithHand(head, j, right);
+      const XrVector3f f = Forward(p.aim.orientation);
+      Near("ray x", f.x, dx * c + dz * s, 1e-3f);
+      Near("ray y", f.y, dy, 1e-3f);
+      Near("ray z", f.z, -dx * s + dz * c, 1e-3f);
+      Near("open hand", p.pinch, 0, 1e-6f);
+      j[XR_HAND_JOINT_INDEX_TIP_EXT] = world(hx, hy + 0.012f, hz - 0.05f);
+      Near("pinch", PointWithHand(head, j, right).pinch, 1, 1e-6f);
+    }
+  }
+  return failed ? 1 : 0;
+}

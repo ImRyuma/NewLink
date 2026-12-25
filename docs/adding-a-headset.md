@@ -24,9 +24,7 @@ headset touches. Most steps are a table entry, not new code.
   - HTC VIVE: `minWaveSDKVersion` and the `com.htc.vr.content.Num*` meta-data, which the VIVE library uses to list
     the app, and `wave.feature.*` entries that start the Wave runtime's hand, eye and lip tracking. All are in the
     manifest, with the values ALVR's single APK uses on VIVE. Still to check on a VIVE: that the app shows in the
-    library, that the window and then the immersive stream open, and that hands work with
-    `wave.feature.handtracking` not required (HTC's samples mark it required, which would hide the app on stores for
-    headsets without hand tracking).
+    library, that the window and then the immersive stream open, and that hands work.
 - **Version**: bump `kAppVersionName` and `kAppVersionCode` (`src/shared.h`) and the manifest's `versionName` and
   `versionCode` together.
 
@@ -100,8 +98,10 @@ only HTC standalone entry: Focus 3):
 - Every input NewLink binds exists in the Focus 3 profile (ALVR's button set); `squeeze/touch` does not work there,
   and NewLink does not bind it. The right controller's menu is the system button.
 - Model names (`ro.product.model`): "VIVE Focus 3", "VIVE XR Series" (XR Elite), "VIVE Focus Vision".
-- Manifest: ALVR marks `wave.feature.handtracking` required; HTC's docs only show `required="true"` and do not say
-  whether `false` still starts the hand service. NewLink keeps `false` until a VIVE run shows hands work.
+- Manifest: `wave.feature.handtracking` is marked required, as HTC's docs and ALVR do: with `false`, an XR Elite asked
+  the tester for the controllers. Not yet confirmed on a VIVE with `true`.
+- The home is in VR on VIVE, so bare hands point and pinch in it (`hand_pointer.h`), while the runtime gives no
+  controller for that hand. Not yet tried on a VIVE; the in-game menu still needs the controller's menu button.
 - Not yet supported: VIVE Ultimate Trackers (`XR_HTC_vive_xr_tracker_interaction`, beta, XR Elite and Focus 3, with
   the `wave.feature.tracker` manifest entry) and wrist trackers, so `motionTrackers` stays false for VIVE in
   `models.js`; HTC passthrough and foveation, which NewLink does not use on any headset.
