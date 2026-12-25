@@ -1218,8 +1218,10 @@ app.whenReady().then(() => {
   audioDevices().catch(() => {});   // ready when the window asks for its first state
   processes().then((p) => { service.steamvrRunning = p.has("vrserver.exe"); syncEngine(); }).catch(() => {});
   updateTray();
+  // Restarted from the close dialog, the window comes back where the user was.
+  const minimized = startedAtLogin || (settings.general.startMinimized && !process.argv.includes("--relaunched"));
   const win = new BrowserWindow({
-    show: !(startedAtLogin && tray),
+    show: !(minimized && tray),
     width: 1200, height: 820, minWidth: 820, minHeight: 600, title: APP_INFO.name, backgroundColor: "#eef1fb",
     autoHideMenuBar: true, icon: path.join(ROOT, "assets", "newlink.ico"),
     // No Windows title bar: the page draws to the top edge (its .titlebar strip moves the window) and Windows keeps its
@@ -1228,7 +1230,7 @@ app.whenReady().then(() => {
     webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, sandbox: true, nodeIntegration: false },
   });
   service.win = win;
-  if (startedAtLogin && !tray) win.minimize();   // started by Windows: in the taskbar, out of the way
+  if (minimized && !tray) win.minimize();   // in the taskbar, out of the way
   win.on("minimize", () => { if (tray) win.hide(); });
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   win.webContents.on("will-navigate", (e, url) => { if (!url.startsWith("newlink://")) e.preventDefault(); });

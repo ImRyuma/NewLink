@@ -570,6 +570,8 @@
   "app.general.startup.on": "NewLink démarrera avec Windows",
   "app.general.startup.off": "NewLink ne démarrera plus avec Windows",
   "app.general.startup.failed": "Windows n'a pas accepté le changement. Vérifiez les applications de démarrage dans le Gestionnaire des tâches.",
+  "app.general.startMinimized": "Démarrer réduit",
+  "app.general.startMinimized.desc": "NewLink s'ouvre aussi réduit quand vous le lancez vous-même. Lancé avec Windows, il l'est toujours.",
   "app.general.tray": "Réduire dans la zone de notification",
   "app.general.tray.desc": "NewLink a une icône près de l'horloge, et sa fenêtre quitte la barre des tâches quand vous la réduisez. Cliquez sur l'icône pour rouvrir la fenêtre. Le bouton de fermeture de la fenêtre ferme toujours NewLink.",
   "app.tray.open": "Ouvrir NewLink",
