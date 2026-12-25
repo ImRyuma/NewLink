@@ -12,7 +12,7 @@
 <p align="center">
   <img alt="Status: coming soon" src="https://img.shields.io/badge/status-coming%20soon-8b5cf6">
   <img alt="PC: Windows 10 and 11" src="https://img.shields.io/badge/PC-Windows%2010%20%7C%2011-3b82f6">
-  <img alt="Headsets: PICO and Meta Quest" src="https://img.shields.io/badge/headsets-PICO%20%7C%20Meta%20Quest-14b8a6">
+  <img alt="Headsets: PICO, Meta Quest and VIVE" src="https://img.shields.io/badge/headsets-PICO%20%7C%20Meta%20Quest%20%7C%20VIVE-14b8a6">
   <img alt="License: GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-64748b">
   <img alt="100% vibe coded with AI" src="https://img.shields.io/badge/100%25-vibe%20coded%20with%20AI-f97316">
 </p>
@@ -78,6 +78,18 @@
 - Sharpening on the PC before encoding, colour modes, and the headset's own quality filters when it has them.
 - Desktop mode: your PC screen in the headset, with the mouse following the pointer.
 
+**OpenXR games without SteamVR (experimental)**
+- NLXR is NewLink's own OpenXR runtime for the PC: an OpenXR game talks to it directly, and SteamVR does not run.
+- It takes games made with Direct3D 11, Direct3D 12, Vulkan or OpenGL.
+- The Library finds the OpenXR games among the installed Steam games, takes others from a folder or an `.exe`, and
+  starts them from the headset.
+- SteamVR stays the way to play everything else. NLXR and the Library are left out of ordinary builds for now
+  ([docs/openxr-library.md](docs/openxr-library.md)).
+
+**Ways to connect**
+- The home Wi-Fi, a USB cable, or a Wi-Fi hotspot made by the PC when there is no router.
+- Away from home, over the Internet: off by default, encrypted, and without a server in between.
+
 **Tracking**
 - Face and eye tracking sent to VRCFaceTracking through NewLink's own module.
 - Hand tracking with fingers when the controllers are put down.
@@ -106,12 +118,14 @@ headset offers them.
 | PICO 4, PICO 4 Ultra, PICO Neo 3 | Expected to work with the same app |
 | Meta Quest Pro | In testing, with eye-tracked foveated encoding |
 | Meta Quest 2, Quest 3, Quest 3S | Presets ready, testing next |
-| HTC VIVE (Focus Vision, XR Elite) | Planned |
+| HTC VIVE Focus Vision, XR Elite | In testing: both connect and stream |
+| HTC VIVE Focus 3 | Does not start yet |
 
 ## Roadmap
 
 **Being worked on now**
-- Testing on Meta Quest headsets, starting with the Quest Pro.
+- Testing on Meta Quest headsets, starting with the Quest Pro, and on HTC VIVE headsets.
+- NLXR and the Library.
 - Sharper text and fewer artefacts in dark scenes.
 - A cleaner microphone level on every headset.
 
@@ -120,14 +134,13 @@ headset offers them.
 - The headset app in the headset stores (Meta, then PICO and VIVEPORT), so that no sideloading is needed.
 
 **Later**
-- HTC VIVE headsets.
 - 10-bit HEVC and AV1 for smoother gradients.
 
 ## Requirements
 
 - Windows 10 or 11, with a graphics card that has hardware video encoding (tested on NVIDIA GeForce RTX).
-- SteamVR.
-- A 5 GHz or 6 GHz Wi-Fi network, with the PC wired to the router.
+- SteamVR (not for OpenXR games started from the Library).
+- A 5 GHz or 6 GHz Wi-Fi network, with the PC wired to the router; or a USB cable.
 
 ## Building from source
 
@@ -156,9 +169,15 @@ listed as a contributor for that reason. Bug reports and feedback from players a
 
 ## Privacy
 
-NewLink collects nothing. The only request it makes on the internet is the update check against this repository's
-releases. The stream, the control channel and the face data stay on your local network and your PC. Only paired
-headsets get the PC's picture, and only paired PCs get the headset's tracking and microphone.
+NewLink collects nothing: no account, no statistics, no server of its own. By default, the only request it makes on the
+internet is the update check against this repository's releases, and the stream, the control channel and the face data
+stay on your local network and your PC. That local stream is not encrypted: use a network you trust.
+
+"Play away from home" is the exception, and is off until you turn it on. The picture, the sound, the tracking and the
+microphone then travel over the internet, straight between your headset and your PC, encrypted (TLS). For that, NewLink
+asks your router to open a port (TCP 9949) to your PC, and to close it when you turn the option off or quit NewLink.
+
+Only paired headsets get the PC's picture, and only paired PCs get the headset's tracking and microphone.
 
 ## Use at your own risk
 
