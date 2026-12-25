@@ -665,22 +665,27 @@
 
   // Face tracking modes (driver setting faceTracking): what goes to VRCFaceTracking. 1 and 4 are PICO Connect's values.
   const FACE_MODES = [{ v: 0, id: "off" }, { v: 2, id: "eyes" }, { v: 1, id: "face" }, { v: 4, id: "both" }];
+  // A headset without face cameras that guesses the face from the microphone (Quest 2, 3, 3S): the lower face or nothing.
+  const VOICE_MODES = [{ v: 0, id: "off" }, { v: 1, id: "voice" }];
 
   function renderTrackingList(box) {
     box.innerHTML = "";
     const mdl = model();
     // The chosen mode is sent as is: the model comes from the name the headset reports, and a headset with face
     // sensors may report a plain "PICO 4", so a model without sensors only gets a note, never locked settings.
-    const mode = Number(get("lab.faceTrackingMode")) || 0;
+    const voice = ((viewedCaps() || {}).features || []).includes("faceTrackingAudio");
+    const modes = voice ? VOICE_MODES : FACE_MODES;
+    let mode = Number(get("lab.faceTrackingMode")) || 0;
+    if (voice) mode = mode === 1 || mode === 4 ? 1 : 0;   // chosen on another headset: the eyes are never sent
     const faceRow = row(t("app.tracking.face.mode"), "", null, { stack: true });
-    faceRow.appendChild(segmented("lab.faceTrackingMode", FACE_MODES.map((m) => ({ v: m.v, label: t("app.tracking.face." + m.id) })), null, mode));
-    const cur = FACE_MODES.find((m) => m.v === mode);
+    faceRow.appendChild(segmented("lab.faceTrackingMode", modes.map((m) => ({ v: m.v, label: t("app.tracking.face." + m.id) })), null, mode));
+    const cur = modes.find((m) => m.v === mode);
     faceRow.appendChild(el("div", "option-desc", cur ? t("app.tracking.face." + cur.id + ".desc") : ""));
     // NewLink's VRCFaceTracking module tells VRCFaceTracking what it provides (eyes, expressions) when it loads.
     // The driver applies the mode at once, also during a game (StreamServer::ApplyLive).
     faceRow.appendChild(el("div", "option-desc", t("app.tracking.face.restart")));
     const faceGroup = group(t("app.tracking.face.title"), [faceRow, vrcftRow()]);
-    if (!mdl.faceTracking && !mdl.eyeTracking) {
+    if (!voice && !mdl.faceTracking && !mdl.eyeTracking) {
       faceGroup.querySelector(".list").prepend(el("div", "row unsupported-note", t("app.tracking.face.unsupported", { model: mdl.name || "" })));
     }
     box.append(...[

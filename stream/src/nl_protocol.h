@@ -350,7 +350,7 @@ struct Face {
   int64_t time;                 // headset time of the face sample
   uint32_t source;              // FaceSource
   uint32_t flags;               // bit 0: valid; bit 1: eye_dir valid; bit 2: the eye weights follow the eye tracker;
-                                // bit 3: the lip weights are valid (HTC)
+                                // bit 3: the lip weights are valid (HTC); bit 6: guessed from the microphone
   float weights[kFaceWeights];
   float laughing;               // probability, 0..1 (PICO only)
   // Where each eye looks (0 left, 1 right), as a unit direction in the head's space (OpenXR view space: x right, y
@@ -360,6 +360,9 @@ struct Face {
 enum FaceSource : uint32_t { kFacePico = 1, kFaceFb = 2, kFaceHtc = 3 };
 constexpr uint32_t kFaceFlagValid = 1u << 0, kFaceFlagEyeDir = 1u << 1, kFaceFlagEyeWeights = 1u << 2,
                    kFaceFlagLipWeights = 1u << 3;
+// Meta's weights guessed from the voice, on a headset without face or eye cameras: the eye weights are not a tracked
+// eye, and the PC leaves them out.
+constexpr uint32_t kFaceFlagAudio = 1u << 6;
 constexpr uint32_t kFaceHtcLipOffset = 14;
 // Set by the PC in the packets to VRCFaceTracking (never by the headset): what the packet carries, the other weights
 // being zero. Packets from an older driver have neither and carry both.

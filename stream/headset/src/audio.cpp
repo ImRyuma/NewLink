@@ -1,6 +1,7 @@
 #include "audio.h"
 
 #include <android/log.h>
+#include <dlfcn.h>
 #include <sys/system_properties.h>
 
 #include <algorithm>
@@ -150,6 +151,12 @@ bool Microphone::Start(BlockFn fn, bool voice) {
   char prop[PROP_VALUE_MAX] = {};
   if (__system_property_get("debug.newlink.mic_preset", prop) > 0) preset = aaudio_input_preset_t(atoi(prop));  // tests
   AAudioStreamBuilder_setInputPreset(b, preset);
+  if (shared) {   // Android 11 and later, NewLink runs from Android 10
+    using SetPrivacySensitive = void (*)(AAudioStreamBuilder*, bool);
+    const auto set = reinterpret_cast<SetPrivacySensitive>(dlsym(RTLD_DEFAULT, "AAudioStreamBuilder_setPrivacySensitive"));
+    if (set) set(b, false);
+    LOGI("microphone: shared with the headset's services%s", set ? "" : ": not possible");
+  }
   AAudioStreamBuilder_setDataCallback(b, &Microphone::OnData, this);
   aaudio_result_t r = AAudioStreamBuilder_openStream(b, &stream_);
   AAudioStreamBuilder_delete(b);

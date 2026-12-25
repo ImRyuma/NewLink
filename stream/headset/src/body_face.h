@@ -4,6 +4,7 @@
 //         Its functions are not in the Khronos registry; they are looked up by
 //         name, and the app goes on without them on other runtimes.
 //         Or Meta's XR_FB_face_tracking2 (Khronos registry; Meta Quest Pro): 70 expression weights, sent as they are.
+//         On a Quest without face cameras they come from the microphone, and only the lower face is used.
 //         Or HTC's XR_HTC_facial_tracking (Khronos registry; VIVE Focus 3, XR Elite, Focus Vision with HTC's face and
 //         eye trackers): 14 eye then 37 lip expression weights, sent as they are.
 //   Eyes: XR_FB_eye_tracking_social (Khronos registry; Meta Quest Pro), where each eye looks. Sent with the face, and
@@ -51,6 +52,9 @@ class BodyFace {
   bool pico_face_available() const { return has_face_; }
   bool fb_face_available() const { return has_face_fb_; }
   bool fb_eyes_available() const { return has_eyes_fb_; }
+  // No cameras on the face or the eyes: Meta guesses the face from the microphone (Quest 2, 3, 3S).
+  bool audio_face_available() const { return has_face_fb_ && face_fb_audio_ && !has_eyes_fb_; }
+  bool wants_audio_face() const { return audio_face_available() && (flags_ & nlp::kTrackFace); }
   bool hands_available() const { return has_hands_; }
 
  private:
