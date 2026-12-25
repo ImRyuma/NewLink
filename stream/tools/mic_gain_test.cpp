@@ -1,7 +1,7 @@
 // mic_gain_test: plays a 1 kHz tone (RMS -23.0 dBFS) through AudioPlayback, as the headset microphone is played, and
 // records the cable's recording side. The level that comes back should match whatever cable is used (gain ~0 dB),
 // boost of the recording side (Steam Streaming Microphone: +30 dB) included.
-//   mic_gain_test [--off] [output name part, default: the cable FindVirtualCable picks] [recording name part]
+//   mic_gain_test [--off] [output name part, default: the cable MicDevice picks] [recording name part]
 // --off turns the correction off: the level then shows the recording side's own boost.
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -106,7 +106,7 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]) == "--off") off = true;
     else args.push_back(argv[i]);
   }
-  const std::string out = args.size() > 0 ? args[0] : newlink::FindVirtualCable();
+  const std::string out = args.size() > 0 ? args[0] : newlink::MicDevice("", "");
   if (out.empty()) { std::printf("no virtual cable found\n"); return 1; }
   std::printf("output: %s%s\n", out.c_str(), off ? " (boost correction off)" : "");
   // Recording side: the given name part, else the part of the output name in brackets ("Steam Streaming Microphone").

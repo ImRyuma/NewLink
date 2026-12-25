@@ -439,7 +439,7 @@ bool Desktop::Snapshot(ID3D11Texture2D* nv12) {
 }
 
 int Desktop::Run() {
-  if (o_.snapshot.empty()) mic_name_ = MicOutput(o_.mic);   // before OpenScreen, which tells the headset
+  if (o_.snapshot.empty()) mic_name_ = newlink::MicDevice(o_.mic, o_.audio);   // before OpenScreen, which tells the headset
   if (!OpenScreen(o_.screen)) return 1;
   if (!o_.snapshot.empty()) {
     for (int i = 0; i < 50 && !Capture(100); i++) {}

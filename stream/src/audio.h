@@ -31,7 +31,10 @@ inline void ScaleVolume(const int16_t* in, int16_t* out, size_t samples, int per
 // Steam Streaming Microphone (installed with Steam, so nearly always there), VB-Audio Virtual Cable ("CABLE Input"),
 // Virtual Audio Cable ("Line 1"). Empty if none is installed. AudioPlayback takes off the +30 dB boost of Steam
 // Streaming Microphone's recording side.
-std::string FindVirtualCable();
+// option: "" the above, "off" none, else the output picked by hand. An output picked by hand in `source` (AudioCapture)
+// carries the PC sound: the microphone never plays on it, the next cable is taken, else there is no microphone ("").
+std::string ChooseMicDevice(const std::vector<std::string>& devices, const std::string& option, const std::string& source);
+std::string MicDevice(const std::string& option, const std::string& source);   // on this PC's outputs
 
 // 48 kHz stereo from one output's loopback packets: any channel layout mixed down to stereo (centre and surrounds at
 // -3 dB, LFE left out), any rate converted by linear interpolation. Input: interleaved float frames.
@@ -72,10 +75,9 @@ struct AudioOutput {
 // The render device whose name contains `match` (case-insensitive), the first one, as AudioPlayback opens it; -1: none.
 int MatchOutput(const std::vector<AudioOutput>& all, const std::string& match);
 // Indexes in `all` of the outputs to capture for `source` (see AudioCapture). The output the headset microphone plays
-// on (`mic`, empty: none) is never one of them, even picked by hand or as the default: the user would hear themselves.
-// When it was the only output picked that is there, the automatic choice stands in; *automatic: that choice was used.
-std::vector<size_t> ChooseOutputs(const std::vector<AudioOutput>& all, const std::string& source, const std::string& mic,
-                                  bool* automatic = nullptr);
+// on (`mic`, empty: none) is never one of them, even as the default: the user would hear themselves. Outputs picked by
+// hand are never replaced by others: the user may keep a voice chat out of the headset that way.
+std::vector<size_t> ChooseOutputs(const std::vector<AudioOutput>& all, const std::string& source, const std::string& mic);
 
 // PC sound for the headset, as 10 ms blocks of 48 kHz stereo sent at a steady pace (silence included). `source`:
 //   ""     automatic: every hardware output a program plays on, so the final mix of a software mixer (SteelSeries

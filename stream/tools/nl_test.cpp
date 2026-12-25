@@ -257,7 +257,7 @@ int main(int argc, char** argv) {
       link.Send(nlp::kAudio, m.data(), m.size());
     }, log);
   if (mic_device == "auto") {  // the driver's choice: the first virtual audio cable found
-    mic_device = FindVirtualCable();
+    mic_device = MicDevice("", "");
     std::printf("virtual audio cable: %s\n", mic_device.empty() ? "none" : mic_device.c_str());
   }
   if (!mic_device.empty()) g_mic_out.Start(mic_device, log);
