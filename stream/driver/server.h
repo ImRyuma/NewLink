@@ -34,6 +34,7 @@ namespace newlink {
 inline uint32_t SuperResolutionOf(const std::string& v) {
   return v == "off" ? nlp::kSrOff : v == "gsr" ? nlp::kSrGsr : v == "ngsr" ? nlp::kSrNgsr : nlp::kSrDefault;
 }
+inline uint32_t FingerRangeOf(const std::string& v) { return v == "controller" ? nlp::kFingersOnController : nlp::kFingersNatural; }
 
 struct ServerSettings {
   bool frame_sync = true;    // lock the SteamVR vsync to the headset frames (off: steady PC clock)
@@ -99,6 +100,7 @@ struct ServerSettings {
   uint32_t face_flags = 0;    // the face part of `tracking` (kTrackFace, kTrackEyes): what goes to VRCFaceTracking
   bool hand_tracking = false; // a controller put down is replaced by the tracked hand (kTrackHands in `tracking`)
   int hand_smoothing_pct = 30;  // HandSmoother strength, changed live
+  uint32_t finger_range = 0;    // nlp::FingerRange, the fingers around held controllers (kTrackCapsense), changed live
   bool separate_ring = true;    // SeparateRing on the tracked hands, changed live
   int face_port = 29763;
   bool face_header = false;
@@ -166,6 +168,9 @@ class StreamServer {
   // *device is the pose SteamVR gets for the controller (a grip pose made from the palm, as a controller held there)
   // and joints[kTrackedHandJoints] the hand's joints.
   bool hand_mode(int side, TrackedPose* device, HandJointPose* joints) const;
+  // The fingers around a held controller, from its touch sensors (nlp::kFingers): the joints, and the pose SteamVR has
+  // for the controller in the same space (its grip's). False: the headset gives none, now or ever.
+  bool controller_fingers(int side, TrackedPose* device, HandJointPose* joints) const;
   // The hand devices exist (made when SteamVR starts with hand tracking on): without them there is no hand mode.
   void set_hand_devices(bool on) { hand_devices_ = on; }
   // The body points NewLink last asked for while SteamVR runs ("waist,knees", empty: none; ApplyLive), and a count
@@ -208,6 +213,7 @@ class StreamServer {
   void EncoderThread(int eye);
   void OnAppMessage(uint8_t type, const uint8_t* data, size_t size);
   void SendStreamConfig();
+  void SendFingerRange();
   bool InitGpu(std::string* err);
   void CheckEncoder();
   // The encoder the settings ask for, or Media Foundation when it fails (why: *note). Null when none starts (*err).
@@ -240,6 +246,9 @@ class StreamServer {
   HandJointPose hand_joints_[2][kTrackedHandJoints];   // under track_mu_
   int64_t hand_received_ns_[2] = {0, 0};               // PC clock of the last sample with that hand tracked
   bool hand_mode_logged_[2] = {false, false};
+  HandJointPose finger_joints_[2][kTrackedHandJoints];   // under track_mu_, in the grip space
+  int64_t fingers_received_ns_[2] = {0, 0};              // PC clock of the last sample, 0: none
+  std::atomic<uint32_t> finger_range_{0};
   std::atomic<bool> hand_devices_{false};
   mutable std::mutex body_mu_;
   std::string body_trackers_;   // under body_mu_

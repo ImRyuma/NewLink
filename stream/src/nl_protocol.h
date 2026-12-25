@@ -51,6 +51,9 @@ enum Type : uint8_t {
   kAuthConfirm = 22, // PC -> headset: AuthConfirm; the headset then sends HeadsetInfo
   kAudioSettings = 23,  // both ways: AudioSettings, the headset volume and microphone shared by the PC app and the headset menu
   kKeyPress = 24,    // headset -> PC, desktop mode: KeyPress, a key of the on-screen keyboard (ignored by older PCs)
+  kFingers = 28,     // headset -> PC: Hands, once per headset frame while StreamConfig.tracking has kTrackCapsense and a
+                     // Quest controller is held; each hand's joints are in its controller's grip space, not Tracking's
+  kFingerRange = 29, // PC -> headset: uint32 FingerRange, after StreamConfig and whenever it changes
 };
 
 // The PC's sound volume on the headset and whether the microphone goes to the PC: one setting shown both in the PC
@@ -169,6 +172,13 @@ enum TrackingFlags : uint32_t {
   kTrackBody = 1u << 2,         // body joints computed from the motion trackers
   kTrackHands = 1u << 3,        // hand joints (XR_EXT_hand_tracking), used while a controller is put down
   kTrackGaze = 1u << 4,         // where the eyes look (XR_EXT_eye_gaze_interaction), for the foveated encoding
+  kTrackCapsense = 1u << 6,     // the fingers around held controllers (Fingers; Quest, nlc::kFeatCapsense)
+};
+
+// How the fingers of a hand that holds a controller are shown (kFingerRange).
+enum FingerRange : uint32_t {
+  kFingersNatural = 0,          // as if the hand were empty: it can close into a fist
+  kFingersOnController = 1,     // wrapped around the controller
 };
 
 // kModeVr: a picture per eye, rendered for the head pose (SteamVR). kModeDesktop: one picture (eye 0) of the PC's
