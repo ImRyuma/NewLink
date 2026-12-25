@@ -738,7 +738,7 @@ class Hmd : public ITrackedDeviceServerDriver, public IVRDisplayComponent, publi
 // Controller button bits of the NewLink headset app: nlp::Button bits (from OpenXR actions, no guessing).
 struct ButtonBits {
   uint32_t trigger_click = 0, trigger_touch = 0, stick_touch = 0, stick_click = 0, a_x = 0, b_y = 0, menu = 0;
-  uint32_t a_x_touch = 0, b_y_touch = 0;
+  uint32_t a_x_touch = 0, b_y_touch = 0, thumbrest_touch = 0;
 };
 ButtonBits AppButtonBits() {
   ButtonBits b;
@@ -749,7 +749,9 @@ ButtonBits AppButtonBits() {
   b.a_x = nlp::kBtnA;
   b.b_y = nlp::kBtnB;
   b.menu = nlp::kBtnMenu;
-  b.a_x_touch = b.b_y_touch = 0;
+  b.a_x_touch = nlp::kBtnATouch;
+  b.b_y_touch = nlp::kBtnBTouch;
+  b.thumbrest_touch = nlp::kBtnThumbrestTouch;
   return b;
 }
 
@@ -881,6 +883,7 @@ class Controller : public ITrackedDeviceServerDriver {
     b(left ? "/input/system/click" : "/input/system/click", &h_.menu);
     b("/input/joystick/click", &h_.stick_click);
     b("/input/joystick/touch", &h_.stick_touch);
+    if (family_ != kPico) b("/input/thumbrest/touch", &h_.thumbrest_touch);   // PICO's controllers have none
     sc("/input/joystick/x", &h_.stick_x, VRScalarUnits_NormalizedTwoSided);
     sc("/input/joystick/y", &h_.stick_y, VRScalarUnits_NormalizedTwoSided);
     b("/input/trigger/click", &h_.trigger_click);
@@ -957,6 +960,8 @@ class Controller : public ITrackedDeviceServerDriver {
     d->UpdateBooleanComponent(h_.menu, (s & bits_.menu) != 0 && GetTickCount64() - back_ms_ > 500, 0);
     d->UpdateBooleanComponent(h_.stick_click, (s & bits_.stick_click) != 0, 0);
     d->UpdateBooleanComponent(h_.stick_touch, (s & bits_.stick_touch) != 0 || std::fabs(in.joy_x) + std::fabs(in.joy_y) > 0.05f, 0);
+    if (h_.thumbrest_touch != k_ulInvalidInputComponentHandle)
+      d->UpdateBooleanComponent(h_.thumbrest_touch, (s & bits_.thumbrest_touch) != 0, 0);
     d->UpdateScalarComponent(h_.stick_x, in.joy_x, 0);
     d->UpdateScalarComponent(h_.stick_y, in.joy_y, 0);
     d->UpdateBooleanComponent(h_.trigger_click, (s & bits_.trigger_click) != 0 || in.trigger > 0.95f, 0);
@@ -964,12 +969,12 @@ class Controller : public ITrackedDeviceServerDriver {
     d->UpdateScalarComponent(h_.trigger, in.trigger, 0);
     d->UpdateScalarComponent(h_.grip, in.grip, 0);
     d->UpdateBooleanComponent(h_.grip_touch, in.grip > 0.1f, 0);
-    // Fingers from the controller: thumb down when it touches a button or the stick, index from the trigger (a
+    // Fingers from the controller: thumb down when it touches a button, the stick or the thumb rest, index from the trigger (a
     // little bent when only resting on it), the other three from the grip.
     if (h_.skeleton != k_ulInvalidInputComponentHandle) {
       newlink::FingerCurl f;
       const bool thumb = (s & (bits_.a_x | bits_.a_x_touch | bits_.b_y | bits_.b_y_touch | bits_.stick_touch |
-                               bits_.stick_click)) != 0 || std::fabs(in.joy_x) + std::fabs(in.joy_y) > 0.05f;
+                               bits_.stick_click | bits_.thumbrest_touch)) != 0 || std::fabs(in.joy_x) + std::fabs(in.joy_y) > 0.05f;
       f.thumb = thumb ? 1.0f : 0.0f;
       const bool index_touch = (s & bits_.trigger_touch) != 0 || in.trigger > 0.02f;
       f.index = std::max(index_touch ? 0.25f : 0.0f, in.trigger);
@@ -987,8 +992,8 @@ class Controller : public ITrackedDeviceServerDriver {
   void ReleaseAll() {
     auto* d = VRDriverInput();
     for (VRInputComponentHandle_t b : {h_.ax, h_.ax_touch, h_.by, h_.by_touch, h_.menu, h_.stick_click, h_.stick_touch,
-                                       h_.trigger_click, h_.trigger_touch, h_.grip_touch})
-      d->UpdateBooleanComponent(b, false, 0);
+                                       h_.trigger_click, h_.trigger_touch, h_.grip_touch, h_.thumbrest_touch})
+      if (b != k_ulInvalidInputComponentHandle) d->UpdateBooleanComponent(b, false, 0);
     for (VRInputComponentHandle_t sc : {h_.stick_x, h_.stick_y, h_.trigger, h_.grip}) d->UpdateScalarComponent(sc, 0, 0);
     released_ = true;
   }
@@ -999,8 +1004,8 @@ class Controller : public ITrackedDeviceServerDriver {
     float pinch = 0, fist = 0;
     newlink::HandGestures(hand_joints_, &pinch, &fist);
     auto* d = VRDriverInput();
-    for (VRInputComponentHandle_t b : {h_.ax, h_.ax_touch, h_.by, h_.by_touch, h_.menu, h_.stick_click, h_.stick_touch})
-      d->UpdateBooleanComponent(b, false, 0);
+    for (VRInputComponentHandle_t b : {h_.ax, h_.ax_touch, h_.by, h_.by_touch, h_.menu, h_.stick_click, h_.stick_touch, h_.thumbrest_touch})
+      if (b != k_ulInvalidInputComponentHandle) d->UpdateBooleanComponent(b, false, 0);
     d->UpdateScalarComponent(h_.stick_x, 0, 0);
     d->UpdateScalarComponent(h_.stick_y, 0, 0);
     d->UpdateBooleanComponent(h_.trigger_click, pinch > 0.95f, 0);
@@ -1046,6 +1051,7 @@ class Controller : public ITrackedDeviceServerDriver {
   struct {
     VRInputComponentHandle_t ax, ax_touch, by, by_touch, menu, stick_click, stick_touch, stick_x, stick_y, trigger_click,
         trigger_touch, trigger, grip, grip_touch, haptic;
+    VRInputComponentHandle_t thumbrest_touch = k_ulInvalidInputComponentHandle;
     VRInputComponentHandle_t skeleton = k_ulInvalidInputComponentHandle;
   } h_{};
 };

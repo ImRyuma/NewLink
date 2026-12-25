@@ -795,6 +795,9 @@ namespace newlink_openxr {
                 set(m_cachedInputState.buttons, left ? Input_LThumb : Input_RThumb, b & nlp::kBtnStickClick);
                 set(m_cachedInputState.touches, left ? Input_LIndexTrigger : Input_RIndexTrigger, b & nlp::kBtnTriggerTouch);
                 set(m_cachedInputState.touches, left ? Input_LThumb : Input_RThumb, b & nlp::kBtnStickTouch);
+                set(m_cachedInputState.touches, left ? Input_X : Input_A, b & (nlp::kBtnATouch | nlp::kBtnA));
+                set(m_cachedInputState.touches, left ? Input_Y : Input_B, b & (nlp::kBtnBTouch | nlp::kBtnB));
+                set(m_cachedInputState.touches, left ? Input_LThumbRest : Input_RThumbRest, b & nlp::kBtnThumbrestTouch);
                 m_cachedInputState.trigger[side] = controller.trigger;
                 m_cachedInputState.squeeze[side] = controller.grip;
                 m_cachedInputState.thumbstick[side] = {controller.stick_x, controller.stick_y};
