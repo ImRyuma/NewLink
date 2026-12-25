@@ -892,46 +892,18 @@ bool StreamServer::hand_mode(int side, TrackedPose* device, HandJointPose* joint
   std::memcpy(joints, hand_joints_[side], sizeof hand_joints_[side]);
   TrackedPose t;
   t.valid = true;
-  if (grip_to_aim_known_[side] && head_.valid) {
-    // The hand's ray, as headsets draw it for hands: from a shoulder estimated from the head (17 cm to the side, 20 cm
-    // down, 5 cm back, turned with the head's yaw only) through the point between the thumb and index knuckles, turned
-    // a little more (1.5 degrees up, 3 degrees inwards). Then taken back to the grip a controller pointing that way
-    // would have (aim from grip, measured on the controllers): the controller model's pointer follows the ray.
-    using namespace hand_detail;
-    const V up{0, 1, 0};
-    V fwd = Rot(Q{head_.q[3], head_.q[0], head_.q[1], head_.q[2]}, V{0, 0, -1});
-    fwd = Norm(V{fwd.x, 0, fwd.z});
-    const V right = Cross(fwd, up);
-    const float side_m = side == 0 ? -0.17f : 0.17f;
-    const V shoulder = Add(Add(V{head_.p[0], head_.p[1], head_.p[2]}, Scale(right, side_m)),
-                           Add(Scale(up, -0.20f), Scale(fwd, -0.05f)));
-    const V origin = Scale(Add(V{joints[3].p[0], joints[3].p[1], joints[3].p[2]},
-                               V{joints[7].p[0], joints[7].p[1], joints[7].p[2]}), 0.5f);
-    const V z = Scale(Norm(Sub(origin, shoulder)), -1);            // -Z along the ray
-    V y = Sub(up, Scale(z, Dot(up, z)));
-    y = Norm(y);
-    const Q ray_q = FromAxes(Cross(y, z), y, z);
-    float ray[4] = {ray_q.x, ray_q.y, ray_q.z, ray_q.w};
-    float tilt[4], turn[4], q_off[4], turned[4];
-    AxisQuat(0, 1.5f, tilt);
-    AxisQuat(1, side == 0 ? -3.0f : 3.0f, turn);
-    QuatMul(turn, tilt, q_off);
-    QuatMul(ray, q_off, turned);
-    const float* a = grip_to_aim_q_[side];
-    const float a_inv[4] = {-a[0], -a[1], -a[2], a[3]};
-    QuatMul(turned, a_inv, t.q);
-    float back[3];
-    QuatRotate(t.q, grip_to_aim_p_[side], back);
-    t.p[0] = origin.x - back[0];
-    t.p[1] = origin.y - back[1];
-    t.p[2] = origin.z - back[2];
-  } else {
-    // Controllers not seen yet (no aim from grip): the grip a controller held in this hand would have, from the palm.
-    PalmToGrip(side == 0, joints[0].q, t.q);
-    std::memcpy(t.p, joints[0].p, sizeof t.p);
-  }
+  // The controller sits in the hand and turns with it. It followed a ray from the shoulder before, from the controllers'
+  // own pointer: steadier to point with, but it stood upright beside a hand that turned, and on VIVE, whose pointer starts
+  // 12 cm ahead of the grip, at the wrist.
+  PalmToGrip(side == 0, joints[0].q, t.q);
+  // The palm joint is inside the hand, the handle in front of the palm: 2.5 cm, an estimate.
+  using namespace hand_detail;
+  const V handle = Rot(Q{joints[0].q[3], joints[0].q[0], joints[0].q[1], joints[0].q[2]}, V{0, -0.025f, 0});
+  t.p[0] = joints[0].p[0] + handle.x;
+  t.p[1] = joints[0].p[1] + handle.y;
+  t.p[2] = joints[0].p[2] + handle.z;
   t.timestamp_ns = head_.timestamp_ns;
-  // VIVE: a tester saw the controllers point too high for a hand held straight. The angle is a first estimate, not measured.
+  // VIVE: 15 degrees further forward, a tester's controllers pointed too high. An estimate, not measured.
   float lean[4];
   AxisQuat(0, (vive_ ? -15.0f : 0.0f) + LoadTuning().bare, lean);
   const float here[3] = {0, 0, 0};
@@ -1062,17 +1034,17 @@ void StreamServer::OnAppMessage(uint8_t type, const uint8_t* d, size_t n) {
         pose_of(c.aim, aim);
         aim_[s] = aim;
         if (p.valid) {
-          // Grip to aim, measured on the controller (the runtime keeps it fixed).
+          // Grip to aim (the runtime keeps it fixed), for the log.
           const float inv[4] = {-p.q[0], -p.q[1], -p.q[2], p.q[3]};
-          QuatMul(inv, aim.q, grip_to_aim_q_[s]);
+          float q[4], from[3];
+          QuatMul(inv, aim.q, q);
           const float d[3] = {aim.p[0] - p.p[0], aim.p[1] - p.p[1], aim.p[2] - p.p[2]};
-          QuatRotate(inv, d, grip_to_aim_p_[s]);
+          QuatRotate(inv, d, from);
           if (!grip_to_aim_known_[s]) {
             grip_to_aim_known_[s] = true;
             char m[200];
             std::snprintf(m, sizeof m, "%s controller aim from grip: q %.3f %.3f %.3f %.3f, p %.3f %.3f %.3f m",
-                          s == 0 ? "left" : "right", grip_to_aim_q_[s][0], grip_to_aim_q_[s][1], grip_to_aim_q_[s][2],
-                          grip_to_aim_q_[s][3], grip_to_aim_p_[s][0], grip_to_aim_p_[s][1], grip_to_aim_p_[s][2]);
+                          s == 0 ? "left" : "right", q[0], q[1], q[2], q[3], from[0], from[1], from[2]);
             Log(m);
           }
         }
