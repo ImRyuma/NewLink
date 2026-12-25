@@ -1,6 +1,6 @@
 #include "links.h"
 
-#include "../../src/nl_control.h"
+#include "control.h"
 
 #include <android/log.h>
 #include <ifaddrs.h>
@@ -15,7 +15,7 @@ namespace {
 
 bool Wired(in_addr from);
 JavaVM* g_vm = nullptr;
-jclass g_class = nullptr;
+jclass g_class = nullptr, g_update = nullptr;
 
 bool Failed(JNIEnv* e, const char* what) {
   if (!e->ExceptionCheck()) return false;
@@ -53,10 +53,33 @@ void Init(JavaVM* vm, jobject activity) {
   jclass ac = e->GetObjectClass(activity);
   jobject loader = e->CallObjectMethod(activity, e->GetMethodID(ac, "getClassLoader", "()Ljava/lang/ClassLoader;"));
   if (Failed(e, "class loader")) return;
-  jstring name = e->NewStringUTF("io.github.imryuma.newlink.Links");
-  jobject c = e->CallObjectMethod(loader, e->GetMethodID(e->GetObjectClass(loader), "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;"), name);
-  if (Failed(e, "class Links")) return;
-  g_class = static_cast<jclass>(e->NewGlobalRef(c));
+  for (auto [name, out] : {std::pair{"io.github.imryuma.newlink.Update", &g_update}, {"io.github.imryuma.newlink.Links", &g_class}}) {
+    jobject c = e->CallObjectMethod(loader, e->GetMethodID(e->GetObjectClass(loader), "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;"),
+                                    e->NewStringUTF(name));
+    if (Failed(e, name)) continue;
+    *out = static_cast<jclass>(e->NewGlobalRef(c));
+  }
+}
+
+bool MayInstall(JNIEnv* e, jobject activity) {
+  if (!g_update) return false;
+  const bool ok = e->CallStaticBooleanMethod(g_update, e->GetStaticMethodID(g_update, "allowed", "(Landroid/app/Activity;)Z"), activity);
+  return !Failed(e, "install permission") && ok;
+}
+
+void InstallUpdate(JNIEnv* e, jobject activity, const std::string& path) {
+  if (!g_update) return;
+  jstring p = e->NewStringUTF(path.c_str());
+  e->CallStaticVoidMethod(g_update, e->GetStaticMethodID(g_update, "install", "(Landroid/app/Activity;Ljava/lang/String;)V"), activity, p);
+  Failed(e, "update");
+  e->DeleteLocalRef(p);
+}
+
+int InstallState() {
+  Env env;
+  if (!env.e || !g_update) return kUpdateFailed;
+  const int state = env.e->CallStaticIntMethod(g_update, env.e->GetStaticMethodID(g_update, "state", "()I"));
+  return Failed(env.e, "update state") ? int(kUpdateFailed) : state;
 }
 
 bool UsbSharing(JNIEnv* e, jobject activity, bool open) {

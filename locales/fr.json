@@ -181,6 +181,8 @@
   "app.steamvr.title": "SteamVR",
   "app.home.link.cable": "Câble",
   "app.home.link.hotspot": "Hotspot",
+  "app.home.appUpdate": "Application du casque {installed}, {available} disponible : acceptez-la dans le casque, à l'accueil de NewLink.",
+  "app.home.appUpdate.byHand": "Application du casque {installed}, {available} disponible. Cette version ne sait pas se mettre à jour : installez headset\\NewLink.apk à la main, depuis resources\\app dans le dossier de NewLink.",
   "app.link.title": "Connexion au casque",
   "app.link.auto": "Automatique",
   "app.link.wifi": "Wi-Fi",

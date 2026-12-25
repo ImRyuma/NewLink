@@ -43,6 +43,7 @@ struct Strings {
       *link_title, *link_mode, *link_now, *link_none, *choose, *chosen, *back,
       *address, *address_title, *address_hint, *call_unreachable, *call_refused, *pair_hint_away;
   const char *link_names[5], *link_notes[5];   // by nlc::Link, 0: automatic
+  const char *update, *update_notes[9];               // by UpdateState (control.h)
 };
 const Strings kEn = {
     "Choose your PC",
@@ -97,6 +98,16 @@ const Strings kEn = {
      "The PC's own Wi-Fi, without a router: turn it on in NewLink on the PC, Settings > General.",
      "Your router's network, at home.",
      "From elsewhere: turn on remote access in NewLink on the PC, Settings > General."},
+    "Update",
+    {"",
+     "Update available: %s.",
+     "Receiving version %s…",
+     "Receiving version %s…",
+     "Confirm in the headset's window. NewLink then closes: open it again from your apps. No window? Install NewLink.apk from the PC by hand.",
+     "Allow NewLink to install apps in the settings (unknown apps), then press Update again. Otherwise, install NewLink.apk from the PC by hand.",
+     "The update did not arrive. Try again while nothing is streaming.",
+     "The update was not installed. Try again, or install NewLink.apk from the PC by hand.",
+     "Version %s is signed with another key: uninstall NewLink from this headset, then install NewLink.apk from the PC by hand."},
 };
 const Strings kFr = {
     "Choisis ton PC",
@@ -153,6 +164,16 @@ const Strings kFr = {
      "Le Wi-Fi créé par le PC, sans routeur : active-le dans NewLink sur le PC, Paramètres > Général.",
      "Le réseau de ton routeur, à la maison.",
      "Depuis ailleurs : active l'accès à distance dans NewLink sur le PC, Paramètres > Général."},
+    "Mettre à jour",
+    {"",
+     "Mise à jour disponible : %s.",
+     "Réception de la version %s…",
+     "Réception de la version %s…",
+     "Confirme dans la fenêtre du casque. NewLink se ferme ensuite : rouvre-le depuis tes applis. Pas de fenêtre ? Installe NewLink.apk depuis le PC à la main.",
+     "Autorise NewLink à installer des applis dans les paramètres (applis inconnues), puis appuie encore sur Mettre à jour. Sinon, installe NewLink.apk depuis le PC à la main.",
+     "La mise à jour n'est pas arrivée. Réessaie quand rien n'est en cours de streaming.",
+     "La mise à jour n'a pas été installée. Réessaie, ou installe NewLink.apk depuis le PC à la main.",
+     "La version %s est signée avec une autre clé : désinstalle NewLink de ce casque, puis installe NewLink.apk depuis le PC à la main."},
 };
 
 std::string Format(const char* f, const std::string& a) {
@@ -1009,6 +1030,13 @@ void Panel::PaintHome() {
   else ButtonAt(int(dx + 32), by, bw, 64, t.show_desktop, {PanelAction::kLaunchDesktop, {}}, false);
 
   Text(t.menu_hint_home, L, 676, kSmall, kFaint, false, 0, W);
+  if (c.update > kNoUpdate && c.update <= kUpdateOtherKey) {   // a newer version of this app, on the PC
+    const bool coming = c.update == kUpdateDownloading || c.update == kUpdateReady;
+    ButtonAt(int(L), 696, 200, 52, coming ? std::to_string(c.update_percent) + " %" : t.update, {PanelAction::kUpdate, {}}, true, !coming);
+    const bool warn = c.update >= kUpdateNotAllowed;
+    const bool line = c.update <= kUpdateReady;   // one line, level with the button
+    Wrap(Format(t.update_notes[c.update], c.update_version), L + 216, line ? 728 : 708, line ? kSmall : 16, 20, W - 216 - 396, warn ? kWarn : kDim);
+  }
   LinkButton(int(R) - 380, 696, 380, 52);
   Footer();
 }
@@ -1223,6 +1251,7 @@ PanelAction Panel::Update(const PanelModel& m, float u, float v, bool click) {
   s += "|z" + std::to_string(m.desktop_size) + "|lp" + std::to_string(m.library_page) + "|ls" + std::to_string(m.library_settings) + std::to_string(c.has_lib_settings) + "," +
        std::to_string(c.lib_settings.eye_size) + "," + std::to_string(c.lib_settings.mbps) + "," +
        std::to_string(c.lib_settings.audio);
+  s += "|u" + std::to_string(c.update) + "," + std::to_string(c.update_percent) + c.update_version;
   if (dots_) s += "|d" + std::to_string(NowNs() / 33000000);   // the loading dots move: 30 repaints per second
   if (m.streaming && !m.menu_open) link_open_ = false;   // the menu closed
   s += std::string("|r") + (c.remote ? "1" : "0") + (m.usb_sharing ? "1" : "0") + std::to_string(c.link) + std::to_string(c.link_mode) + (link_open_ ? "o" : "");

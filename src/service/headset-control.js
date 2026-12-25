@@ -16,6 +16,7 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const { EventEmitter } = require("events");
+const { updateFor } = require("./headset-update.js");
 
 const PC_MAGIC = 0x43504c4e;       // "NLPC"
 const HEADSET_MAGIC = 0x53484c4e;  // "NLHS"
@@ -24,7 +25,8 @@ const ANNOUNCE_PORT = 9946;
 const MAX_PAYLOAD = 4096;
 const T = { keepAlive: 0, hello: 1, status: 2, launch: 3, launchResult: 4, capabilities: 5, telemetry: 6,
   auth: 7, authReply: 8, authConfirm: 9, pairStart: 10, pairChallenge: 11, pairConfirm: 12, pairResult: 13,
-  libraryList: 14, launchGame: 15, quitGame: 16, libraryCover: 17, librarySettings: 18, remote: 19, linkMode: 20 };
+  libraryList: 14, launchGame: 15, quitGame: 16, libraryCover: 17, librarySettings: 18, remote: 19, linkMode: 20,
+  updateOffer: 21, updateRequest: 22, updateData: 23 };
 const LINKS = ["auto", "usb", "hotspot", "wifi", "internet"];   // nl_control.h, Link
 const AUTH = { ok: 0, unknownPc: 1 };
 const PAIR = { paired: 0, wrongCode: 1, newCode: 2 };
@@ -39,6 +41,7 @@ const FEATURES = {
   foveationFb: 7, picoLayerSettings: 8, fbLayerSettings: 9, performanceSettings: 10, bdController: 11, touchPlus: 12,
   bodyTrackingBd: 13, faceTrackingPico: 14, localDimming: 15, colorSpaceFb: 16,
   edgeWarp: 32, colorModes: 33, audioOut: 34, microphone: 35, sharpen: 36, saturation: 37, superResolution: 38, audioSettings: 39,
+  appUpdate: 40,
 };
 const CODECS = { h264: 1, hevc: 2, av1: 3 };   // nl_protocol.h, Codec
 
@@ -75,6 +78,14 @@ function encodeCover(id, jpeg) {
     out.push(Buffer.concat([u32s(id, jpeg.length, off), part]));
   }
   return out;
+}
+
+/** nlc::UpdateOffer of an APK (headset-update.js), signed with the pairing key for this connection. */
+function encodeOffer(apk, key, pcNonce, headsetNonce) {
+  const b = Buffer.alloc(56);
+  b.writeUInt32LE(apk.versionCode, 0); b.writeUInt32LE(apk.data.length, 4);
+  apk.sha256.copy(b, 8); putString(b, 40, 16, apk.versionName);
+  return Buffer.concat([b, crypto.createHmac("sha256", key).update("nlc-update", "ascii").update(pcNonce).update(headsetNonce).update(b).digest()]);
 }
 
 function encodeAnnounce(pcId, flags, name) {
@@ -177,6 +188,7 @@ function loadPcId(file = path.join(process.env.APPDATA || ".", "NewLink", "pc-id
 
 /**
  * o.pcId (16-byte Buffer), o.name, o.flags(): PcFlags now, o.launch(target name): Promise of a RESULT key,
+ * o.apk(): the headset app to offer to older ones (headset-update.js loadApk), or null,
  * o.pairing: the paired headsets (headset-pairing.js; kept in memory without it), o.log(entry), o.port (announce port,
  * tests), o.addresses() (broadcast targets, tests), o.intervalMs.
  * Events: "headset" ({name, headsetId, connected, address}): a paired headset connected or left; "pairing"
@@ -334,6 +346,28 @@ class HeadsetControl extends EventEmitter {
     (this.covers || []).forEach((c, i) => { if (c) for (const m of encodeCover(i, c)) p.socket.write(frame(T.libraryCover, m)); });
   }
 
+  /** Tells a headset whose app is older, once per connection, that this PC has a newer one: its user decides. */
+  offerUpdate(peer) {
+    const apk = this.o.apk && this.o.apk(), key = this.o.pairing.get(peer.headsetId);
+    const u = updateFor(apk, peer.capabilities);
+    if (!u || u.byHand || !key || peer.offered) return;
+    peer.offered = apk;
+    this.o.log({ kind: "headset-update", offered: u.available, installed: u.installed });
+    peer.socket.write(frame(T.updateOffer, encodeOffer(apk, key, peer.pcNonce, peer.hsNonce)));
+  }
+
+  /** The user asked for it in the headset: the whole APK (~1 MB), unless a stream would suffer from it. */
+  sendUpdate(peer) {
+    const apk = peer.offered;
+    if (!apk) return;
+    const busy = !!(peer.telemetry && peer.telemetry.streaming) || peer.socket.writableLength > 4 << 20;
+    this.o.log({ kind: "headset-update", sent: busy ? null : apk.versionName, busy });
+    if (busy) { peer.socket.write(frame(T.updateData, u32s(0))); return; }
+    const step = MAX_PAYLOAD - 4;
+    for (let off = 0; off < apk.data.length; off += step)
+      peer.socket.write(frame(T.updateData, Buffer.concat([u32s(off), apk.data.subarray(off, off + step)])));
+  }
+
   ready(peer) {
     peer.ready = true;
     if (this.library) this.sendLibrary(peer);
@@ -427,8 +461,9 @@ class HeadsetControl extends EventEmitter {
       }
       if (type === T.capabilities) {
         const caps = decodeCapabilities(payload);
-        if (caps) { peer.capabilities = caps; this.emit("capabilities", { name: peer.name, headsetId: peer.headsetId, capabilities: caps }); }
+        if (caps) { peer.capabilities = caps; this.emit("capabilities", { name: peer.name, headsetId: peer.headsetId, capabilities: caps }); this.offerUpdate(peer); }
       }
+      if (type === T.updateRequest) this.sendUpdate(peer);
       if (type === T.linkMode && payload.length >= 4 && LINKS[payload.readUInt32LE(0)])
         this.emit("link-mode", { headsetId: peer.headsetId, mode: LINKS[payload.readUInt32LE(0)] });
       if (type === T.telemetry) {
@@ -463,5 +498,5 @@ class HeadsetControl extends EventEmitter {
   }
 }
 
-module.exports = { HeadsetControl, LINKS, broadcastAddresses, loadPcId, encodeAnnounce, encodeLibrary, encodeCover, MAX_LIBRARY, decodeRequest, decodeCapabilities, decodeTelemetry, FEATURES, CAPABILITIES_SIZE, TELEMETRY_SIZE,
+module.exports = { HeadsetControl, LINKS, broadcastAddresses, loadPcId, encodeAnnounce, encodeLibrary, encodeCover, encodeOffer, MAX_LIBRARY, decodeRequest, decodeCapabilities, decodeTelemetry, FEATURES, CAPABILITIES_SIZE, TELEMETRY_SIZE,
   PC_MAGIC, HEADSET_MAGIC, ANNOUNCE_PORT, VERSION, T, AUTH, PAIR, FLAGS, TARGET, RESULT, ANNOUNCE_SIZE, REQUEST_SIZE, proof };

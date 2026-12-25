@@ -1788,6 +1788,7 @@ bool App::UpdatePanel(nlp::Tracking& t, const XrSpaceLocation& head, bool stream
     click = true;
   }
   PanelAction a = panel_.Update(m, u, v, click);
+  FollowUpdate(env_, app_->activity->clazz, m.ctl, a.kind == PanelAction::kUpdate);
   switch (a.kind) {
     case PanelAction::kChoose: control_.Choose(a.pc); break;
     case PanelAction::kShowList: control_.ShowList(); break;

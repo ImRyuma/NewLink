@@ -1,5 +1,6 @@
 #include "control.h"
 #include "links.h"
+#include "shared.h"
 
 #include "../../src/nl_auth.h"
 
@@ -50,6 +51,7 @@ constexpr int64_t kCallNs = 15000000000;    // an Internet call without an answe
 void Control::Start(const std::string& files_dir, const std::string& headset_name) {
   dir_ = files_dir;
   name_ = headset_name;
+  std::remove(UpdatePath().c_str());   // left by an update that ended this app
   // Headset identifier (created once) and the paired PCs.
   SharedPairing().Init(dir_);
   headset_id_ = SharedPairing().headset_id();
@@ -291,6 +293,9 @@ Control::Snapshot Control::Get() {
   s.library = library_;
   s.has_lib_settings = has_lib_settings_;
   s.lib_settings = lib_settings_;
+  s.update = update_;
+  s.update_percent = update_file_.percent();
+  s.update_version = FixedString(offer_.version, sizeof offer_.version);
   return s;
 }
 
@@ -369,6 +374,18 @@ void Control::SetLibrarySettings(const nlc::LibrarySettings& s) {
   std::lock_guard<std::mutex> g(mu_);
   lib_settings_ = s;
   if (authed_) SendLocked(nlc::kLibrarySettings, &s, sizeof s);
+}
+
+void Control::StartUpdate() {
+  std::lock_guard<std::mutex> g(mu_);
+  if (!authed_ || update_ == kNoUpdate || update_ == kUpdateDownloading) return;
+  update_ = update_file_.Begin(offer_, UpdatePath()) && SendLocked(nlc::kUpdateRequest, nullptr, 0) ? kUpdateDownloading : kUpdateFailed;
+  LOGI("control: asked the PC for version %u of this app", offer_.version_code);
+}
+
+void Control::SetUpdateState(int state) {
+  std::lock_guard<std::mutex> g(mu_);
+  update_ = state;
 }
 
 void Control::QuitGame() {
@@ -559,6 +576,23 @@ void Control::Serve(int c) {
       else remotes_.erase(pc_id_);
       SaveRemote();
       LOGI("control: remote access to %s %s", connected_name_.c_str(), r.port ? "on" : "off");
+    } else if (head[0] == nlc::kUpdateOffer && n >= sizeof(nlc::UpdateOffer) && authed_) {
+      nlc::UpdateOffer o;
+      std::memcpy(&o, buf.data(), sizeof o);
+      Pairing::Key key;
+      // Not while one is on its way to the installer: the user may be confirming it.
+      const bool busy = update_ == kUpdateDownloading || update_ == kUpdateReady || update_ == kUpdateInstalling;
+      if (!busy && SharedPairing().Find(pc_id_, &key) && UpdateFile::Genuine(o, kAppVersionCode, key.data(), pc_nonce_, hs_nonce_)) {
+        offer_ = o;
+        update_ = kUpdateOffered;
+        LOGI("control: %s has version %u of this app", connected_name_.c_str(), o.version_code);
+      }
+    } else if (head[0] == nlc::kUpdateData && update_ == kUpdateDownloading) {
+      const auto r = update_file_.Add(buf.data(), n);
+      if (r != UpdateFile::kMore) {
+        update_ = r == UpdateFile::kDone ? kUpdateReady : kUpdateFailed;
+        LOGI("control: the update %s", r == UpdateFile::kDone ? "is here" : "did not arrive whole");
+      }
     } else if (head[0] == nlc::kLibrarySettings && n >= sizeof(nlc::LibrarySettings)) {
       std::memcpy(&lib_settings_, buf.data(), sizeof lib_settings_);
       has_lib_settings_ = true;
@@ -582,6 +616,8 @@ void Control::Serve(int c) {
   client_ = -1;
   calling_ns_ = NowNs();
   authed_ = false;
+  if (update_ == kUpdateDownloading) update_file_.Fail();
+  if (update_ != kUpdateReady && update_ != kUpdateInstalling) update_ = kNoUpdate;   // offered again by the next connection
   NoteDriverLink();
   code_.clear();
   LOGI("control: disconnected from %s", connected_name_.c_str());

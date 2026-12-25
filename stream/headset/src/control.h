@@ -15,6 +15,11 @@
 
 #include "../../src/nl_control.h"
 #include "pairing.h"
+#include "update.h"
+
+// A newer version of this app on the PC, up to Android's installer. Shared with java/.../Update.java.
+enum UpdateState { kNoUpdate = 0, kUpdateOffered = 1, kUpdateDownloading = 2, kUpdateReady = 3, kUpdateInstalling = 4,
+                   kUpdateNotAllowed = 5, kUpdateFailed = 6, kUpdateRefused = 7, kUpdateOtherKey = 8 };
 
 class Control {
  public:
@@ -58,6 +63,9 @@ class Control {
     std::vector<Game> library;   // the PC's Library (OpenXR games on NewLink's runtime)
     bool has_lib_settings = false;   // the PC sent the Library's render settings
     nlc::LibrarySettings lib_settings{};
+    int update = kNoUpdate;       // UpdateState
+    int update_percent = 0;
+    std::string update_version;
   };
 
   ~Control() { Stop(); }
@@ -78,6 +86,9 @@ class Control {
   void SetLibrarySettings(const nlc::LibrarySettings& s);   // kept here at once, sent to the PC
   // What this headset is and can do, sent to the PC after Hello (and now, when a PC is connected).
   void SetCapabilities(const nlc::Capabilities& c);
+  void StartUpdate();              // asks the PC for the version it offered; kUpdateReady once it is whole
+  void SetUpdateState(int state);  // what became of its installation (shared.h, FollowUpdate)
+  std::string UpdatePath() const { return dir_ + "/update.apk"; }
   // The headset's state and stream statistics, sent when a PC is connected (dropped otherwise). Both activities send
   // them once a second; while the immersive one (vr = true) does, the window's are dropped: they would tell the PC
   // that nothing streams.
@@ -140,6 +151,9 @@ class Control {
   std::vector<Snapshot::Game> library_;
   bool has_lib_settings_ = false;
   nlc::LibrarySettings lib_settings_{};
+  int update_ = kNoUpdate;
+  nlc::UpdateOffer offer_{};
+  UpdateFile update_file_;
   std::map<uint32_t, std::vector<uint8_t>> covers_in_;   // covers still arriving, by game id
   std::atomic<bool> run_{false};
   std::atomic<int> udp_{-1}, listen_{-1};

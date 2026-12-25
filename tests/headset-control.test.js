@@ -308,6 +308,71 @@ module.exports = [
       assert.strictEqual(got[0].telemetry.battery.percent, 76);
     } finally { c.stop(); h.close(); }
   }],
+  ["an older headset app is offered the shipped APK, sent whole when its user asks, never while streaming", async () => {
+    const pcId = Buffer.alloc(16, 9), data = crypto.randomBytes(10000);
+    const apk = { versionCode: 70, versionName: "0.1.69", data, sha256: crypto.createHash("sha256").update(data).digest() };
+    const caps = (code, features) => { const b = capabilities(); b.writeUInt16LE(code, 2); b.writeBigUInt64LE(features, 164); return b; };
+    const can = 1n << BigInt(hc.FEATURES.appUpdate);
+    const h = fakeHeadset();
+    await h.ready;
+    const c = new hc.HeadsetControl({ pcId, pairing: paired(pcId), name: "TEST-PC", port: h.port(), addresses: () => ["127.0.0.1"], intervalMs: 50, apk: () => apk });
+    const of = (type) => h.got.messages.filter((m) => m.type === type).map((m) => m.payload);
+    let told = 0;
+    c.on("capabilities", () => told++);
+    try {
+      c.start();
+      await until(() => h.got.authed);
+      h.send(hc.T.updateRequest, Buffer.alloc(0));      // nothing was offered
+      h.send(hc.T.capabilities, caps(70, can));         // up to date
+      h.send(hc.T.capabilities, caps(64, 0n));          // older, but it does not know updates
+      await until(() => told === 2);
+      assert.deepStrictEqual([of(hc.T.updateOffer).length, of(hc.T.updateData).length], [0, 0]);
+      h.send(hc.T.capabilities, caps(69, can));
+      h.send(hc.T.capabilities, caps(69, can));         // sent again when it changes: one offer
+      await until(() => told === 4 && of(hc.T.updateOffer).length);
+      const [offer] = of(hc.T.updateOffer);
+      assert.strictEqual(of(hc.T.updateOffer).length, 1);
+      assert.ok(offer.equals(hc.encodeOffer(apk, KEY, c.peer.pcNonce, c.peer.hsNonce)));
+      const telemetry = Buffer.alloc(hc.TELEMETRY_SIZE);
+      telemetry.writeUInt16LE(1, 0); telemetry[7] = 1;
+      h.send(hc.T.telemetry, telemetry);
+      h.send(hc.T.updateRequest, Buffer.alloc(0));
+      await until(() => of(hc.T.updateData).length === 1);
+      assert.strictEqual(of(hc.T.updateData)[0].length, 4);   // no bytes: not now
+      telemetry[7] = 0;
+      h.send(hc.T.telemetry, telemetry);
+      h.send(hc.T.updateRequest, Buffer.alloc(0));
+      await until(() => of(hc.T.updateData).length === 4);
+      const parts = of(hc.T.updateData).slice(1);
+      assert.ok(parts.every((p) => p.length <= 4096));
+      assert.deepStrictEqual(parts.map((p) => p.readUInt32LE(0)), [0, 4092, 8184]);
+      assert.ok(Buffer.concat(parts.map((p) => p.subarray(4))).equals(data));
+    } finally { c.stop(); h.close(); }
+  }],
+  ["a headset that is not paired gets neither the offer nor the APK", async () => {
+    const pcId = Buffer.alloc(16, 9), data = Buffer.alloc(100);
+    const h = fakeHeadset({ key: null });
+    await h.ready;
+    const c = new hc.HeadsetControl({ pcId, pairing: new MemoryPairing(pcId), name: "TEST-PC", port: h.port(), addresses: () => ["127.0.0.1"], intervalMs: 50,
+      apk: () => ({ versionCode: 70, versionName: "0.1.69", data, sha256: Buffer.alloc(32) }) });
+    try {
+      c.start();
+      await until(() => h.got.messages.some((m) => m.type === hc.T.pairStart));
+      const b = capabilities();
+      b.writeBigUInt64LE(1n << BigInt(hc.FEATURES.appUpdate), 164);
+      h.send(hc.T.capabilities, b);
+      h.send(hc.T.updateRequest, Buffer.alloc(0));
+      await new Promise((r) => setTimeout(r, 200));
+      assert.ok(!h.got.messages.some((m) => m.type === hc.T.updateOffer || m.type === hc.T.updateData));
+    } finally { c.stop(); h.close(); }
+  }],
+  ["signs an update offer as the headset checks it (stream/tools/update_test.cpp)", () => {
+    const data = Buffer.from(Array.from({ length: 10000 }, (_, i) => (i * 7) & 255));
+    const o = hc.encodeOffer({ versionCode: 70, versionName: "0.1.69", data, sha256: crypto.createHash("sha256").update(data).digest() },
+      KEY, Buffer.alloc(16, 3), Buffer.alloc(16, 4));
+    assert.strictEqual(o.length, 88);
+    assert.strictEqual(o.subarray(56).toString("hex"), "b5b4c5f7e5b1e1a2cad2cc47415415fc62f795113e526d1a72ba65ab99c1dc51");
+  }],
   ["encodes the Library as nl_control.h LibraryHeader + LibraryEntry, names cut on a character boundary", () => {
     const b = hc.encodeLibrary(["Phasmophobia", "é".repeat(40)]);
     assert.strictEqual(b.length, 4 + 2 * 64);
