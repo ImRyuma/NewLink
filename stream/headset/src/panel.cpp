@@ -1,5 +1,6 @@
 #include "panel.h"
 
+#include "chroma_key.h"
 #include "shared.h"
 
 #include <android/bitmap.h>
@@ -42,7 +43,8 @@ struct Strings {
       *usb_cable, *remote_connecting, *remote_hint,
       *link_title, *link_mode, *link_now, *link_none, *choose, *chosen, *back,
       *address, *address_title, *address_hint, *call_unreachable, *call_refused, *pair_hint_away,
-      *passthrough, *around, *around_note, *virtual_room, *real_room;
+      *passthrough, *around, *around_note, *virtual_room, *real_room,
+      *key, *key_note, *key_color, *green, *blue, *magenta, *black, *hue, *tolerance, *tolerance_note;
   const char *link_names[5], *link_notes[5];   // by nlc::Link, 0: automatic
 };
 const Strings kEn = {
@@ -93,6 +95,8 @@ const Strings kEn = {
     "That PC did not accept. Try again, and check that NewLink is up to date on it.",
     "Give this code to the person at that PC: a window of NewLink asks for it there. Only once: the headset then finds this PC by itself.",
     "Passthrough", "Around you", "Around NewLink's menus in VR and the desktop on the big screen.", "Virtual room", "Real room",
+    "Chroma key", "In a game: the real room in place of one colour.", "Key colour", "Green", "Blue", "Magenta", "Black",
+    "Hue", "Tolerance", "Higher: more shades of the colour vanish.",
     {"Automatic", "USB cable", "Hotspot", "Wi-Fi", "Internet"},
     {"The best one there is: a cable, then the network the headset is on, then the Internet.",
      "A cable to the PC, with USB tethering turned on (button below).",
@@ -150,6 +154,8 @@ const Strings kFr = {
     "Ce PC n'a pas accepté. Réessaie, et vérifie que NewLink y est à jour.",
     "Donne ce code à la personne devant ce PC : une fenêtre de NewLink le lui demande. Une seule fois : le casque retrouve ensuite ce PC tout seul.",
     "Passthrough", "Autour de toi", "Autour des menus de NewLink en VR et du bureau sur grand écran.", "Pièce virtuelle", "Pièce réelle",
+    "Chroma key", "En jeu : la pièce réelle à la place d'une couleur.", "Couleur à remplacer", "Vert", "Bleu", "Magenta", "Noir",
+    "Teinte", "Tolérance", "Plus haute : plus de nuances de la couleur disparaissent.",
     {"Automatique", "Câble USB", "Hotspot", "Wi-Fi", "Internet"},
     {"La meilleure disponible : un câble, puis le réseau du casque, puis Internet.",
      "Un câble vers le PC, avec « Partage via USB » activé (bouton ci-dessous).",
@@ -740,25 +746,52 @@ void Panel::PaintPassthrough() {
   const Strings& t = french_ ? kFr : kEn;
   const MenuSettings& s = model_.settings;
   Header(t.passthrough);
-  const int rh = 80, ch = 50, cx = int(L + 420), cw = int(R - L - 440);
+  const int rh = 70, ch = 46, step = 76, cx = int(L + 420), cw = int(R - L - 440);
   float y = 150;
   auto row = [&](const char* name, const char* note) {
     Glass(L, y, W, rh, 20, 0x0AFFFFFF);
-    Text(name, L + 24, y + 30, 21, kText, true);
-    Wrap(note, L + 24, y + 52, 15, 18, 380, kDim);
+    Text(name, L + 24, y + (note ? 28 : 42), 21, kText, true);
+    if (note) Wrap(note, L + 24, y + 47, 15, 17, 380, kDim);
   };
-  auto choices = [&](const std::vector<std::string>& labels, int MenuSettings::*setting) {
+  auto action = [](int MenuSettings::*setting, int value) {
+    PanelAction a{PanelAction::kSetting, {}};
+    a.value = value;
+    a.setting = setting;
+    return a;
+  };
+  // One choice per value of a setting; ends the row.
+  auto choices = [&](const std::vector<std::string>& labels, const std::vector<int>& values, int MenuSettings::*setting,
+                     bool enabled = true) {
     std::vector<PanelAction> acts;
-    for (int i = 0; i < int(labels.size()); i++) {
-      PanelAction a{PanelAction::kSetting, {}};
-      a.value = i;
-      a.setting = setting;
-      acts.push_back(a);
+    int sel = -1;
+    for (int v : values) {
+      if (v == s.*setting) sel = int(acts.size());
+      acts.push_back(action(setting, v));
     }
-    Choices(cx, int(y) + (rh - ch) / 2, cw, ch, labels, s.*setting, acts);
+    Choices(cx, int(y) + (rh - ch) / 2, cw, ch, labels, sel, acts, enabled);
+    y += step;
   };
   row(t.around, t.around_note);
-  choices({t.virtual_room, t.real_room}, &MenuSettings::passthrough);
+  choices({t.virtual_room, t.real_room}, {0, 1}, &MenuSettings::passthrough);
+  row(t.key, t.key_note);
+  choices({t.off, t.on}, {0, 1}, &MenuSettings::key);
+  row(t.key_color, nullptr);
+  {
+    const ChromaKey k = ChromaKey::Make(s.key_color, s.key_tolerance);
+    uint32_t argb = s.key ? 0xFF : 0x40;
+    for (float c : k.rgb) argb = argb << 8 | uint32_t(c * 255 + 0.5f);
+    Circle(cx - 40, y + rh / 2, 15, 0x66FFFFFF);
+    Circle(cx - 40, y + rh / 2, 13, argb);
+  }
+  choices({t.green, t.blue, t.magenta, t.black}, {120, 240, 300, ChromaKey::kBlack}, &MenuSettings::key_color, s.key);
+  row(t.hue, nullptr);
+  Slider(cx, int(y) + (rh - ch) / 2, cw, ch, std::max(0, s.key_color), 0, 345, 15, action(&MenuSettings::key_color, 0),
+         s.key_color < 0 ? "–" : std::to_string(s.key_color) + "°", s.key);
+  y += step;
+  row(t.tolerance, t.tolerance_note);
+  Slider(cx, int(y) + (rh - ch) / 2, cw, ch, s.key_tolerance, 5, 100, 5, action(&MenuSettings::key_tolerance, 0),
+         std::to_string(s.key_tolerance) + " %", s.key);
+  y += step;
   ButtonAt(int(L), 696, 220, 52, t.back, {PanelAction::kPassthroughPage, {}}, false);
   Footer();
 }
@@ -918,9 +951,9 @@ void Panel::PaintLibrary() {
   Footer();
 }
 
-void Panel::Slider(int x, int y, int w, int h, int value, int lo, int hi, int step, PanelAction::Kind kind,
+void Panel::Slider(int x, int y, int w, int h, int value, int lo, int hi, int step, PanelAction a,
                    const std::string& label, bool enabled) {
-  PanelAction down{kind, {}}, up{kind, {}};
+  PanelAction down = a, up = a;
   down.value = std::max(lo, value - step);
   up.value = std::min(hi, value + step);
   ButtonAt(x, y, 80, h, "−", down, false, enabled && value > lo);
@@ -933,7 +966,6 @@ void Panel::Slider(int x, int y, int w, int h, int value, int lo, int hi, int st
   Text(label, bx + bw / 2, by - 14, 19, kText, true, 1);
   const int n = (hi - lo) / step;
   for (int i = 0; i <= n; i++) {   // invisible targets, one per value, over the bar
-    PanelAction a{kind, {}};
     a.value = lo + i * step;
     const float sx = bx + bw * (i - 0.5f) / n;
     buttons_.push_back({int(sx), y, int(bw / n) + 1, h, a, enabled});
@@ -957,11 +989,11 @@ void Panel::PaintLibrarySettings() {
   char v[64];
   row(t.render_res, t.render_note);
   std::snprintf(v, sizeof v, t.per_eye, int(s.eye_size));
-  Slider(cx, int(y + (rh - ch) / 2), cw, ch, int(s.eye_size), 1440, 3168, 96, PanelAction::kRenderSize, v);
+  Slider(cx, int(y + (rh - ch) / 2), cw, ch, int(s.eye_size), 1440, 3168, 96, {PanelAction::kRenderSize, {}}, v);
   y += rh + 14;
   row(t.bitrate, t.bitrate_note);
   std::snprintf(v, sizeof v, "%d Mb/s", int(s.mbps));
-  Slider(cx, int(y + (rh - ch) / 2), cw, ch, int(s.mbps), 20, 200, 10, PanelAction::kLibBitrate, v);
+  Slider(cx, int(y + (rh - ch) / 2), cw, ch, int(s.mbps), 20, 200, 10, {PanelAction::kLibBitrate, {}}, v);
   y += rh + 14;
   row(t.pc_sound, nullptr);
   PanelAction on{PanelAction::kLibAudio, {}}, off{PanelAction::kLibAudio, {}};
@@ -1260,7 +1292,8 @@ PanelAction Panel::Update(const PanelModel& m, float u, float v, bool click) {
   if (dots_) s += "|d" + std::to_string(NowNs() / 33000000);   // the loading dots move: 30 repaints per second
   if (m.streaming && !m.menu_open) link_open_ = false;   // the menu closed
   s += std::string("|r") + (c.remote ? "1" : "0") + (m.usb_sharing ? "1" : "0") + std::to_string(c.link) + std::to_string(c.link_mode) + (link_open_ ? "o" : "");
-  s += std::string("|p") + (passthrough_open_ ? "o" : "") + ((m.features & nlc::kFeatPassthrough) ? "1" : "0") + std::to_string(m.settings.passthrough);
+  s += std::string("|p") + (passthrough_open_ ? "o" : "") + ((m.features & nlc::kFeatPassthrough) ? "1" : "0") + std::to_string(m.settings.passthrough) +
+       std::to_string(m.settings.key) + "," + std::to_string(m.settings.key_color) + "," + std::to_string(m.settings.key_tolerance);
   if (c.connected || c.wanting) address_open_ = false;   // the address led to a PC
   s += "|a" + std::to_string(c.call) + (address_open_ ? "o" + address_ : "");
   signature_ = s;

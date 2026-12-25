@@ -16,6 +16,9 @@ struct MenuSettings {
   bool dimming = true;   // local dimming, on headsets whose runtime offers it (XR_META_local_dimming)
   int desktop_size = 220;   // the desktop's virtual screen in the VR view, centimetres wide
   int passthrough = 0;      // 1: the real room instead of NewLink's own around the panel and the desktop
+  int key = 0;              // 1: a game's pixels near a key colour show the real room (chroma_key.h)
+  int key_color = 120;      // its hue in degrees, or -1: black
+  int key_tolerance = 40;   // percent
 
   void Load(const std::string& path) {
     FILE* f = std::fopen(path.c_str(), "r");
@@ -33,6 +36,9 @@ struct MenuSettings {
       else if (!std::strcmp(line, "dimming")) dimming = v != 0;
       else if (!std::strcmp(line, "desktopSize")) desktop_size = std::max(140, std::min(400, v));
       else if (!std::strcmp(line, "passthrough")) passthrough = v != 0;
+      else if (!std::strcmp(line, "key")) key = v != 0;
+      else if (!std::strcmp(line, "keyColor")) key_color = std::max(-1, std::min(359, v));
+      else if (!std::strcmp(line, "keyTolerance")) key_tolerance = std::max(5, std::min(100, v));
     }
     std::fclose(f);
   }
@@ -44,7 +50,7 @@ struct MenuSettings {
     if (!f) return false;
     std::fprintf(f, "sharpen=%d\ncolor=%d\nvolume=%d\nmic=%d\ndimming=%d\ndesktopSize=%d\n", sharpen, color, volume,
                  mic ? 1 : 0, dimming ? 1 : 0, desktop_size);
-    std::fprintf(f, "passthrough=%d\n", passthrough);
+    std::fprintf(f, "passthrough=%d\nkey=%d\nkeyColor=%d\nkeyTolerance=%d\n", passthrough, key, key_color, key_tolerance);
     const bool ok = std::fclose(f) == 0;
     return ok && std::rename(tmp.c_str(), path.c_str()) == 0;
   }

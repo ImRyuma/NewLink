@@ -381,7 +381,7 @@ void Scene::DrawRoom(const XrPosef& eye, const XrFovf& fov) {
 
 void Scene::DrawVeil(float alpha) {
   glEnable(GL_BLEND);
-  glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+  glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);   // black: already premultiplied, as over a keyed picture
   glUseProgram(veil_);
   glUniform1f(glGetUniformLocation(veil_, "alpha"), alpha);
   glBindVertexArray(vao_);

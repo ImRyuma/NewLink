@@ -120,6 +120,10 @@ take `-AdbHost <pc>` (`build.ps1 -Install -AdbHost <pc>`, `tools/headset-log.ps1
   PICO, `XR_HTC_passthrough` on VIVE, else the `ALPHA_BLEND` blend mode; the button is absent without any of them. On
   Quest the boundary is hidden meanwhile (`XR_META_boundary_visibility`) and comes back with the virtual room or a
   game's picture. Log lines `passthrough:` and `boundary:`.
+  - Chroma key (`src/chroma_key.h`): in a game, the pixels near a colour (green, blue, magenta, black, or any hue) show the
+    real room, with a tolerance and a soft edge. It is a program of its own for the video, built when first switched on:
+    nothing changes when off. PICO's super resolution pauses meanwhile (it may not keep the transparency); the
+    boundary stays. `stream/build.ps1 -Targets chroma_key_test` checks the colours.
 - Colour space: where the runtime offers `XR_FB_color_space`, the app tells it the picture is Rec.709 (what the PC
   encodes), so a wide-gamut panel such as the Quest Pro's converts it instead of stretching the colours.
   `adb shell setprop debug.newlink.colorspace <n>` (XrColorSpaceFB value) picks another one to compare; the log line

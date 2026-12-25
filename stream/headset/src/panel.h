@@ -97,8 +97,8 @@ class Panel {
   void PaintKeyboard(int y);
   void PaintLibrary();
   void PaintLibrarySettings();
-  // − and + at the ends of a bar; pointing at the bar picks the value under it (one step per target).
-  void Slider(int x, int y, int w, int h, int value, int lo, int hi, int step, PanelAction::Kind kind,
+  // − and + at the ends of a bar; pointing at the bar picks the value under it (one step per target). a: its action.
+  void Slider(int x, int y, int w, int h, int value, int lo, int hi, int step, PanelAction a,
               const std::string& label, bool enabled = true);
   void PaintHome();
   void PaintLink();   // how the headset reaches the PC
