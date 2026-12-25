@@ -312,7 +312,7 @@ function applyEngine(on, o = {}) {
 const NEWLINK_KEYS = ["game.resolution", "game.bitrate", "game.adaptiveBitrate", "game.frameSync", "game.foveated", "game.foveaPreset", "game.foveaSize", "game.foveaQuality", "game.codec", "game.tenBit", "game.sharpenRate",
   "game.edgeCompression", "game.colorMode", "game.saturation", "game.superResolutionMode", "audio.headsetVolume", "audio.micVolume", "audio.micDenoise",
   "audio.micEnabled", "audio.micBoostFix", "audio.source", "game.handTracking", "game.handSmoothing", "game.handSeparateRing",
-  "lab.faceTrackingMode", "lab.bodyTracking", "bodyPoints"];
+  "lab.faceTrackingMode", "lab.bodyTracking", "bodyPoints", "lab.viveTrackers"];
 
 /**
  * The driver_newlink values that follow the streaming tab: per-eye render size from the resolution preset, the
@@ -463,6 +463,7 @@ function newlinkTrackingSettings(settings = {}) {
     faceTracking: [1, 2, 4].includes(mode) ? mode : 0,
     faceProtocol: 1,
     bodyTrackers: lab.bodyTracking ? BODY_POINTS.filter((p) => points[p]).join(",") : "",
+    viveTrackers: lab.viveTrackers ? 1 : 0,   // VIVE Ultimate Trackers paired with the headset
   };
 }
 
@@ -485,12 +486,12 @@ function setStreamStopped(stopped, file = streamStopFile()) {
 const LIVE_KEYS = ["game.colorMode", "game.saturation", "game.superResolutionMode", "game.adaptiveBitrate", "game.frameSync", "game.sharpenRate",
   "game.bitrate", "game.foveated", "game.edgeCompression", "game.foveaPreset", "game.foveaSize", "game.foveaQuality",
   "audio.headsetVolume", "audio.micVolume", "audio.micDenoise", "audio.micEnabled", "audio.micBoostFix", "audio.source", "game.handTracking", "game.handSmoothing",
-  "game.handSeparateRing", "lab.faceTrackingMode", "lab.bodyTracking", "bodyPoints", "engine.micAuto", "engine.micDevice"];
+  "game.handSeparateRing", "lab.faceTrackingMode", "lab.bodyTracking", "bodyPoints", "lab.viveTrackers", "engine.micAuto", "engine.micDevice"];
 // The same in the driver's own names: the values written to the live file (writeStreamLive). A change to any other
 // driver value waits for SteamVR to restart.
 const LIVE_DRIVER_KEYS = ["colorMode", "saturationPercent", "superResolution", "sharpenPercent", "headsetVolume", "micVolume",
   "micNoiseSuppression", "micEnabled", "micBoostCompensation", "audioSource", "handTracking", "handSmoothing", "handSeparateRing", "adaptiveBitrate",
-  "foveaGaze", "bitrateKbps", "encodeSize", "warpEdgePercent", "faceTracking", "bodyTrackers", "micDevice", "frameSync"];
+  "foveaGaze", "bitrateKbps", "encodeSize", "warpEdgePercent", "faceTracking", "bodyTrackers", "viveTrackers", "micDevice", "frameSync"];
 
 /**
  * Hands the stream settings to the running NewLink driver: SteamVR rewrites its own settings file when it exits, so

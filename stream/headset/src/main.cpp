@@ -523,10 +523,23 @@ class App {
   bool has_eye_gaze_ = false;
   XrActionSet gaze_set_ = XR_NULL_HANDLE;
   XrAction a_gaze_ = XR_NULL_HANDLE;
-  std::string GazeFile() const {
-    return std::string(app_->activity->internalDataPath ? app_->activity->internalDataPath : ".") + "/gaze-wanted";
+  std::string AppFile(const char* name) const {
+    return std::string(app_->activity->internalDataPath ? app_->activity->internalDataPath : ".") + "/" + name;
   }
+  std::string GazeFile() const { return AppFile("gaze-wanted"); }
   void RememberGazeWanted(uint32_t tracking);
+  // VIVE Ultimate Trackers (kTrackVive), as the eye gaze: the extension is enabled and the action set made only when
+  // the last stream asked for them (ViveTrackersFile), so the controllers stay exactly as they were without them.
+  bool vive_trackers_ = false;
+  XrActionSet vive_set_ = XR_NULL_HANDLE;
+  XrAction a_vive_[nlp::kViveTrackerSlots] = {};
+  XrSpace vive_space_[nlp::kViveTrackerSlots] = {};
+  int vive_flags_[nlp::kViveTrackerSlots] = {-1, -1, -1, -1, -1};   // last logged
+  std::string ViveTrackersFile() const { return AppFile("vive-trackers-wanted"); }
+  void RememberViveTrackersWanted(const nlp::StreamConfig& c);
+  bool MakeViveTrackerActions();
+  void DropViveTrackerActions();
+  void SendViveTrackers(XrTime time);
   XrSpace gaze_space_ = XR_NULL_HANDLE;
   int gaze_log_state_ = -100;
   uint32_t gaze_log_n_ = 0;
@@ -763,6 +776,8 @@ bool App::InitXr() {
       if (!added) enable.push_back(XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME);
       has_eye_gaze_ = true;   // confirmed below, from the system's properties
     }
+  vive_trackers_ = (xr_.features & nlc::kFeatViveTrackers) && access(ViveTrackersFile().c_str(), F_OK) == 0;
+  if (vive_trackers_) enable.push_back(nlv::kViveTrackerExtension);
   // Logged in pieces: Android cuts log lines at about 4 KB, and the list is longer.
   for (size_t i = 0; i < list.size(); i += 900) LOGI("OpenXR extensions: %s", list.substr(i, 900).c_str());
   LOGI("PICO layer settings (super resolution): %s", xr_.pico_layer_settings ? "yes" : "no");
@@ -778,7 +793,14 @@ bool App::InitXr() {
   ci.applicationInfo.apiVersion = XR_MAKE_VERSION(1, 0, 34);
   ci.enabledExtensionCount = uint32_t(enable.size());
   ci.enabledExtensionNames = enable.data();
-  if (!XrOk(xrCreateInstance(&ci, &instance_), "xrCreateInstance")) return false;
+  XrResult created = xrCreateInstance(&ci, &instance_);
+  if (XR_FAILED(created) && vive_trackers_) {   // never without a stream because of the trackers
+    LOGE("xrCreateInstance: %d with the VIVE trackers, tried without", int(created));
+    vive_trackers_ = false;
+    ci.enabledExtensionCount--;   // the last one added
+    created = xrCreateInstance(&ci, &instance_);
+  }
+  if (!XrOk(created, "xrCreateInstance")) return false;
   XrInstanceProperties ip{XR_TYPE_INSTANCE_PROPERTIES};
   xrGetInstanceProperties(instance_, &ip);
   LOGI("runtime: %s %u.%u.%u", ip.runtimeName, XR_VERSION_MAJOR(ip.runtimeVersion), XR_VERSION_MINOR(ip.runtimeVersion),
@@ -964,11 +986,105 @@ void App::InitActions() {
     sc.action = a_aim_pose_;
     xrCreateActionSpace(session_, &sc, &aim_space_[h]);
   }
-  XrActionSet sets[2] = {action_set_, gaze_set_};
+  if (vive_trackers_ && !MakeViveTrackerActions()) {
+    DropViveTrackerActions();
+    caps_.features &= ~nlc::kFeatViveTrackers;   // listed but not usable
+  }
+  XrActionSet sets[3] = {action_set_};
   XrSessionActionSetsAttachInfo at{XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO};
-  at.countActionSets = gaze_set_ ? 2 : 1;
+  at.countActionSets = 1;
+  if (gaze_set_) sets[at.countActionSets++] = gaze_set_;
+  if (vive_set_) sets[at.countActionSets++] = vive_set_;
   at.actionSets = sets;
-  XrOk(xrAttachSessionActionSets(session_, &at), "xrAttachSessionActionSets");
+  XrResult attached = xrAttachSessionActionSets(session_, &at);
+  if (XR_FAILED(attached) && vive_set_) {   // the controllers go before the trackers
+    LOGE("xrAttachSessionActionSets: %d with the VIVE trackers, tried without", int(attached));
+    DropViveTrackerActions();
+    at.countActionSets--;
+    attached = xrAttachSessionActionSets(session_, &at);
+  }
+  XrOk(attached, "xrAttachSessionActionSets");
+}
+
+// The trackers' own action set and interaction profile: one pose per slot. False: the runtime refused something.
+bool App::MakeViveTrackerActions() {
+  XrActionSetCreateInfo si{XR_TYPE_ACTION_SET_CREATE_INFO};
+  std::strcpy(si.actionSetName, "newlink_vive_trackers");
+  std::strcpy(si.localizedActionSetName, "NewLink VIVE trackers");
+  if (!XrOk(xrCreateActionSet(instance_, &si, &vive_set_), "VIVE trackers action set")) return false;
+  XrActionSuggestedBinding b[nlp::kViveTrackerSlots];
+  for (uint32_t i = 0; i < nlp::kViveTrackerSlots; i++) {
+    const std::string slot = std::to_string(i);
+    XrActionCreateInfo ai{XR_TYPE_ACTION_CREATE_INFO};
+    ai.actionType = XR_ACTION_TYPE_POSE_INPUT;
+    std::strcpy(ai.actionName, ("vive_tracker_" + slot).c_str());
+    std::strcpy(ai.localizedActionName, ("VIVE tracker " + slot).c_str());
+    if (!XrOk(xrCreateAction(vive_set_, &ai, &a_vive_[i]), "VIVE tracker action")) return false;
+    b[i].action = a_vive_[i];
+    const std::string path = nlv::kViveTrackerUserPath + slot + nlv::kViveTrackerPose;
+    if (!XrOk(xrStringToPath(instance_, path.c_str(), &b[i].binding), "VIVE tracker path")) return false;
+  }
+  XrInteractionProfileSuggestedBinding sb{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
+  sb.countSuggestedBindings = nlp::kViveTrackerSlots;
+  sb.suggestedBindings = b;
+  if (!XrOk(xrStringToPath(instance_, nlv::kViveTrackerProfile, &sb.interactionProfile), "VIVE tracker profile")) return false;
+  const XrResult r = xrSuggestInteractionProfileBindings(instance_, &sb);
+  LOGI("bindings for %s: %d", nlv::kViveTrackerProfile, int(r));
+  if (XR_FAILED(r)) return false;
+  for (uint32_t i = 0; i < nlp::kViveTrackerSlots; i++) {
+    XrActionSpaceCreateInfo sc{XR_TYPE_ACTION_SPACE_CREATE_INFO};
+    sc.action = a_vive_[i];
+    sc.poseInActionSpace.orientation.w = 1;
+    if (!XrOk(xrCreateActionSpace(session_, &sc, &vive_space_[i]), "VIVE tracker space")) return false;
+  }
+  return true;
+}
+
+void App::DropViveTrackerActions() {
+  for (XrSpace& s : vive_space_)
+    if (s) { xrDestroySpace(s); s = XR_NULL_HANDLE; }
+  if (vive_set_) xrDestroyActionSet(vive_set_);   // with its actions
+  vive_set_ = XR_NULL_HANDLE;
+}
+
+// The PC wants the VIVE Ultimate Trackers or not: remembered for the next start, when their action set is made.
+void App::RememberViveTrackersWanted(const nlp::StreamConfig& c) {
+  if (!(xr_.features & nlc::kFeatViveTrackers) || c.mode != nlp::kModeVr) return;   // desktop mode asks for no tracking
+  const std::string file = ViveTrackersFile();
+  const bool want = (c.tracking & nlp::kTrackVive) != 0;
+  if (want == (access(file.c_str(), F_OK) == 0)) return;
+  if (want) {
+    if (FILE* f = std::fopen(file.c_str(), "w")) std::fclose(f);
+  } else {
+    std::remove(file.c_str());
+  }
+  LOGI("VIVE trackers %s from the next start", want ? "on" : "off");
+}
+
+// Every slot each frame, also those not tracked: the PC then shows them as such. The actions were synchronised with the
+// controllers' (ReadTracking); without the app's focus they are not active.
+void App::SendViveTrackers(XrTime time) {
+  if (!vive_set_) return;
+  nlp::ViveTrackers m{};
+  m.time = time;
+  m.count = nlp::kViveTrackerSlots;
+  for (uint32_t i = 0; i < nlp::kViveTrackerSlots; i++) {
+    XrActionStateGetInfo gi{XR_TYPE_ACTION_STATE_GET_INFO};
+    gi.action = a_vive_[i];
+    XrActionStatePose ps{XR_TYPE_ACTION_STATE_POSE};
+    XrSpaceLocation l{XR_TYPE_SPACE_LOCATION};
+    if (state_ == XR_SESSION_STATE_FOCUSED && XR_SUCCEEDED(xrGetActionStatePose(session_, &gi, &ps)) && ps.isActive &&
+        XR_SUCCEEDED(xrLocateSpace(vive_space_[i], base_space_, time, &l))) {
+      m.trackers[i].flags = uint32_t(l.locationFlags & 0xF);
+      PutPose(m.trackers[i].pose, l.pose);
+    }
+    const int state = int(m.trackers[i].flags) | (ps.isActive ? 0x10 : 0);
+    if (state != vive_flags_[i]) {
+      vive_flags_[i] = state;
+      LOGI("VIVE tracker %u: %s, location flags 0x%x", i, ps.isActive ? "active" : "not active", m.trackers[i].flags);
+    }
+  }
+  net_.Send(nlp::kViveTrackers, &m, sizeof m);
 }
 
 // The PC wants the gaze (foveated encoder) or not: remembered for the next start, when the gaze action set is made.
@@ -1257,6 +1373,7 @@ void App::ApplyPendingConfig() {
     want_audio_ = c.audio;
     body_face_.Configure(c.tracking);
     RememberGazeWanted(c.tracking);
+    RememberViveTrackersWanted(c);
     return;
   }
   video_ready_ = false;
@@ -1323,6 +1440,7 @@ void App::ApplyPendingConfig() {
   want_audio_ = c.audio;
   body_face_.Configure(c.tracking);
   RememberGazeWanted(c.tracking);
+  RememberViveTrackersWanted(c);
   video_ready_ = ok;
   if (ok) net_.Send(nlp::kKeyFrameRequest, nullptr, 0);
 }
@@ -1589,11 +1707,19 @@ nlp::Tracking App::ReadTracking(XrTime target, XrTime display, const XrSpaceLoca
     std::memcpy(t.head_angular_velocity, &head_vel.angularVelocity, 12);
   }
   if (state_ == XR_SESSION_STATE_FOCUSED && action_set_) {
-    XrActiveActionSet aas[2] = {{action_set_, XR_NULL_PATH}, {gaze_set_, XR_NULL_PATH}};
+    XrActiveActionSet aas[3] = {{action_set_, XR_NULL_PATH}};
     XrActionsSyncInfo si{XR_TYPE_ACTIONS_SYNC_INFO};
-    si.countActiveActionSets = gaze_set_ ? 2 : 1;
+    si.countActiveActionSets = 1;
+    if (gaze_set_) aas[si.countActiveActionSets++] = {gaze_set_, XR_NULL_PATH};
+    if (vive_set_) aas[si.countActiveActionSets++] = {vive_set_, XR_NULL_PATH};
     si.activeActionSets = aas;
-    xrSyncActions(session_, &si);
+    const XrResult synced = xrSyncActions(session_, &si);
+    if (XR_FAILED(synced) && vive_set_) {   // the controllers go before the trackers
+      LOGE("xrSyncActions: %d with the VIVE trackers, going on without", int(synced));
+      DropViveTrackerActions();
+      si.countActiveActionSets--;
+      xrSyncActions(session_, &si);
+    }
     for (int h = 0; h < 2; h++) {
       nlp::ControllerState& c = t.hand[h];
       XrActionStateGetInfo gi{XR_TYPE_ACTION_STATE_GET_INFO};
@@ -2362,9 +2488,11 @@ void App::Frame() {
           cfg_.tracking = uint32_t(req);
           body_face_.Configure(cfg_.tracking);
           RememberGazeWanted(cfg_.tracking);
+          RememberViveTrackersWanted(cfg_);
         }
         net_.Send(nlp::kTracking, &t, sizeof t);
         if (cfg_.tracking & nlp::kTrackGaze) SendGaze(target);
+        if (cfg_.tracking & nlp::kTrackVive) SendViveTrackers(target);
         nlp::Face face;
         if (body_face_.ReadFace(view_space_, target, &face)) net_.Send(nlp::kFace, &face, sizeof face);
         nlp::Body body;

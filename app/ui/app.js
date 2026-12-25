@@ -668,7 +668,7 @@
 
   function renderTrackingList(box) {
     box.innerHTML = "";
-    const mdl = model();
+    const mdl = model(), caps = viewedCaps();
     // The chosen mode is sent as is: the model comes from the name the headset reports, and a headset with face
     // sensors may report a plain "PICO 4", so a model without sensors only gets a note, never locked settings.
     const mode = Number(get("lab.faceTrackingMode")) || 0;
@@ -697,6 +697,11 @@
           return r;
         })() : null,
       ]),
+      mdl.viveTrackers ? group(t("app.tracking.vive.title"), [
+        // A headset that has reported without them: its NewLink app or its system is too old, or refused them.
+        caps && !(caps.features || []).includes("viveTrackers") ? el("div", "row unsupported-note", t("app.tracking.vive.unsupported")) : null,
+        toggle("lab.viveTrackers", t("app.tracking.vive"), t("app.tracking.vive.desc")),
+      ]) : null,
     ].filter(Boolean));
     const note = el("p", "note", t("app.tracking.newlink.note"));
     box.appendChild(note);

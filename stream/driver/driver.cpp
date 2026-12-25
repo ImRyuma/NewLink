@@ -781,15 +781,23 @@ constexpr BodyPoint kBodyPoints[] = {
     {"wrists", 21, "PICO-RightWrist", "TrackerRole_RightWrist"},
 };
 
+// VIVE Ultimate Trackers (nlp::ViveTrackers): the same device, `joint` being HTC's slot. The user gives each its role in
+// SteamVR's "Manage trackers".
+constexpr BodyPoint kViveTrackers[nlp::kViveTrackerSlots] = {
+    {"vive", 0, "VIVE-UltimateTracker-0", ""}, {"vive", 1, "VIVE-UltimateTracker-1", ""},
+    {"vive", 2, "VIVE-UltimateTracker-2", ""}, {"vive", 3, "VIVE-UltimateTracker-3", ""},
+    {"vive", 4, "VIVE-UltimateTracker-4", ""},
+};
+
 class BodyTracker : public ITrackedDeviceServerDriver {
  public:
-  BodyTracker(StreamServer* s, const BodyPoint& p) : s_(s), p_(p) {}
+  BodyTracker(StreamServer* s, const BodyPoint& p, bool vive) : s_(s), p_(p), vive_(vive) {}
   EVRInitError Activate(uint32_t id) override {
     id_ = id;
     PropertyContainerHandle_t c = VRProperties()->TrackedDeviceToPropertyContainer(id);
-    VRProperties()->SetStringProperty(c, Prop_ModelNumber_String, "PICO Motion Tracker");
-    VRProperties()->SetStringProperty(c, Prop_ManufacturerName_String, "PICO");
-    VRProperties()->SetStringProperty(c, Prop_TrackingSystemName_String, kFamilies[kPico].tracking_system);   // PICO's
+    VRProperties()->SetStringProperty(c, Prop_ModelNumber_String, vive_ ? "VIVE Ultimate Tracker" : "PICO Motion Tracker");
+    VRProperties()->SetStringProperty(c, Prop_ManufacturerName_String, vive_ ? "HTC" : "PICO");
+    VRProperties()->SetStringProperty(c, Prop_TrackingSystemName_String, kFamilies[vive_ ? kVive : kPico].tracking_system);
     // Its own input profile, with no buttons and no priority: with the Vive Tracker's (priority 6, the only profile
     // that has one), SteamVR's binding window for an app picked "Vive Tracker (Chest)" over the controllers.
     VRProperties()->SetStringProperty(c, Prop_ControllerType_String, "newlink_body_tracker");
@@ -805,7 +813,7 @@ class BodyTracker : public ITrackedDeviceServerDriver {
   void* GetComponent(const char*) override { return nullptr; }
   void DebugRequest(const char*, char* r, uint32_t n) override { if (n) r[0] = 0; }
   DriverPose_t GetPose() override {
-    TrackedPose t = enabled_ ? s_->body_joint(p_.joint) : TrackedPose{};
+    TrackedPose t = !enabled_ ? TrackedPose{} : vive_ ? s_->vive_tracker(p_.joint) : s_->body_joint(p_.joint);
     // Shown as switched off once the joint has had no valid pose for a moment (Motion Trackers off, body tracking
     // stopped): games such as VRChat then leave full body tracking instead of keeping trackers frozen in place.
     const auto now = std::chrono::steady_clock::now();
@@ -833,6 +841,7 @@ class BodyTracker : public ITrackedDeviceServerDriver {
  private:
   StreamServer* s_;
   BodyPoint p_;
+  bool vive_;
   std::atomic<bool> enabled_{true};
   uint32_t id_ = k_unTrackedDeviceIndexInvalid;
   std::chrono::steady_clock::time_point last_valid_{};   // last valid pose of the joint (GetPose)
@@ -1125,6 +1134,7 @@ class Provider : public IServerTrackedDeviceProvider {
     // Body points ("waist,knees,ankles"): one SteamVR tracker each, from the headset's body tracking.
     const std::string body_points = SettingString("bodyTrackers", "");
     if (!body_points.empty()) s.tracking |= nlp::kTrackBody;
+    if (SettingInt("viveTrackers", 0) != 0) s.tracking |= nlp::kTrackVive;
     // Foveated encoding: with edge compression, the sharp centre zone follows the eyes (headsets with eye tracking).
     s.fovea_gaze = SettingInt("foveaGaze", 1) != 0;
     if (s.fovea_gaze && s.Warp().on) s.tracking |= nlp::kTrackGaze;
@@ -1225,6 +1235,14 @@ class Provider : public IServerTrackedDeviceProvider {
       body_gen_ = server_->body_generation();
       SetBodyPoints(server_->body_trackers());
     }
+    // A VIVE Ultimate Tracker is added the first time it is tracked: SteamVR cannot remove a device, so the slots that
+    // are never used must not show.
+    if (server_)
+      for (const BodyPoint& v : kViveTrackers)
+        if (!vive_added_[v.joint] && server_->vive_tracker(v.joint).valid) {
+          vive_added_[v.joint] = true;
+          AddTracker(v, true);
+        }
     VREvent_t e;
     while (VRServerDriverHost()->PollNextEvent(&e, sizeof e)) {
       if (e.eventType == VREvent_Input_HapticVibration) {
@@ -1299,6 +1317,16 @@ class Provider : public IServerTrackedDeviceProvider {
     return v;
   }
 
+  void AddTracker(const BodyPoint& b, bool vive) {
+    auto u = std::make_unique<BodyTracker>(server_.get(), b, vive);
+    BodyTracker* p = u.get();
+    {
+      std::lock_guard<std::mutex> g(body_mu_);
+      body_.push_back(std::move(u));
+    }
+    VRServerDriverHost()->TrackedDeviceAdded(b.serial, TrackedDeviceClass_GenericTracker, p);
+  }
+
   // Body points ("waist,knees,ankles", empty: none): one SteamVR tracker each, from the headset's body tracking. The
   // trackers missing are added (also while SteamVR runs), those of the points left out switched off.
   void SetBodyPoints(const std::string& names) {
@@ -1315,13 +1343,7 @@ class Provider : public IServerTrackedDeviceProvider {
       if (!want) continue;
       // Its role, as SteamVR's "Manage trackers" would set it (steamvr.vrsettings, trackers section).
       if (*b.role) VRSettings()->SetString("trackers", (std::string("/devices/newlink/") + b.serial).c_str(), b.role);
-      auto u = std::make_unique<BodyTracker>(server_.get(), b);
-      BodyTracker* p = u.get();
-      {
-        std::lock_guard<std::mutex> g(body_mu_);
-        body_.push_back(std::move(u));
-      }
-      VRServerDriverHost()->TrackedDeviceAdded(b.serial, TrackedDeviceClass_GenericTracker, p);
+      AddTracker(b, false);
       added++;
     }
     if (on || !have.empty())
@@ -1350,6 +1372,7 @@ class Provider : public IServerTrackedDeviceProvider {
   std::mutex body_mu_;
   // The body trackers added so far; only ever grows, like ctrl_.
   std::vector<std::unique_ptr<BodyTracker>> body_;
+  bool vive_added_[nlp::kViveTrackerSlots] = {};   // RunFrame's thread
   uint64_t body_gen_ = 0;   // StreamServer::body_generation already handled (RunFrame)
   std::thread tracker_;
   bool active_ = false;   // this SteamVR is NewLink's (ShouldActivate); otherwise nothing was added or started

@@ -9,7 +9,9 @@
 // Times are the headset's OpenXR XrTime (nanoseconds).
 #pragma once
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 
 namespace nlp {
 
@@ -51,6 +53,7 @@ enum Type : uint8_t {
   kAuthConfirm = 22, // PC -> headset: AuthConfirm; the headset then sends HeadsetInfo
   kAudioSettings = 23,  // both ways: AudioSettings, the headset volume and microphone shared by the PC app and the headset menu
   kKeyPress = 24,    // headset -> PC, desktop mode: KeyPress, a key of the on-screen keyboard (ignored by older PCs)
+  kViveTrackers = 26,  // (25 is the battery) headset -> PC: ViveTrackers, once per headset frame while StreamConfig.tracking has kTrackVive
 };
 
 // The PC's sound volume on the headset and whether the microphone goes to the PC: one setting shown both in the PC
@@ -169,6 +172,7 @@ enum TrackingFlags : uint32_t {
   kTrackBody = 1u << 2,         // body joints computed from the motion trackers
   kTrackHands = 1u << 3,        // hand joints (XR_EXT_hand_tracking), used while a controller is put down
   kTrackGaze = 1u << 4,         // where the eyes look (XR_EXT_eye_gaze_interaction), for the foveated encoding
+  kTrackVive = 1u << 5,         // VIVE Ultimate Trackers (XR_HTC_vive_xr_tracker_interaction); older headset apps ignore it
 };
 
 // kModeVr: a picture per eye, rendered for the head pose (SteamVR). kModeDesktop: one picture (eye 0) of the PC's
@@ -382,6 +386,21 @@ struct Body {
   BodyJoint joints[kBodyJoints];
 };
 
+// VIVE Ultimate Trackers paired with the headset, by HTC's slot (/user/xr_tracker_htc/vive_ultimate_tracker_<slot>), in
+// the same space as Tracking. A slot with no tracker has no flags.
+constexpr uint32_t kViveTrackerSlots = 5;   // what HTC's headsets take
+struct ViveTracker {
+  uint32_t flags;               // XrSpaceLocationFlags (bits 0..3, as BodyJoint)
+  float pose[7];
+  // Located by its cameras now: a pose the runtime only estimates or remembers does not count.
+  bool tracked() const { return (flags & 0xF) == 0xF; }
+};
+struct ViveTrackers {
+  int64_t time;
+  uint32_t count;               // kViveTrackerSlots; the message may stop after that many, the PC skips those it does not know
+  ViveTracker trackers[kViveTrackerSlots];
+};
+
 // Hand joints: the 26 joints of XR_EXT_hand_tracking (XrHandJointEXT order: palm, wrist, thumb metacarpal ... little
 // tip), in the same space as Tracking. A hand counts as tracked only while it is active (flags bit 0); the PC then
 // shows it in place of that controller as long as the controller itself has no valid pose.
@@ -432,5 +451,17 @@ struct Stats {
   float slack_p95_ms;
 };
 #pragma pack(pop)
+
+// Reads a kViveTrackers message, from a headset app with fewer or more slots than this side. False: cut short.
+inline bool ReadViveTrackers(const uint8_t* d, size_t n, ViveTrackers* out) {
+  constexpr size_t kHeader = offsetof(ViveTrackers, trackers);
+  *out = {};
+  if (n < kHeader) return false;
+  std::memcpy(out, d, kHeader);
+  if (out->count > kViveTrackerSlots) out->count = kViveTrackerSlots;
+  if (n < kHeader + out->count * sizeof(ViveTracker)) return false;
+  std::memcpy(out->trackers, d + kHeader, out->count * sizeof(ViveTracker));
+  return true;
+}
 
 }  // namespace nlp

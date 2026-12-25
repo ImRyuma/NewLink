@@ -35,6 +35,13 @@ struct XrLayerSettingsPico {
   XrFlags64 layerFlags;
 };
 
+// XR_HTC_vive_xr_tracker_interaction (VIVE Ultimate Trackers), missing from the Khronos registry: the names HTC's own
+// public OpenXR plugin for Unity uses (ViveSoftware/VIVE-OpenXR-Unity, ViveXRTracker.cs).
+constexpr const char* kViveTrackerExtension = "XR_HTC_vive_xr_tracker_interaction";
+constexpr const char* kViveTrackerProfile = "/interaction_profiles/htc/vive_xr_tracker";
+constexpr const char* kViveTrackerUserPath = "/user/xr_tracker_htc/vive_ultimate_tracker_";   // then the slot, 0..4
+constexpr const char* kViveTrackerPose = "/input/entity_htc/pose";
+
 // Announces NewLink's API classes to the PICO runtime before the Khronos loader loads it, so that the runtime lists
 // its own extensions. Returns false, harmlessly, on other runtimes.
 bool MarkPicoApiClass(const XrLoaderInitInfoAndroidKHR& init);

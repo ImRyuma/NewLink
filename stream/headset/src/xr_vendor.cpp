@@ -43,6 +43,7 @@ const KnownExtension kExtensions[] = {
     // HTC
     {"XR_HTC_facial_tracking", nlc::kFeatFaceTrackingHtc, nullptr},
     {"XR_HTC_vive_focus3_controller_interaction", 0, &XrSupport::focus3_controller},
+    {kViveTrackerExtension, nlc::kFeatViveTrackers, nullptr},   // enabled by main.cpp once the PC asked for them
 };
 
 }  // namespace

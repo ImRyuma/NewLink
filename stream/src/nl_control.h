@@ -89,6 +89,7 @@ enum Feature : uint64_t {
   kFeatFaceTrackingPico = 1ull << 14,   // XR_PICO_eye_tracking with PICO's face data (PICO 4 Pro / Enterprise)
   kFeatLocalDimming = 1ull << 15,       // XR_META_local_dimming: the backlight dims behind dark areas (Quest Pro)
   kFeatColorSpaceFb = 1ull << 16,       // XR_FB_color_space: the compositor converts from the colour space we name
+  kFeatViveTrackers = 1ull << 17,       // XR_HTC_vive_xr_tracker_interaction: VIVE Ultimate Trackers
   kFeatEdgeWarp = 1ull << 32,           // undoes the edge compression (StreamConfig.warp_*)
   kFeatColorModes = 1ull << 33,         // applies StreamConfig.color_mode
   kFeatAudioOut = 1ull << 34,           // plays the PC's sound

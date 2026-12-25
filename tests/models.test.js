@@ -26,6 +26,11 @@ module.exports = [
     // A future numbered Quest must not be taken for the first one.
     assert.strictEqual(identify("Meta Quest 4").id, "unknown");
   }],
+  ["offers VIVE Ultimate Trackers on VIVE and unknown headsets only", () => {
+    for (const n of ["VIVE XR Series", "VIVE Focus 3", "VIVE Focus Vision", "Some new headset"]) assert.ok(identify(n).viveTrackers, n);
+    for (const n of ["PICO 4 Pro", "Meta Quest 3"]) assert.ok(!identify(n).viveTrackers, n);
+    assert.ok(!identify("VIVE XR Series").motionTrackers, "no PICO card on a VIVE");
+  }],
   ["gives every model a drawing", () => {
     const { MODELS } = require("../src/device/models");
     for (const m of MODELS) assert.ok(typeof m.art === "string" && m.art && m.front, m.id);
