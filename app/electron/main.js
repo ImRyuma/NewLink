@@ -168,7 +168,7 @@ function useHeadsetProfile(rawKey, name, via) {
   profiles.split(profileFile, settings, activeProfile);
   // A new headset of a known model starts from its model's recommended streaming preset (the first one).
   const modelId = identify(name).id;
-  const recommended = modelId !== "unknown" ? presetSets.presetsFor(readJson(path.join(ROOT, "presets.json")), modelId)[0] : null;
+  const recommended = modelId !== "unknown" ? presetSets.presetsFor(readJson(path.join(ROOT, "presets.json")), modelId, service.gpus)[0] : null;
   const r = profiles.ensureProfile(profileFile, key, { from: activeProfile, modelId, reportedName: name || undefined,
     via: via ? [via] : undefined, preset: recommended ? recommended.settings : undefined });
   // A PICO greets with its Android model ("A8110"), unknown here, and names itself in its capabilities right after:
@@ -639,6 +639,14 @@ async function audioDevices() {
   return audioReading;
 }
 let audioReading = null;
+/** Names of this PC's graphics cards, for the streaming presets; read once. */
+let gpusReading = null;
+function gpuNames() {
+  if (!gpusReading) gpusReading = run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+    "[Console]::OutputEncoding = [Text.Encoding]::UTF8; (Get-CimInstance Win32_VideoController).Name"])
+    .then((out) => (service.gpus = out.split(/\r?\n/).map((s) => s.trim()).filter(Boolean)));
+  return gpusReading;
+}
 async function readAudioDevices() {
   const out = await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", AUDIO_DEVICES_SCRIPT]);
   const lines = out.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
@@ -879,6 +887,7 @@ function registerIpc(win) {
     settings: viewedSettings(), profiles: profilesView(), headset: headsetView(), stats: Object.assign({}, live.stats),
     pairing: service.pairing || null,
     logger: loggerState(), vrcft: vrcftView(), audio: Object.assign({ capturing: audioSources() }, await audioDevices()),
+    gpus: await gpuNames(),
   }));
   ipcMain.handle("newlink:start-with-windows", async (_e, on) => {
     try { app.setLoginItemSettings(Object.assign(loginItem(), { openAtLogin: !!on, enabled: !!on })); }
@@ -1173,6 +1182,7 @@ app.whenReady().then(() => {
   try { saveSettings(); } catch (e) { sessionLog({ kind: "error", where: "saveSettings", message: String(e) }); /* keep the settings in memory */ }
   try { if (removeOldFingersDriver()) sessionLog({ kind: "old-fingers-driver-removed" }); } catch (_) { /* next start */ }
   syncLogger();
+  gpuNames();
   audioDevices().catch(() => {});   // ready when the window asks for its first state
   processes().then((p) => { service.steamvrRunning = p.has("vrserver.exe"); syncEngine(); }).catch(() => {});
   const win = new BrowserWindow({

@@ -1495,7 +1495,7 @@
   }
 
   // The streaming presets of the shown headset's model (src/presets/sets.js): its own set, or the default presets.
-  const currentPresets = () => window.NewLinkPresetSets.presetsFor(presetData, model().id);
+  const currentPresets = () => window.NewLinkPresetSets.presetsFor(presetData, model().id, state.gpus);
 
   function renderPresets() {
     const box = $("presets");
@@ -1507,7 +1507,7 @@
       const b = el("button", "preset hoverable" + (p.id === current ? " on" : ""));
       b.type = "button";
       const s = p.settings;
-      b.append(el("div", "name", t("preset." + p.base + ".name")), el("div", "desc", sentences(t(p.key + ".description"))));
+      b.append(el("div", "name", t(p.name)), el("div", "desc", sentences(t(p.key + ".description"))));
       const chips = el("div", "chips");
       const res = s["game.resolution"];
       chips.append(el("span", "chip", t("app.res." + res) + " · " + s["game.bitrate." + res] + " Mb/s"),
