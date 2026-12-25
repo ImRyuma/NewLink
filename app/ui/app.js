@@ -1383,7 +1383,7 @@
     guideRefill = step.id !== "audio" ? null : () => {
       extra.replaceChildren(group(t("app.audio.headset.title"), sourceRows()), group(t("app.audio.mic.title"), micRows()));
     };
-    if (guideRefill) guideRefill();
+    if (guideRefill) { guideRefill(); refreshAudio(); }
     $("guideCard").classList.toggle("wide", step.id === "audio");
     extra.hidden = !extra.childElementCount;
     $("guideSkip").textContent = t(last ? "app.guide.perf.later" : "app.guide.skip");
@@ -1916,13 +1916,28 @@
     renderAll();
   }
 
+  // The sound settings on screen (Audio tab, or the guide's Audio step), redrawn when the devices or what is sent change.
+  const audioShown = () => !!guideRefill || (page === "settings" && tab === "audio");
+  function setAudio(a) {
+    const changed = JSON.stringify(a) !== JSON.stringify(state.audio);
+    state.audio = a;
+    if (!changed) return;
+    if (page === "settings" && tab === "audio") renderSettings();
+    if (guideRefill) guideRefill();
+  }
+  /** Devices installed or plugged in while these settings are on screen show by themselves. */
+  function refreshAudio() {
+    if (audioShown()) api.getState().then((s) => setAudio(s.audio)).catch(() => {});
+  }
+  setInterval(() => { if (document.hasFocus()) refreshAudio(); }, 4000);
+  window.addEventListener("focus", refreshAudio);   // back from an audio cable's installer
+
   // ------------------------------------------------------------ events
   document.getElementById("nav").addEventListener("click", (e) => { const b = e.target.closest(".tab"); if (b) showPage(b.dataset.page); });
   document.getElementById("settingsTabs").addEventListener("click", (e) => {
     const b = e.target.closest("button"); if (!b) return;
     tab = b.dataset.tab; store.set("tab", tab); renderSettings();
-    // Devices installed or plugged in since NewLink started show when the tab opens.
-    if (tab === "audio") api.getState().then((s) => { state.audio = s.audio; if (page === "settings" && tab === "audio") renderSettings(); }).catch(() => {});
+    refreshAudio();
   });
   $("bodySwitch").addEventListener("change", (e) => apply({ "lab.bodyTracking": e.target.checked }));
   $("bodyQuick").addEventListener("click", (e) => {
@@ -2059,8 +2074,7 @@
   api.on("settings", (s) => { state.settings = s; renderAll(); });
   // What the driver sends to the headset now (written by it once SteamVR runs).
   api.on("audio-sources", (capturing) => {
-    state.audio = Object.assign({}, state.audio, { capturing });
-    if (page === "settings" && tab === "audio") renderSettings();
+    setAudio(Object.assign({}, state.audio, { capturing }));
   });
   api.on("profiles", (p) => {
     const before = JSON.stringify(state.profiles);
