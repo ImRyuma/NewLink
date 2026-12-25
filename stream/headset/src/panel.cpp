@@ -44,7 +44,7 @@ struct Strings {
       *link_title, *link_mode, *link_now, *link_none, *choose, *chosen, *back,
       *address, *address_title, *address_hint, *call_unreachable, *call_refused, *pair_hint_away,
       *passthrough, *around, *around_note, *virtual_room, *real_room,
-      *key, *key_note, *key_color, *green, *blue, *magenta, *black, *hue, *tolerance, *tolerance_note;
+      *occlusion, *occlusion_note, *key, *key_note, *key_color, *green, *blue, *magenta, *black, *hue, *tolerance, *tolerance_note;
   const char *link_names[5], *link_notes[5];   // by nlc::Link, 0: automatic
 };
 const Strings kEn = {
@@ -95,6 +95,7 @@ const Strings kEn = {
     "That PC did not accept. Try again, and check that NewLink is up to date on it.",
     "Give this code to the person at that PC: a window of NewLink asks for it there. Only once: the headset then finds this PC by itself.",
     "Passthrough", "Around you", "Around NewLink's menus in VR and the desktop on the big screen.", "Virtual room", "Real room",
+    "Real things in front", "In the real room, hands and objects hide the panel. Needs spatial data access.",
     "Chroma key", "In a game: the real room in place of one colour.", "Key colour", "Green", "Blue", "Magenta", "Black",
     "Hue", "Tolerance", "Higher: more shades of the colour vanish.",
     {"Automatic", "USB cable", "Hotspot", "Wi-Fi", "Internet"},
@@ -154,6 +155,7 @@ const Strings kFr = {
     "Ce PC n'a pas accepté. Réessaie, et vérifie que NewLink y est à jour.",
     "Donne ce code à la personne devant ce PC : une fenêtre de NewLink le lui demande. Une seule fois : le casque retrouve ensuite ce PC tout seul.",
     "Passthrough", "Autour de toi", "Autour des menus de NewLink en VR et du bureau sur grand écran.", "Pièce virtuelle", "Pièce réelle",
+    "Objets réels devant", "En pièce réelle, mains et objets cachent le panneau. Demande les données spatiales.",
     "Chroma key", "En jeu : la pièce réelle à la place d'une couleur.", "Couleur à remplacer", "Vert", "Bleu", "Magenta", "Noir",
     "Teinte", "Tolérance", "Plus haute : plus de nuances de la couleur disparaissent.",
     {"Automatique", "Câble USB", "Hotspot", "Wi-Fi", "Internet"},
@@ -773,6 +775,10 @@ void Panel::PaintPassthrough() {
   };
   row(t.around, t.around_note);
   choices({t.virtual_room, t.real_room}, {0, 1}, &MenuSettings::passthrough);
+  if (model_.features & nlc::kFeatEnvironmentDepth) {
+    row(t.occlusion, t.occlusion_note);
+    choices({t.off, t.on}, {0, 1}, &MenuSettings::occlusion, s.passthrough);
+  }
   row(t.key, t.key_note);
   choices({t.off, t.on}, {0, 1}, &MenuSettings::key);
   row(t.key_color, nullptr);
@@ -1293,7 +1299,7 @@ PanelAction Panel::Update(const PanelModel& m, float u, float v, bool click) {
   if (m.streaming && !m.menu_open) link_open_ = false;   // the menu closed
   s += std::string("|r") + (c.remote ? "1" : "0") + (m.usb_sharing ? "1" : "0") + std::to_string(c.link) + std::to_string(c.link_mode) + (link_open_ ? "o" : "");
   s += std::string("|p") + (passthrough_open_ ? "o" : "") + ((m.features & nlc::kFeatPassthrough) ? "1" : "0") + std::to_string(m.settings.passthrough) +
-       std::to_string(m.settings.key) + "," + std::to_string(m.settings.key_color) + "," + std::to_string(m.settings.key_tolerance);
+       std::to_string(m.settings.occlusion) + std::to_string(m.settings.key) + "," + std::to_string(m.settings.key_color) + "," + std::to_string(m.settings.key_tolerance);
   if (c.connected || c.wanting) address_open_ = false;   // the address led to a PC
   s += "|a" + std::to_string(c.call) + (address_open_ ? "o" + address_ : "");
   signature_ = s;

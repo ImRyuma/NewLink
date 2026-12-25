@@ -120,6 +120,10 @@ take `-AdbHost <pc>` (`build.ps1 -Install -AdbHost <pc>`, `tools/headset-log.ps1
   PICO, `XR_HTC_passthrough` on VIVE, else the `ALPHA_BLEND` blend mode; the button is absent without any of them. On
   Quest the boundary is hidden meanwhile (`XR_META_boundary_visibility`) and comes back with the virtual room or a
   game's picture. Log lines `passthrough:` and `boundary:`.
+  - Real things in front (Quest 3 and 3S, `src/environment_depth.cpp`, `XR_META_environment_depth`): in the real room,
+    hands and objects within about 1.5 m hide the panel, the ray and the controller models behind them, with soft
+    edges. Off by default; switching it on asks for Meta's spatial data permission. Not on the desktop's big screen. Log
+    lines `environment depth:`.
   - Chroma key (`src/chroma_key.h`): in a game, the pixels near a colour (green, blue, magenta, black, or any hue) show the
     real room, with a tolerance and a soft edge. It is a program of its own for the video, built when first switched on:
     nothing changes when off. PICO's super resolution pauses meanwhile (it may not keep the transparency); the

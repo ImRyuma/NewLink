@@ -81,16 +81,68 @@ uniform float alpha;
 in vec2 ndc;
 out vec4 color;
 void main() { color = vec4(0.0, 0.0, 0.0, alpha); })";
+// How much of a virtual point (base space) shows in front of the real room: 0 where something real is in front of it.
+// Put before the fragment shaders below, with OCCLUDE defined, when there is a depth picture of the room.
+const char* kEnvGlsl = R"(
+uniform highp sampler2DArray env;
+uniform highp vec4 env_q;     // the depth view's inverse orientation
+uniform highp vec3 env_p;
+uniform highp vec4 env_t;     // its tangents: left, right, down, up
+uniform highp vec2 env_z;     // 1 / metres = x - depth * y
+uniform highp float env_eye;
+highp vec3 EnvRot(highp vec4 q, highp vec3 v) { highp vec3 t = 2.0 * cross(q.xyz, v); return v + q.w * t + cross(q.xyz, t); }
+highp float Hidden(highp vec2 uv, highp float z) {
+  highp float d = texture(env, vec3(uv, env_eye)).r;
+  if (d <= 0.0) return 0.0;   // nothing measured there
+  highp float real = 1.0 / max(env_z.x - d * env_z.y, 0.05);
+  // From 2 to 6 cm in front: the real controller, in the same place as its model, does not hide it. Only what is within
+  // reach hides: a wall nearer than the panel must not make it, and this switch, impossible to find.
+  return smoothstep(0.02, 0.06, z - real) * (1.0 - smoothstep(1.3, 1.6, real));
+}
+highp float Visible(highp vec3 at) {
+  highp vec3 d = EnvRot(env_q, at - env_p);
+  if (d.z > -0.05) return 1.0;
+  highp vec2 uv = (d.xy / -d.z - env_t.xz) / (env_t.yw - env_t.xz);
+  if (min(uv.x, uv.y) < 0.0 || max(uv.x, uv.y) > 1.0) return 1.0;
+  highp vec2 px = 0.75 / vec2(textureSize(env, 0).xy);   // the depth picture is coarse: four points around soften it
+  return 1.0 - 0.2 * (Hidden(uv, -d.z) + Hidden(uv + px, -d.z) + Hidden(uv - px, -d.z) +
+                      Hidden(uv + vec2(px.x, -px.y), -d.z) + Hidden(uv + vec2(-px.x, px.y), -d.z));
+}
+)";
+const char* kMaskFs = R"(#version 300 es
+precision highp float;
+uniform vec4 quad_q;
+uniform vec3 quad_p;
+uniform vec2 quad_half;   // half its size, metres
+in vec2 ndc;
+out vec4 color;
+void main() { color = vec4(Visible(quad_p + EnvRot(quad_q, vec3(ndc * quad_half, 0.0)))); })";
 const char* kRayVs = R"(#version 300 es
 uniform vec4 pts[4];
 out float k;
-void main() { k = gl_VertexID < 2 ? 0.0 : 1.0; gl_Position = pts[gl_VertexID]; })";
+#ifdef OCCLUDE
+uniform vec3 ends[2];
+out highp vec3 at;
+#endif
+void main() {
+  k = gl_VertexID < 2 ? 0.0 : 1.0;
+#ifdef OCCLUDE
+  at = gl_VertexID < 2 ? ends[0] : ends[1];
+#endif
+  gl_Position = pts[gl_VertexID];
+})";
 const char* kRayFs = R"(#version 300 es
 precision mediump float;
 in float k;
+#ifdef OCCLUDE
+in highp vec3 at;
+#endif
 out vec4 color;
 void main() {   // the accent gradient, #7088ff to #9d7bf0, fading along the ray
   float a = mix(0.85, 0.25, k);
+#ifdef OCCLUDE
+  a *= Visible(at);
+#endif
   color = vec4(mix(vec3(0.162, 0.246, 1.0), vec3(0.337, 0.198, 0.871), k) * a, a);
 })";
 // Controller models: grip space -> stage (mq, mp) -> eye (eq: the eye's inverse orientation, ep) -> clip, from the
@@ -108,8 +160,14 @@ out vec3 n;
 out vec3 up;         // the world's up, in eye space
 out vec2 uv;
 out vec4 c;
+#ifdef OCCLUDE
+out highp vec3 at;
+#endif
 vec3 rot(vec4 q, vec3 v) { vec3 t = 2.0 * cross(q.xyz, v); return v + q.w * t + cross(q.xyz, t); }
 void main() {
+#ifdef OCCLUDE
+  at = mp + rot(mq, pos * 1e-4);
+#endif
   v = rot(eq, mp + rot(mq, pos * 1e-4) - ep);
   n = rot(eq, rot(mq, nrm));
   up = rot(eq, vec3(0.0, 1.0, 0.0));
@@ -129,6 +187,9 @@ in vec3 n;
 in vec3 up;
 in vec2 uv;
 in vec4 c;
+#ifdef OCCLUDE
+in highp vec3 at;
+#endif
 out vec4 color;
 void main() {
   vec3 N = normalize(n), V = normalize(-v), U = normalize(up);
@@ -139,11 +200,21 @@ void main() {
   float spec = pow(max(dot(N, normalize(L + V)), 0.0), 40.0) * 0.22;
   float rim = pow(1.0 - nv, 4.0) * 0.12;
   color = vec4(base * (ambient + 0.9 * max(dot(N, L), 0.0)) + spec + rim * vec3(0.55, 0.62, 0.85), 1.0);
+#ifdef OCCLUDE
+  color *= Visible(at);   // premultiplied, as its layer
+#endif
 })";
 
-GLuint Program(const char* vs, const char* fs) {
-  auto compile = [](GLenum type, const char* src) {
+// occlude: with the room's depth (kEnvGlsl).
+GLuint Program(const char* vs, const char* fs, bool occlude = false) {
+  auto compile = [&](GLenum type, const char* src) {
     GLuint s = glCreateShader(type);
+    std::string with;
+    if (occlude) {   // after the version, which must stay first
+      with = src;
+      with.insert(with.find('\n') + 1, std::string("#define OCCLUDE 1\n") + (type == GL_FRAGMENT_SHADER ? kEnvGlsl : ""));
+      src = with.c_str();
+    }
     glShaderSource(s, 1, &src, nullptr);
     glCompileShader(s);
     GLint ok = 0;
@@ -331,18 +402,20 @@ bool Scene::AttachMultisampled(GLuint texture, GLuint depth, int w, int h) {
 void Scene::DrawController(const XrPosef& eye, const XrFovf& fov, int side, const XrPosef& grip) {
   const Mesh& m = mesh_[side];
   if (!m.count || !model_) return;
+  const GLuint prog = depth_ && depth_model_ ? depth_model_ : model_;
   const float tl = std::tan(fov.angleLeft), tr = std::tan(fov.angleRight), td = std::tan(fov.angleDown),
               tu = std::tan(fov.angleUp);
   glDisable(GL_BLEND);
   glEnable(GL_DEPTH_TEST);
-  glUseProgram(model_);
+  glUseProgram(prog);
+  if (prog == depth_model_) SetDepthUniforms(prog);
   const auto& q = grip.orientation;
   const auto& e = eye.orientation;
-  glUniform4f(glGetUniformLocation(model_, "mq"), q.x, q.y, q.z, q.w);
-  glUniform3f(glGetUniformLocation(model_, "mp"), grip.position.x, grip.position.y, grip.position.z);
-  glUniform4f(glGetUniformLocation(model_, "eq"), -e.x, -e.y, -e.z, e.w);
-  glUniform3f(glGetUniformLocation(model_, "ep"), eye.position.x, eye.position.y, eye.position.z);
-  glUniform4f(glGetUniformLocation(model_, "proj"), 2 / (tr - tl), 2 / (tu - td), (tr + tl) / 2, (tu + td) / 2);
+  glUniform4f(glGetUniformLocation(prog, "mq"), q.x, q.y, q.z, q.w);
+  glUniform3f(glGetUniformLocation(prog, "mp"), grip.position.x, grip.position.y, grip.position.z);
+  glUniform4f(glGetUniformLocation(prog, "eq"), -e.x, -e.y, -e.z, e.w);
+  glUniform3f(glGetUniformLocation(prog, "ep"), eye.position.x, eye.position.y, eye.position.z);
+  glUniform4f(glGetUniformLocation(prog, "proj"), 2 / (tr - tl), 2 / (tu - td), (tr + tl) / 2, (tu + td) / 2);
   glActiveTexture(GL_TEXTURE0);
   glBindTexture(GL_TEXTURE_2D, m.tex);   // the sampler is unit 0 by default
   glBindVertexArray(m.vao);
@@ -350,6 +423,48 @@ void Scene::DrawController(const XrPosef& eye, const XrFovf& fov, int side, cons
   glBindVertexArray(0);
   glBindTexture(GL_TEXTURE_2D, 0);
   glDisable(GL_DEPTH_TEST);
+}
+
+void Scene::SetRoomDepth(const EnvironmentDepth::Frame* depth, int eye) {
+  depth_ = depth;
+  depth_eye_ = eye;
+  if (!depth || depth_built_) return;
+  depth_built_ = true;
+  depth_ray_ = Program(kRayVs, kRayFs, true);
+  depth_model_ = Program(kModelVs, kModelFs, true);
+  depth_mask_ = Program(kFullVs, kMaskFs, true);
+}
+
+// The depth picture goes to unit 1: unit 0 is the drawing's own.
+void Scene::SetDepthUniforms(GLuint program) {
+  const XrQuaternionf& q = depth_->pose[depth_eye_].orientation;
+  const XrVector3f& p = depth_->pose[depth_eye_].position;
+  const XrFovf& f = depth_->fov[depth_eye_];
+  glActiveTexture(GL_TEXTURE1);
+  glBindTexture(GL_TEXTURE_2D_ARRAY, depth_->texture);
+  glActiveTexture(GL_TEXTURE0);
+  glUniform1i(glGetUniformLocation(program, "env"), 1);
+  glUniform4f(glGetUniformLocation(program, "env_q"), -q.x, -q.y, -q.z, q.w);
+  glUniform3f(glGetUniformLocation(program, "env_p"), p.x, p.y, p.z);
+  glUniform4f(glGetUniformLocation(program, "env_t"), std::tan(f.angleLeft), std::tan(f.angleRight),
+              std::tan(f.angleDown), std::tan(f.angleUp));
+  glUniform2f(glGetUniformLocation(program, "env_z"), depth_->z0, depth_->z1);
+  glUniform1f(glGetUniformLocation(program, "env_eye"), float(depth_eye_));
+}
+
+void Scene::HideBehindRoom(const XrPosef& pose, float w, float h) {
+  if (!depth_ || !depth_mask_) return;
+  glEnable(GL_BLEND);
+  glBlendFunc(GL_ZERO, GL_SRC_ALPHA);   // what is there, times how much of it shows
+  glUseProgram(depth_mask_);
+  SetDepthUniforms(depth_mask_);
+  glUniform4f(glGetUniformLocation(depth_mask_, "quad_q"), pose.orientation.x, pose.orientation.y, pose.orientation.z,
+              pose.orientation.w);
+  glUniform3f(glGetUniformLocation(depth_mask_, "quad_p"), pose.position.x, pose.position.y, pose.position.z);
+  glUniform2f(glGetUniformLocation(depth_mask_, "quad_half"), w / 2, h / 2);
+  glBindVertexArray(vao_);
+  glDrawArrays(GL_TRIANGLES, 0, 3);
+  glDisable(GL_BLEND);
 }
 
 void Scene::DrawSky() {
@@ -418,8 +533,14 @@ void Scene::DrawRay(const XrPosef& eye, const XrFovf& fov, const XrVector3f& fro
   }
   glEnable(GL_BLEND);
   glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-  glUseProgram(ray_);
-  glUniform4fv(glGetUniformLocation(ray_, "pts"), 4, pts);
+  const GLuint prog = depth_ && depth_ray_ ? depth_ray_ : ray_;
+  glUseProgram(prog);
+  if (prog == depth_ray_) {
+    SetDepthUniforms(prog);
+    const float ends[6] = {from.x, from.y, from.z, to.x, to.y, to.z};
+    glUniform3fv(glGetUniformLocation(prog, "ends"), 2, ends);
+  }
+  glUniform4fv(glGetUniformLocation(prog, "pts"), 4, pts);
   glBindVertexArray(vao_);
   glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
   glDisable(GL_BLEND);

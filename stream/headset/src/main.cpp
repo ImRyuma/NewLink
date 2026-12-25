@@ -632,7 +632,19 @@ class App {
   bool recenter_flip_ = false;   // nlp::kHeadRecenter, flipped by the menu's Recenter button
   bool library_settings_ = false;   // the Library's settings screen is open
   int library_page_ = 0;
+  EnvironmentDepth depth_;    // the real room's, while real things hide the panel (menu_settings_.occlusion)
+  bool scene_permission_ = false;
+  int64_t scene_permission_read_ns_ = 0;
+  bool ScenePermission(int64_t now_ns) {   // granted while the app runs, by the user: looked at once a second
+    if (!scene_permission_ && now_ns - scene_permission_read_ns_ > 1000000000) {
+      scene_permission_read_ns_ = now_ns;
+      scene_permission_ = HasPermission(env_, app_->activity->clazz, kMetaScenePermission);
+    }
+    return scene_permission_;
+  }
   Swapchain panel_sc_;
+  Swapchain panel_right_sc_;  // the right eye's panel, when real things hide parts of it (each eye its own)
+  void DrawPanel(Swapchain& sc, bool hide_behind_room);
   XrPosef panel_pose_{{0, 0, 0, 1}, {0, 1.5f, -2}};
   XrPosef grid_inv_{{0, 0, 0, 1}, {0, 0, 0}};   // base space -> floor grid anchored under the user (PlacePanel)
   int ray_hand_ = 1;              // hand whose ray points at the panel (the last one that pressed its trigger)
@@ -795,6 +807,7 @@ bool App::InitXr() {
     }
   const size_t without_passthrough = enable.size();
   passthrough_.PickExtensions(exts, &enable);
+  depth_.PickExtensions(exts, &enable);
   // Logged in pieces: Android cuts log lines at about 4 KB, and the list is longer.
   for (size_t i = 0; i < list.size(); i += 900) LOGI("OpenXR extensions: %s", list.substr(i, 900).c_str());
   LOGI("PICO layer settings (super resolution): %s", xr_.pico_layer_settings ? "yes" : "no");
@@ -814,6 +827,7 @@ bool App::InitXr() {
     // Not worth losing the app for: once more without the passthrough's extensions.
     if (enable.size() == without_passthrough) return false;
     passthrough_ = {};
+    depth_ = {};
     ci.enabledExtensionCount = uint32_t(without_passthrough);
     if (!XrOk(xrCreateInstance(&ci, &instance_), "xrCreateInstance, without passthrough")) return false;
   }
@@ -870,6 +884,8 @@ bool App::InitXr() {
   SetColorSpace();
   passthrough_.Init(instance_, system_, session_);
   if (passthrough_.available()) caps_.features |= nlc::kFeatPassthrough;
+  depth_.Init(instance_, system_, session_);
+  if (depth_.available()) caps_.features |= nlc::kFeatEnvironmentDepth;
   body_face_.Init(instance_, session_, nlv::PicoRuntimeGetProcAddr());
   if (body_face_.body_available()) caps_.features |= nlc::kFeatBodyTrackingBd;
   if (body_face_.pico_face_available()) caps_.features |= nlc::kFeatFaceTrackingPico;
@@ -1866,7 +1882,11 @@ bool App::UpdatePanel(nlp::Tracking& t, const XrSpaceLocation& head, bool stream
     case PanelAction::kVolume: menu_settings_.volume = a.value; SaveMenuSettings(); SendAudioSettings(true); break;
     case PanelAction::kMic: menu_settings_.mic = a.value != 0; SaveMenuSettings(); SendAudioSettings(true); break;
     case PanelAction::kDimming: menu_settings_.dimming = a.value != 0; SaveMenuSettings(); break;
-    case PanelAction::kSetting: menu_settings_.*a.setting = a.value; SaveMenuSettings(); break;
+    case PanelAction::kSetting:
+      menu_settings_.*a.setting = a.value;
+      SaveMenuSettings();
+      if (a.setting == &MenuSettings::occlusion && a.value) RequestPermissions(env_, app_->activity->clazz, {kMetaScenePermission});
+      break;
     case PanelAction::kBackHome:
       if (VrHome()) { StopStream(); control_.ClearLaunch(); menu_open_ = false; }   // the home is here
       else ANativeActivity_finish(app_->activity);
@@ -2309,6 +2329,7 @@ void App::PollXrEvents() {
       } else if (state_ == XR_SESSION_STATE_STOPPING) {
         passthrough_.HideBoundary(false, NowNs());
         passthrough_.Show(false);
+        depth_.Update(false, XR_NULL_HANDLE, 0);
         xrEndSession(session_);
         session_running_ = false;
         // Left for the PICO home (the app keeps running behind it): the stream closes, so the PC's sound stops
@@ -2328,6 +2349,22 @@ void App::PollXrEvents() {
     }
     ev = {XR_TYPE_EVENT_DATA_BUFFER};
   }
+}
+
+void App::DrawPanel(Swapchain& sc, bool hide_behind_room) {
+  uint32_t idx = 0;
+  XrSwapchainImageAcquireInfo ai{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+  xrAcquireSwapchainImage(sc.handle, &ai, &idx);
+  XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
+  wi.timeout = XR_INFINITE_DURATION;
+  xrWaitSwapchainImage(sc.handle, &wi);
+  glBindFramebuffer(GL_FRAMEBUFFER, sc.fbos[idx]);
+  glViewport(0, 0, sc.width, sc.height);
+  panel_.Draw();
+  if (hide_behind_room) scene_.HideBehindRoom(panel_pose_, Panel::kMetersWide, Panel::kMetersHigh);
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+  xrReleaseSwapchainImage(sc.handle, &ri);
 }
 
 void App::Frame() {
@@ -2352,7 +2389,8 @@ void App::Frame() {
   XrCompositionLayerProjectionView rv[2] = {{XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW},
                                             {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW}};
   XrCompositionLayerProjection ray_layer{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
-  const XrCompositionLayerBaseHeader* layers[6];
+  XrCompositionLayerQuad quad_right{XR_TYPE_COMPOSITION_LAYER_QUAD};
+  const XrCompositionLayerBaseHeader* layers[7];
   uint32_t layer_count = 0;
 
   if (fs.shouldRender) {
@@ -2440,6 +2478,9 @@ void App::Frame() {
     const bool room = see && home, keyed = see && !home;
     passthrough_.HideBoundary(room, now_ns);
     if (see && passthrough_.Layer()) layers[layer_count++] = passthrough_.Layer();
+    const EnvironmentDepth::Frame* room_depth =
+        depth_.Update(room && !desktop && menu_settings_.occlusion && depth_.available() && ScenePermission(now_ns),
+                      base_space_, fs.predictedDisplayTime);
     if (panel_ok_ && !room && (desktop || !video_[0].image || !video_[1].image)) scene_.DrawSky();
     for (int e = 0; e < 2; e++) {
       Swapchain& sc = swapchains_[e];
@@ -2513,6 +2554,7 @@ void App::Frame() {
         glClearColor(0.005f, 0.01f, 0.04f, 1);
         glClear(GL_COLOR_BUFFER_BIT);
       }
+      scene_.SetRoomDepth(room_depth, e);
       if (ray_hit_ && !(show_desktop && !panel)) scene_.DrawRay(eye_pose, layer_fov, ray_from_, ray_to_);
       ray_eye_[e] = Compose(head.pose, views[e].pose);   // the controllers' layer: the current head, even over video
       ray_fov_[e] = views[e].fov;
@@ -2607,18 +2649,7 @@ void App::Frame() {
       screen.size = {DesktopMetersWide(), DesktopMetersWide() * float(desktop_sc_.height) / float(desktop_sc_.width)};
       layers[layer_count++] = reinterpret_cast<XrCompositionLayerBaseHeader*>(&screen);
       if (bar_shown_) {   // the panel's bottom strip (its bar, painted alone), under the screen
-        uint32_t idx = 0;
-        XrSwapchainImageAcquireInfo ai{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
-        xrAcquireSwapchainImage(panel_sc_.handle, &ai, &idx);
-        XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
-        wi.timeout = XR_INFINITE_DURATION;
-        xrWaitSwapchainImage(panel_sc_.handle, &wi);
-        glBindFramebuffer(GL_FRAMEBUFFER, panel_sc_.fbos[idx]);
-        glViewport(0, 0, panel_sc_.width, panel_sc_.height);
-        panel_.Draw();
-        glBindFramebuffer(GL_FRAMEBUFFER, 0);
-        XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
-        xrReleaseSwapchainImage(panel_sc_.handle, &ri);
+        DrawPanel(panel_sc_, false);
         static XrCompositionLayerQuad bar{XR_TYPE_COMPOSITION_LAYER_QUAD};
         bar.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
         bar.space = base_space_;
@@ -2631,18 +2662,9 @@ void App::Frame() {
       }
     }
     if (panel) {
-      uint32_t idx = 0;
-      XrSwapchainImageAcquireInfo ai{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
-      xrAcquireSwapchainImage(panel_sc_.handle, &ai, &idx);
-      XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
-      wi.timeout = XR_INFINITE_DURATION;
-      xrWaitSwapchainImage(panel_sc_.handle, &wi);
-      glBindFramebuffer(GL_FRAMEBUFFER, panel_sc_.fbos[idx]);
-      glViewport(0, 0, panel_sc_.width, panel_sc_.height);
-      panel_.Draw();
-      glBindFramebuffer(GL_FRAMEBUFFER, 0);
-      XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
-      xrReleaseSwapchainImage(panel_sc_.handle, &ri);
+      const bool each_eye = room_depth && (panel_right_sc_.handle || MakeSwapchain(panel_right_sc_, Panel::kWidth, Panel::kHeight));
+      scene_.SetRoomDepth(room_depth, 0);
+      DrawPanel(panel_sc_, each_eye);
       quad.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
       quad.space = base_space_;
       quad.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
@@ -2651,6 +2673,15 @@ void App::Frame() {
       quad.pose = panel_pose_;
       quad.size = {Panel::kMetersWide, Panel::kMetersHigh};
       layers[layer_count++] = reinterpret_cast<XrCompositionLayerBaseHeader*>(&quad);
+      if (each_eye) {
+        scene_.SetRoomDepth(room_depth, 1);
+        DrawPanel(panel_right_sc_, true);
+        quad_right = quad;
+        quad.eyeVisibility = XR_EYE_VISIBILITY_LEFT;
+        quad_right.eyeVisibility = XR_EYE_VISIBILITY_RIGHT;
+        quad_right.subImage.swapchain = panel_right_sc_.handle;
+        layers[layer_count++] = reinterpret_cast<XrCompositionLayerBaseHeader*>(&quad_right);
+      }
     }
     // Over everything: the ray over the virtual screen, and the controllers in NewLink's own world (the PC list, the
     // home screen, the wait for SteamVR, the desktop, the menu over the game; not over the game alone, which draws
@@ -2701,6 +2732,7 @@ void App::Frame() {
         glClearColor(0, 0, 0, 0);
         glClearDepthf(1);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        scene_.SetRoomDepth(room_depth, e);
         if (desktop_ray) scene_.DrawRay(ray_eye_[e], ray_fov_[e], ray_from_, ray_to_);
         for (int h = 0; h < 2; h++)
           if (hands[h]) scene_.DrawController(ray_eye_[e], ray_fov_[e], h, GetPose(t.hand[h].pose));
@@ -2804,9 +2836,12 @@ void App::Shutdown() {
   panel_.Shutdown();
   if (!panel_sc_.fbos.empty()) glDeleteFramebuffers(GLsizei(panel_sc_.fbos.size()), panel_sc_.fbos.data());
   if (panel_sc_.handle) xrDestroySwapchain(panel_sc_.handle);
+  if (!panel_right_sc_.fbos.empty()) glDeleteFramebuffers(GLsizei(panel_right_sc_.fbos.size()), panel_right_sc_.fbos.data());
+  if (panel_right_sc_.handle) xrDestroySwapchain(panel_right_sc_.handle);
   body_face_.Shutdown();
   passthrough_.HideBoundary(false, NowNs());
   passthrough_.Show(false);
+  depth_.Update(false, XR_NULL_HANDLE, 0);
   if (session_) xrDestroySession(session_);
   if (instance_) xrDestroyInstance(instance_);
   if (display_ != EGL_NO_DISPLAY) {

@@ -7,6 +7,8 @@
 #define XR_USE_GRAPHICS_API_OPENGL_ES
 #include <openxr/openxr.h>
 
+#include "environment_depth.h"
+
 class Scene {
  public:
   bool Init();
@@ -15,6 +17,10 @@ class Scene {
   // eye: the eye's pose in the base (stage) space, fov its field of view. Draws into the bound framebuffer.
   void DrawRoom(const XrPosef& eye, const XrFovf& fov);
   void DrawVeil(float alpha);
+  // From now on, what is drawn for `eye` (0 left) fades where the real room is in front of it. Null: no more.
+  void SetRoomDepth(const EnvironmentDepth::Frame* depth, int eye);
+  // The same for a flat quad already drawn into the whole bound framebuffer (pose in the base space, size in metres).
+  void HideBehindRoom(const XrPosef& pose, float w, float h);
   void DrawRay(const XrPosef& eye, const XrFovf& fov, const XrVector3f& from, const XrVector3f& to);
   // The controllers' meshes and textures, assets/controllers/<profile>_left|right.bin and .tex (or <profile>.tex for
   // both sides), from convert_webxr_controllers.py --headset.
@@ -36,4 +42,10 @@ class Scene {
   void (*tex_ms_)(GLenum, GLenum, GLenum, GLuint, GLint, GLsizei) = nullptr;   // glFramebufferTexture2DMultisampleEXT
   static constexpr int kSkyWidth = 512, kSkyHeight = 256;   // the ribbons are soft: no more detail to keep
   GLuint sky_ = 0, sky_tex_ = 0, sky_fbo_ = 0;
+  // The room's depth: the programs that read it are built the first time there is one.
+  void SetDepthUniforms(GLuint program);
+  const EnvironmentDepth::Frame* depth_ = nullptr;
+  int depth_eye_ = 0;
+  bool depth_built_ = false;
+  GLuint depth_ray_ = 0, depth_model_ = 0, depth_mask_ = 0;
 };
