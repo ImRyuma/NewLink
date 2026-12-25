@@ -187,6 +187,8 @@ namespace NewLinkVRCFT
             e.Source = BitConverter.ToUInt32(packet, at + 4);
             uint flags = BitConverter.ToUInt32(packet, at + 8);
             e.EyeDirValid = (flags & FaceExtras.FlagEyeDir) != 0;
+            e.EyeWeightsValid = (flags & FaceExtras.FlagEyeWeights) != 0;
+            e.LipWeightsValid = (flags & FaceExtras.FlagLipWeights) != 0;
             if ((flags & (FaceExtras.FlagHasFace | FaceExtras.FlagHasEyes)) != 0)
             {
                 e.HasFace = (flags & FaceExtras.FlagHasFace) != 0;
