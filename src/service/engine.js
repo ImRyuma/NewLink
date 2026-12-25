@@ -312,7 +312,7 @@ function applyEngine(on, o = {}) {
 const NEWLINK_KEYS = ["game.resolution", "game.bitrate", "game.adaptiveBitrate", "game.frameSync", "game.foveated", "game.foveaPreset", "game.foveaSize", "game.foveaQuality", "game.codec", "game.tenBit", "game.sharpenRate",
   "game.edgeCompression", "game.colorMode", "game.saturation", "game.superResolutionMode", "audio.headsetVolume", "audio.micVolume", "audio.micDenoise",
   "audio.micEnabled", "audio.micBoostFix", "audio.source", "game.handTracking", "game.handSmoothing", "game.handSeparateRing",
-  "lab.faceTrackingMode", "lab.bodyTracking", "bodyPoints"];
+  "game.controllerSkeleton", "lab.faceTrackingMode", "lab.bodyTracking", "bodyPoints"];
 
 /**
  * The driver_newlink values that follow the streaming tab: per-eye render size from the resolution preset, the
@@ -460,6 +460,7 @@ function newlinkTrackingSettings(settings = {}) {
     handTracking: game.handTracking ? 1 : 0,   // controllers put down become the tracked hands
     handSmoothing: smoothing(game.handSmoothing),   // 0..100 %, applied at once
     handSeparateRing: game.handSeparateRing === false ? 0 : 1,   // on unless turned off, applied at once
+    controllerSkeleton: game.controllerSkeleton ? 1 : 0,   // fingers guessed from the buttons; when SteamVR starts
     faceTracking: [1, 2, 4].includes(mode) ? mode : 0,
     faceProtocol: 1,
     bodyTrackers: lab.bodyTracking ? BODY_POINTS.filter((p) => points[p]).join(",") : "",

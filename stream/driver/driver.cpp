@@ -888,10 +888,13 @@ class Controller : public ITrackedDeviceServerDriver {
     sc("/input/trigger/value", &h_.trigger, VRScalarUnits_NormalizedOneSided);
     sc("/input/grip/value", &h_.grip, VRScalarUnits_NormalizedOneSided);
     b("/input/grip/touch", &h_.grip_touch);
-    // Hand skeleton (hand_pose.h): VRChat and other apps take finger curls and gestures from it.
+    // Hand skeleton (hand_pose.h): VRChat and other apps take finger curls and gestures from it, so there is always one. For
+    // a held controller it is worked out from the buttons: "estimated", or those apps believe the fingers are tracked.
+    const EVRSkeletalTrackingLevel level = hand_ ? VRSkeletalTracking_Full
+                                           : SettingInt("controllerSkeleton", 0) ? VRSkeletalTracking_Partial : VRSkeletalTracking_Estimated;
     in->CreateSkeletonComponent(c, left ? "/input/skeleton/left" : "/input/skeleton/right",
                                 left ? "/skeleton/hand/left" : "/skeleton/hand/right", "/pose/raw",
-                                hand_ ? VRSkeletalTracking_Full : VRSkeletalTracking_Partial, nullptr, 0, &h_.skeleton);
+                                level, nullptr, 0, &h_.skeleton);
     in->CreateHapticComponent(c, "/output/haptic", &h_.haptic);
     // Only now: the tracking thread (Update) uses the input components as soon as the id is set. A controller added
     // while SteamVR runs (another headset's, see Family) is activated while that thread already runs.
