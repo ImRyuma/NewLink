@@ -8,6 +8,10 @@ Protocol: [../src/nl_protocol.h](../src/nl_protocol.h).
 - `src/main.cpp`: OpenXR instance and session, swapchains, controllers, frame loop, tracking and statistics.
 - `src/xr_vendor.cpp`: the vendor extensions NewLink uses (PICO, Meta, HTC) and the controller profiles it binds
   (PICO 4, Touch Plus, Touch Pro, VIVE Focus 3, Oculus Touch). See [docs/adding-a-headset.md](../../docs/adding-a-headset.md).
+- `src/space_warp.cpp`: space warp (experimental, Quest, off by default): the PC sends every other picture, the Adreno GPU
+  measures the motion between the last two (`GL_QCOM_motion_estimation`, the head's turn taken out first) and Meta's
+  runtime makes the frames between from it (`XR_FB_space_warp`, with a constant depth). Without either extension, or when
+  the runtime refuses, the stream stays as it is.
 - `src/decoder.cpp`: one MediaCodec decoder per eye in low-latency mode, decoding into GPU buffers
   (AImageReader / AHardwareBuffer) sampled without a copy.
 - `src/net.cpp`: LAN announcement (UDP 9948) and the PC connection (TCP 9947; 9943 and 9944 before, which are ALVR's).
