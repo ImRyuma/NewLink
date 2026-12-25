@@ -255,6 +255,9 @@ module.exports = [
     assert.deepStrictEqual(c.features, ["handTracking", "eyeGaze", "picoLayerSettings", "edgeWarp", "colorModes"]);
     assert.deepStrictEqual(c.refreshRates, [72, 90]);
     assert.strictEqual(c.wifi, null);
+    const quest = Buffer.from(b);   // rates above 180 Hz are unstable: never offered
+    quest.writeUInt32LE(3, 172); quest.writeFloatLE(144, 176); quest.writeFloatLE(180, 180); quest.writeFloatLE(207, 184);
+    assert.deepStrictEqual(hc.decodeCapabilities(quest).refreshRates, [144, 180]);
     b.writeUInt32LE(5745, 208); b.writeInt32LE(-48, 212); b.writeUInt32LE(1201, 216);
     assert.deepStrictEqual(hc.decodeCapabilities(b).wifi, { mhz: 5745, rssiDbm: -48, linkMbps: 1201 });
     assert.strictEqual(hc.decodeCapabilities(b.subarray(0, 100)), null);

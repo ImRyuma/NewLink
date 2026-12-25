@@ -1090,7 +1090,7 @@ class Provider : public IServerTrackedDeviceProvider {
       const std::string m = SettingString("colorMode", "default");   // PICO Connect's names
       s.color_mode = m == "rec2020" ? nlp::kColorVivid : m == "hsv1_4" ? nlp::kColorSaturated : nlp::kColorNatural;
     }
-    s.fps = SettingInt("refreshRate", 90);
+    s.fps = std::clamp(SettingInt("refreshRate", 90), 30, 180);
     s.bitrate_kbps = SettingInt("bitrateKbps", 60000);
     s.adaptive_bitrate = SettingInt("adaptiveBitrate", 1) != 0;
     s.hevc = SettingString("codec", "hevc") != "h264";

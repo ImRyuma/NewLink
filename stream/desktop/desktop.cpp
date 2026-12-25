@@ -528,7 +528,7 @@ int main(int argc, char** argv) {
     if (k == "--host") o.host = v;
     else if (k == "--screen") o.screen = std::atoi(v.c_str());
     else if (k == "--bitrate") { o.bitrate_kbps = std::clamp(std::atoi(v.c_str()), 2000, 200000); bitrate_set = true; }
-    else if (k == "--fps") r.fps = o.fps = std::clamp(std::atoi(v.c_str()), 10, 120);
+    else if (k == "--fps") r.fps = o.fps = std::clamp(std::atoi(v.c_str()), 10, 180);
     else if (k == "--audio") o.audio = v;
     else if (k == "--mic") r.mic = o.mic = v;
     else if (k == "--parent") o.parent = DWORD(std::strtoul(v.c_str(), nullptr, 10));

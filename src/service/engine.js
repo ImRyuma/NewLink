@@ -437,6 +437,17 @@ function readHeadsetAudio(file = path.join(process.env.LOCALAPPDATA || "", "NewL
   } catch (_) { return null; }
 }
 
+/**
+ * The refresh rate the headset is asked for: the streaming tab's when the headset offers it, else the default. offered:
+ * the rates it reported (null or empty: not known yet).
+ */
+const DEFAULT_RATE = 90;
+function streamRate(wanted, offered) {
+  const hz = Math.round(Number(wanted) || 0);
+  if (hz <= 0 || hz > 180) return DEFAULT_RATE;
+  return !offered || !offered.length || offered.some((x) => Math.round(x) === hz) ? hz : DEFAULT_RATE;
+}
+
 function audioDevice(source) {
   if (typeof source !== "string" || source === "" || source === "auto") return "";
   if (source === "off") return "off";
@@ -534,5 +545,5 @@ function removeOldFingersDriver(o = {}) {
 
 module.exports = {
   writeDriverSettings, writeSession, readDriverActive, requestSteamVRQuit, parseKeyValues, driverSettingsFile, sessionFile, driverStatusFile,
-  removeOldFingersDriver, applyEngine, driverState, readDriverState, installDir, backupFile, NAME, NEWLINK_KEYS, LIVE_KEYS, LIVE_DRIVER_KEYS, newlinkStreamSettings, warpEncodeSize, newlinkAudioSettings, newlinkTrackingSettings, setStreamStopped, writeStreamLive, readHeadsetAudio,
+  removeOldFingersDriver, applyEngine, driverState, readDriverState, installDir, backupFile, NAME, NEWLINK_KEYS, LIVE_KEYS, LIVE_DRIVER_KEYS, streamRate, newlinkStreamSettings, warpEncodeSize, newlinkAudioSettings, newlinkTrackingSettings, setStreamStopped, writeStreamLive, readHeadsetAudio,
 };

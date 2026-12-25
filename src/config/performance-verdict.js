@@ -19,11 +19,12 @@
    *   "tight"   kept up alone, little room left (probable stutter in demanding games),
    *   "over"    did not keep up (stutter),
    *   "unknown" not measured (no analysis, or a size or rate beyond the tested ones).
-   * A size between two tested ones takes the larger one's result.
+   * A size between two tested ones takes the larger one's result, a rate the next higher one's.
    */
   function verdict(analysis, encodeSize, fps) {
     if (!analysis || !Array.isArray(analysis.runs)) return { level: "unknown" };
-    const runs = analysis.runs.filter((r) => r.fps === fps).sort((a, b) => a.size - b.size);
+    const rate = Math.min(...analysis.runs.map((r) => r.fps).filter((f) => f >= fps));
+    const runs = analysis.runs.filter((r) => r.fps === rate).sort((a, b) => a.size - b.size);
     const r = runs.find((x) => x.size >= encodeSize);
     if (!r) {
       // Larger than everything tested: over if even the largest failed, otherwise not known.

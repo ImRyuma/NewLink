@@ -367,7 +367,7 @@
     "game.bitrate.uhd": 150, "game.bitrate.uhdplus": 150, "game.adaptiveBitrate": true, "game.frameSync": true, "game.codec": "hevc", "game.tenBit": true,
     "game.sharpenRate": 0, "game.edgeCompression": false, "game.foveated": false, "game.saturation": 140,
     "game.foveaPreset": "balanced", "game.foveaSize": 30, "game.foveaQuality": 25,
-    "game.colorMode": "default", "game.superResolutionMode": "ngsr",
+    "game.colorMode": "default", "game.superResolutionMode": "ngsr", "engine.refreshRate": 90,
   };
 
   // Edge compression and the foveated encoder: three presets from the lightest to the sharpest, and a custom mode with
@@ -497,6 +497,17 @@
   // ------------------------------------------------------------ settings tabs
   const RES = [["smooth", 1728], ["sd", 1920], ["hd", 2208], ["ultra", 2592], ["uhd", 3120], ["uhdplus", 3480]];
 
+  // The display's refresh rate, among those the headset reported (none reported: nothing to choose from).
+  function rateRow() {
+    const rates = offeredRates();
+    if (rates.length < 2) return null;
+    const cur = chosenRate();
+    const dd = dropdown(rates.map((hz) => ({ v: String(hz), label: hz + " Hz" })), String(cur), t("app.streaming.rate"));
+    dd.addEventListener("change", () => apply({ "engine.refreshRate": Number(dd.value) }));
+    return row(t("app.streaming.rate"), t("app.streaming.rate.desc") + (cur > DEFAULT_RATE ? " " + t("app.streaming.rate.cost") : "")
+      + (cur > 120 ? " " + t("app.streaming.rate.high") : ""), dd);
+  }
+
   function renderStreaming(panel, part = "streaming") {
     const res = get("game.resolution") || "hd";
     const bkey = "game.bitrate." + res;
@@ -525,6 +536,7 @@
     // The picture as encoded and sent (stream rows, streaming tab) and what is done to it (picture rows, video tab).
     const streamRows = [
       select("game.resolution", RES.map(([id, w]) => ({ v: id, label: t("app.res." + id) + " · " + w + " px" + perfOptionNote(w) })), t("app.streaming.resolution"), t("app.streaming.resolution.desc")),
+      rateRow(),
       perfWarningRow(),
       bitrateRow,
       (() => {
@@ -1101,7 +1113,16 @@
   // The performance analysis of this PC (src/service/performance.js): what it encodes in time at each size and
   // refresh rate, without a headset, and the resolution recommended from it (src/config/performance-verdict.js).
   const PERF = window.NewLinkPerformance;
-  const PERF_FPS = 90;   // the recommendation's refresh rate: what the supported headsets stream at by default
+  // The refresh rate of the shown headset: the chosen one when it offers it, else the default (engine.js streamRate).
+  const DEFAULT_RATE = 90;
+  const offeredRates = () => [...new Set(((viewedCaps() || {}).refreshRates || []).map(Math.round))].sort((a, b) => a - b);
+  function chosenRate() {
+    const hz = Math.round(Number(get("engine.refreshRate")) || 0), offered = offeredRates();
+    return hz > 0 && (!offered.length || offered.includes(hz)) ? hz : DEFAULT_RATE;
+  }
+  const rateMeasured = () => perf.analysis.runs.some((r) => r.fps >= chosenRate());
+  // What the performance tab judges by: the chosen rate, or the default when the analysis stops below it.
+  const perfRate = () => (rateMeasured() ? chosenRate() : DEFAULT_RATE);
   let perf = null, perfProgress = null, perfError = null;
   let perfLoading = null;
   async function loadPerformance() {
@@ -1116,7 +1137,7 @@
     return perf;
   }
   // Streaming tab: how this PC handles a resolution, from the analysis (nothing before one exists).
-  const perfLevelFor = (width) => (perf && perf.analysis ? PERF.verdict(perf.analysis, perfEncodeSize(width), PERF_FPS).level : "unknown");
+  const perfLevelFor = (width) => (perf && perf.analysis ? PERF.verdict(perf.analysis, perfEncodeSize(width), perfRate()).level : "unknown");
   function perfOptionNote(width) {
     if (!perf) { loadPerformance(); return ""; }
     const level = perfLevelFor(width);
@@ -1135,12 +1156,13 @@
       if (!perf.available) return null;
       return row(t("app.perf.warn.none"), t("app.perf.warn.none.desc"), open(t("app.perf.start"), true));
     }
+    if (!rateMeasured()) return perf.available ? row(t("app.perf.warn.rate", { fps: chosenRate() }), t("app.perf.warn.rate.desc"), open(t("app.perf.again"), true)) : null;
     const res = get("game.resolution") || "hd";
     const width = (RES.find(([id]) => id === res) || RES[2])[1];
-    const v = PERF.verdict(perf.analysis, perfEncodeSize(width), PERF_FPS);
+    const v = PERF.verdict(perf.analysis, perfEncodeSize(width), perfRate());
     if (v.level !== "tight" && v.level !== "over") return null;
     const r = row(t("app.perf.warn." + v.level), t("app.perf.level." + v.level, {
-      ms: v.busyMs != null ? perfNum(v.busyMs) : "?", budget: perfNum(1000 / PERF_FPS) }), open(t("app.perf.warn.see"), false));
+      ms: v.busyMs != null ? perfNum(v.busyMs) : "?", budget: perfNum(1000 / perfRate()) }), open(t("app.perf.warn.see"), false));
     r.classList.add("diag", "diag-" + (v.level === "over" ? "error" : "warn"));
     r.querySelector(".title").prepend(perfDot(v.level));
     return r;
@@ -1231,10 +1253,10 @@
     ]));
 
     // The recommendation, and how the current resolution fares.
-    const rec = PERF.recommend(a, { fps: PERF_FPS, presets: perfPresets(), encodeSize: perfEncodeSize });
+    const rec = PERF.recommend(a, { fps: perfRate(), presets: perfPresets(), encodeSize: perfEncodeSize });
     const curRes = get("game.resolution") || "hd";
     const curWidth = (RES.find(([id]) => id === curRes) || RES[2])[1];
-    const cur = PERF.verdict(a, perfEncodeSize(curWidth), PERF_FPS);
+    const cur = PERF.verdict(a, perfEncodeSize(curWidth), perfRate());
     const recRows = [];
     if (rec) {
       const use = el("button", "btn primary", t("app.perf.apply"));
@@ -1242,15 +1264,15 @@
       use.disabled = rec.resolution === curRes || rec.verdict.level !== "ok";
       use.addEventListener("click", () => apply({ "game.resolution": rec.resolution }));
       const r = row(t("app.perf.rec", { name: t("app.res." + rec.resolution), width: rec.width }),
-        rec.verdict.level === "ok" ? t("app.perf.rec.desc", { sent: rec.encodeSize, fps: PERF_FPS }) : t("app.perf.rec.none"), use);
+        rec.verdict.level === "ok" ? t("app.perf.rec.desc", { sent: rec.encodeSize, fps: perfRate() }) : t("app.perf.rec.none"), use);
       r.querySelector(".title").prepend(perfDot(rec.verdict.level));
       recRows.push(r);
     }
     const cr = row(t("app.perf.current", { name: t("app.res." + curRes) }), t("app.perf.level." + cur.level, {
-      ms: cur.busyMs != null ? perfNum(cur.busyMs) : "?", budget: perfNum(1000 / PERF_FPS) }), null);
+      ms: cur.busyMs != null ? perfNum(cur.busyMs) : "?", budget: perfNum(1000 / perfRate()) }), null);
     cr.querySelector(".title").prepend(perfDot(cur.level));
     recRows.push(cr);
-    panel.append(group(t("app.perf.recTitle", { fps: PERF_FPS }), recRows));
+    panel.append(group(t("app.perf.recTitle", { fps: perfRate() }), recRows));
 
     // Every size and rate measured: the slowest 1 % of frames against the frame time, and the picture quality.
     const rates = [...new Set(a.runs.map((r) => r.fps))].sort((x, y) => x - y);
