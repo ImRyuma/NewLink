@@ -54,6 +54,7 @@ struct XrSupport {
   bool refresh_rate = false;          // XR_FB_display_refresh_rate
   bool local_dimming = false;         // XR_META_local_dimming: Quest Pro's mini-LED backlight zones
   bool color_space = false;           // XR_FB_color_space
+  bool battery_state = false;         // XR_EXT_interaction_profile_battery_state_display: the controllers' battery
 };
 
 // Reads the runtime's extension list: fills the support flags and appends the extensions to enable.

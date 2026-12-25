@@ -2205,6 +2205,19 @@ void App::SendStats() {
   }
   if (net_.connected()) {
     net_.Send(nlp::kStats, &s, sizeof s);
+    const DeviceState d = device_.Get();
+    nlp::Battery battery{{int8_t(d.battery_pct), -1, -1}, {int8_t(d.charging), -1, -1}};
+    for (int h = 0; xr_.battery_state && h < 2; h++) {
+      XrBatteryStateDisplayEXT level{XR_TYPE_BATTERY_STATE_DISPLAY_EXT};
+      XrInteractionProfileState profile{XR_TYPE_INTERACTION_PROFILE_STATE, &level};
+      if (XR_FAILED(xrGetCurrentInteractionProfile(session_, hand_path_[h], &profile)) ||
+          !(level.stateFlags & XR_BATTERY_STATE_DISPLAY_STATE_VALID_BIT_EXT) ||
+          (level.stateFlags & XR_BATTERY_STATE_DISPLAY_STATE_NO_BATTERY_BIT_EXT))
+        continue;
+      battery.percent[h + 1] = int8_t(std::lround(std::clamp(level.batteryLevel, 0.0f, 1.0f) * 100));
+      battery.charging[h + 1] = (level.stateFlags & XR_BATTERY_STATE_DISPLAY_STATE_CHARGING_BIT_EXT) ? 1 : 0;
+    }
+    net_.Send(nlp::kBattery, &battery, sizeof battery);
     if (s.frames_received)
       LOGI("stats: received %u, decoded %u, shown %u, replaced %u, decode %.2f ms, slack min %.2f p05 %.2f avg %.2f "
            "p95 %.2f ms, %.1f Mb/s", s.frames_received, s.frames_decoded, s.frames_shown, s.frames_replaced, s.decode_ms,

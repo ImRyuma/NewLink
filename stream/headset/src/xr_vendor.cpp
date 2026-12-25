@@ -26,6 +26,7 @@ const KnownExtension kExtensions[] = {
     {"XR_EXT_hand_tracking", nlc::kFeatHandTracking, nullptr},
     {"XR_EXT_eye_gaze_interaction", nlc::kFeatEyeGaze, nullptr},
     {"XR_EXT_performance_settings", nlc::kFeatPerformanceSettings, &XrSupport::perf_settings},
+    {XR_EXT_INTERACTION_PROFILE_BATTERY_STATE_DISPLAY_EXTENSION_NAME, 0, &XrSupport::battery_state},
     // PICO (BD / PICO)
     {"XR_BD_controller_interaction", nlc::kFeatBdController, &XrSupport::bd_controller},
     {kPicoLayerSettingsExtension, nlc::kFeatPicoLayerSettings, &XrSupport::pico_layer_settings},

@@ -192,6 +192,19 @@ void WriteDriverStatus(bool active) {
                                                       {"at", std::to_string(static_cast<long long>(std::time(nullptr)))}});
 }
 
+// A device's battery in SteamVR, set when it changes (*shown: the last one set); an unknown level shows none.
+void ShowBattery(uint32_t id, int percent, int charging, int* shown) {
+  const int now = percent < 0 || percent > 100 ? -1 : percent * 2 + (charging == 1);
+  if (id == k_unTrackedDeviceIndexInvalid || now == *shown) return;
+  *shown = now;
+  PropertyContainerHandle_t c = VRProperties()->TrackedDeviceToPropertyContainer(id);
+  if (now >= 0) {
+    VRProperties()->SetFloatProperty(c, Prop_DeviceBatteryPercentage_Float, float(percent) / 100.0f);
+    VRProperties()->SetBoolProperty(c, Prop_DeviceIsCharging_Bool, charging == 1);
+  }
+  VRProperties()->SetBoolProperty(c, Prop_DeviceProvidesBatteryStatus_Bool, now >= 0);
+}
+
 // Status icons in SteamVR's window: NewLink's own drawings (resources/icons, made by stream/tools/make_icons.py), one
 // per device state, in the set of the headset connected (IconSetFor). Each has a "_2x" twin that SteamVR picks on
 // high-DPI screens. An empty set removes them: SteamVR then shows its plain "H" or "C".
@@ -473,6 +486,8 @@ class Hmd : public ITrackedDeviceServerDriver, public IVRDisplayComponent, publi
     return p;
   }
 
+  void UpdateBattery(const nlp::Battery& b) { ShowBattery(id_, b.percent[0], b.charging[0], &battery_shown_); }
+
   void UpdatePose() {
     if (id_ == k_unTrackedDeviceIndexInvalid) return;
     VRServerDriverHost()->TrackedDevicePoseUpdated(id_, GetPose(), sizeof(DriverPose_t));
@@ -715,6 +730,7 @@ class Hmd : public ITrackedDeviceServerDriver, public IVRDisplayComponent, publi
   StreamServer* s_;
   int eye_, fps_;
   uint32_t id_ = k_unTrackedDeviceIndexInvalid;
+  int battery_shown_ = -1;   // ShowBattery
   std::atomic<bool> running_{false};
   std::atomic<uint64_t> presents_{0};   // Present calls with a frame, for FramePacer::GameKeepsUp
   std::thread vsync_;
@@ -1018,6 +1034,10 @@ class Controller : public ITrackedDeviceServerDriver {
     last_buttons_ = ~0u;   // the buttons are sent again when the controller comes back
   }
 
+  void UpdateBattery(const nlp::Battery& b) {
+    if (!hand_ && active()) ShowBattery(id_, b.percent[1 + side_], b.charging[1 + side_], &battery_shown_);
+  }
+
   void OnHaptic(VRInputComponentHandle_t h, float duration, float frequency, float amplitude) {
     if (h == h_.haptic) s_->Haptic(side_, amplitude, duration > 0 ? duration : 0.01f, frequency);
   }
@@ -1042,6 +1062,7 @@ class Controller : public ITrackedDeviceServerDriver {
   std::atomic<uint32_t> id_{k_unTrackedDeviceIndexInvalid};
   ButtonBits bits_;
   uint32_t last_buttons_ = 0;
+  int battery_shown_ = -1;   // ShowBattery
   newlink::HandJointPose hand_joints_[newlink::kTrackedHandJoints];
   struct {
     VRInputComponentHandle_t ax, ax_touch, by, by_touch, menu, stick_click, stick_touch, stick_x, stick_y, trigger_click,
@@ -1202,6 +1223,9 @@ class Provider : public IServerTrackedDeviceProvider {
     // saves its settings and its apps are told, instead of the process being killed. Checked about once a second.
     if (++quit_check_ >= 60) {
       quit_check_ = 0;
+      const nlp::Battery battery = server_->battery();
+      if (hmd_) hmd_->UpdateBattery(battery);
+      for (Controller* c : Controllers()) c->UpdateBattery(battery);
       const std::string req = NewLinkDir().empty() ? std::string() : NewLinkDir() + "steamvr-quit.request";
       const auto kv = ReadKeyValues(req);
       const auto at = kv.find("at");
