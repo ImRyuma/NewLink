@@ -37,7 +37,7 @@ const ANNOUNCE_SIZE = 76, REQUEST_SIZE = 72, CAPABILITIES_SIZE = 220, TELEMETRY_
 const FEATURES = {
   handTracking: 0, eyeGaze: 1, faceTrackingFb: 2, faceTrackingHtc: 3, bodyTrackingFb: 4, refreshRate: 5, passthroughFb: 6,
   foveationFb: 7, picoLayerSettings: 8, fbLayerSettings: 9, performanceSettings: 10, bdController: 11, touchPlus: 12,
-  bodyTrackingBd: 13, faceTrackingPico: 14, localDimming: 15, colorSpaceFb: 16,
+  bodyTrackingBd: 13, faceTrackingPico: 14, localDimming: 15, colorSpaceFb: 16, passthrough: 18,
   edgeWarp: 32, colorModes: 33, audioOut: 34, microphone: 35, sharpen: 36, saturation: 37, superResolution: 38, audioSettings: 39,
 };
 const CODECS = { h264: 1, hevc: 2, av1: 3 };   // nl_protocol.h, Codec

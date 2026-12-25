@@ -11,6 +11,7 @@
 
 #include "control.h"
 #include "keyboard.h"
+#include "menu_settings.h"
 
 struct PanelModel {
   Control::Snapshot ctl;
@@ -39,6 +40,8 @@ struct PanelModel {
   bool dimming = true;
   bool library_settings = false;   // the Library's settings screen is open (in place of its games)
   int library_page = 0;            // the Library's page of 12 games shown
+  uint64_t features = 0;           // nlc::Feature: what this headset can do
+  MenuSettings settings;           // for the Passthrough screen
 };
 
 struct PanelAction {
@@ -47,13 +50,16 @@ struct PanelAction {
               kDimming, kLaunchGame, kQuitGame, kLibrarySettings, kLibraryBack, kRenderSize, kLibBitrate,
               kLibAudio, kLibraryPage, kBigScreen, kScreenSize, kRecenter, kUsbSharing, kLinkMode, kCallAddress,
               kAddressPage, kAddressKey /* the panel's own: the keypad that enters a PC's address */,
+              kSetting /* `setting` becomes `value`, and is saved */,
               kLinkPage /* the panel's own: opens or closes the connection screen */,
+              kPassthroughPage /* the panel's own: opens or closes the Passthrough screen */,
               kKeyboard /* the panel's own: shows or hides the keyboard */, kKey } kind = kNone;
   Control::Id pc{};
   nlp::KeyPress key{};        // kKey: what goes to the PC
   int screen = 0;             // kSelectScreen: 0-based PC screen
   std::string text{};         // kCallAddress: the address
   int value = 0;              // kScreenSize: centimetres; kLibraryPage: the page; kLaunchGame: the game's id; kRenderSize: px per eye; kLibBitrate: Mb/s; kLibAudio: 1 on; kSharpen, kColor: the choice (-1: the PC's); kVolume: percent; kMic, kDimming: 1 on, 0 off; kLinkMode: nlc::Link
+  int MenuSettings::*setting = nullptr;   // kSetting
 };
 
 class Panel {
@@ -91,11 +97,12 @@ class Panel {
   void PaintKeyboard(int y);
   void PaintLibrary();
   void PaintLibrarySettings();
-  // − and + at the ends of a bar; pointing at the bar picks the value under it (one step per target).
-  void Slider(int x, int y, int w, int h, int value, int lo, int hi, int step, PanelAction::Kind kind,
+  // − and + at the ends of a bar; pointing at the bar picks the value under it (one step per target). a: its action.
+  void Slider(int x, int y, int w, int h, int value, int lo, int hi, int step, PanelAction a,
               const std::string& label, bool enabled = true);
   void PaintHome();
   void PaintLink();   // how the headset reaches the PC
+  void PaintPassthrough();   // the real room: where it shows
   void LinkButton(int x, int y, int w, int h);
   std::string PcAndLink();
   void PaintPcList();
@@ -153,6 +160,7 @@ class Panel {
   std::string signature_, painted_;
   int hover_ = -1, painted_hover_ = -2;
   bool link_open_ = false;   // the connection screen is shown
+  bool passthrough_open_ = false;   // the Passthrough screen is shown
   bool address_open_ = false;   // the keypad is shown in place of the PC list
   std::string address_;
   bool dots_ = false;   // the last paint drew the loading dots
