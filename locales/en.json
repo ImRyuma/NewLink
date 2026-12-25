@@ -94,6 +94,8 @@
   "app.tracking.face.face.desc": "Only the lower face (mouth, jaw, cheeks and tongue) is sent to PC apps such as VRCFaceTracking.",
   "app.tracking.face.both.desc": "Face and eyes: the full expression, with gaze.",
   "app.tracking.face.restart": "Applies at once, also during a game. VRCFaceTracking reads the mode when it starts: restart it after changing the mode.",
+  "app.tracking.controllers.fingers": "Fingers from the controllers",
+  "app.tracking.controllers.fingers.desc": "Sends games finger positions guessed from the buttons and triggers you touch. Off: VRChat and others do not take a held controller for tracked fingers. Turn it on for a game whose hands stay still. Applies when SteamVR starts.",
   "app.tracking.hands.title": "Hands and controllers",
   "app.tracking.hands": "Hand tracking",
   "app.tracking.hands.newlink.desc": "Put the controllers down and your hands appear in SteamVR, with their fingers; pick them up and the controllers come back. A pinch is the trigger, a fist the grip. Switching it on applies the next time SteamVR starts, switching it off at once.",

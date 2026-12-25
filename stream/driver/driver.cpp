@@ -888,8 +888,9 @@ class Controller : public ITrackedDeviceServerDriver {
     sc("/input/trigger/value", &h_.trigger, VRScalarUnits_NormalizedOneSided);
     sc("/input/grip/value", &h_.grip, VRScalarUnits_NormalizedOneSided);
     b("/input/grip/touch", &h_.grip_touch);
-    // Hand skeleton (hand_pose.h): VRChat and other apps take finger curls and gestures from it.
-    in->CreateSkeletonComponent(c, left ? "/input/skeleton/left" : "/input/skeleton/right",
+    // Hand skeleton (hand_pose.h): VRChat and other apps take finger curls and gestures from it. For a held controller it is
+    // only worked out from the buttons, yet those apps then believe the fingers are tracked: the user's choice.
+    if (hand_ || SettingInt("controllerSkeleton", 0)) in->CreateSkeletonComponent(c, left ? "/input/skeleton/left" : "/input/skeleton/right",
                                 left ? "/skeleton/hand/left" : "/skeleton/hand/right", "/pose/raw",
                                 hand_ ? VRSkeletalTracking_Full : VRSkeletalTracking_Partial, nullptr, 0, &h_.skeleton);
     in->CreateHapticComponent(c, "/output/haptic", &h_.haptic);
