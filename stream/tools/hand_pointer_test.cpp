@@ -1,5 +1,7 @@
-// Checks how a bare hand points and pinches in the headset app's menus (stream/headset/src/hand_pointer.h).
+// Checks how a bare hand points and pinches in the headset app's menus (stream/headset/src/hand_pointer.h), and the size
+// of the desktop's virtual screen (menu_settings.h).
 #include "../headset/src/hand_pointer.h"
+#include "../headset/src/menu_settings.h"
 
 #include <cstdio>
 
@@ -39,6 +41,16 @@ int main() {
       j[XR_HAND_JOINT_INDEX_TIP_EXT] = world(hx, hy + 0.012f, hz - 0.05f);
       Near("pinch", PointWithHand(head, j, right).pinch, 1, 1e-6f);
     }
+  }
+  const struct { int cm, w, h; float wide, high; } screens[] = {
+      {220, 1920, 1080, 2.2f, 1.2375f}, {220, 1920, 1200, 2.2f, 1.375f}, {220, 1280, 1024, 2.2f, 1.76f},
+      {220, 3440, 1440, 2.2f, 0.9209f}, {220, 480, 1920, 0.3094f, 1.2375f}, {400, 480, 1920, 0.5625f, 2.25f},
+      {220, 1080, 1920, 0.6961f, 1.2375f}, {220, 0, 0, 2.2f, 1.2375f}};
+  for (const auto& s : screens) {
+    float w = 0, h = 0;
+    DesktopMeters(s.cm, s.w, s.h, &w, &h);
+    Near("screen width", w, s.wide, 1e-3f);
+    Near("screen height", h, s.high, 1e-3f);
   }
   return failed ? 1 : 0;
 }
