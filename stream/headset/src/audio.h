@@ -4,6 +4,7 @@
 #include <aaudio/AAudio.h>
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -33,6 +34,7 @@ class AudioOut {
   size_t read_ = 0, size_ = 0;  // in frames
   bool playing_ = false;        // false while refilling after an underrun
   std::atomic<bool> restart_{false};
+  std::chrono::steady_clock::time_point retry_at_{};   // Push: no new attempt before this
   // Start and Stop come from the render thread, the restart after a lost device from the network thread (Push).
   std::recursive_mutex life_mu_;
   bool wanted_ = false;   // started and not stopped since: only then is it restarted (life_mu_)
@@ -47,9 +49,12 @@ class Microphone {
   bool Start(BlockFn fn, bool voice);
   void Stop();
   bool running() const { return stream_ != nullptr; }
+  // Its device went away (headphones plugged or unplugged): stop it, then start it again.
+  bool lost() const { return lost_; }
 
  private:
   static aaudio_data_callback_result_t OnData(AAudioStream*, void* user, void* data, int32_t frames);
+  static void OnError(AAudioStream*, void* user, aaudio_result_t error);
   void SendLoop();
   AAudioStream* stream_ = nullptr;
   BlockFn fn_;
@@ -58,5 +63,5 @@ class Microphone {
   std::condition_variable cv_;
   std::deque<std::vector<int16_t>> queue_;  // blocks waiting for the sender thread (the callback must not block)
   std::thread sender_;
-  std::atomic<bool> run_{false};
+  std::atomic<bool> run_{false}, lost_{false};
 };

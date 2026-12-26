@@ -635,6 +635,7 @@ void WindowApp::UpdateMicrophone() {
     if (mic_.running()) { mic_.Stop(); LOGI("microphone stopped"); }
     return;
   }
+  if (mic_.lost()) mic_.Stop();   // its device went away: reopened just below
   const int64_t now = NowNs();
   if (mic_.running() || now - mic_tried_ns_ < 1000000000) return;   // a refusal or a failure: again in a second
   mic_tried_ns_ = now;
