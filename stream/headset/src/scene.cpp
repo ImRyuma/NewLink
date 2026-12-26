@@ -264,6 +264,14 @@ GLuint LoadTexture(AAssetManager* assets, const std::string& name, float aniso) 
 }  // namespace
 
 bool Scene::LoadControllers(AAssetManager* assets, const char* profile) {
+  const GLuint shared = mesh_[0].tex == mesh_[1].tex ? mesh_[1].tex : 0;   // both sides may have one texture
+  for (Mesh& m : mesh_) {   // other controllers' models, or none yet (0 is ignored)
+    glDeleteVertexArrays(1, &m.vao);
+    glDeleteBuffers(1, &m.vbo);
+    glDeleteBuffers(1, &m.ibo);
+    if (m.tex != shared || &m == mesh_) glDeleteTextures(1, &m.tex);
+    m = Mesh{};
+  }
   for (int side = 0; side < 2; side++) {
     const std::string base = std::string("controllers/") + profile + (side ? "_right" : "_left");
     const uint8_t* d = nullptr;

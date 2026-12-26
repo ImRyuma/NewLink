@@ -90,6 +90,12 @@ const char* ControllerModel(std::string m) {
   }
   return has("ultra") ? "pico-4u" : "pico-4";
 }
+// The controllers in use, when the runtime names them: a Quest 3 takes Touch Pro too. Null: the headset's usual ones.
+const char* ControllerModelOfProfile(const std::string& profile) {
+  if (profile == "/interaction_profiles/facebook/touch_controller_pro") return "meta-quest-touch-pro";
+  if (profile == "/interaction_profiles/meta/touch_controller_plus") return "meta-quest-touch-plus";
+  return nullptr;
+}
 void PutPose(float* out, const XrPosef& p) {
   out[0] = p.orientation.x; out[1] = p.orientation.y; out[2] = p.orientation.z; out[3] = p.orientation.w;
   out[4] = p.position.x; out[5] = p.position.y; out[6] = p.position.z;
@@ -349,6 +355,7 @@ class App {
   bool CreateSwapchains(int w, int h);
   void DestroySwapchains();
   void PollXrEvents();
+  void FollowControllerModel();
   void Frame();
   void ApplyPendingConfig();
   void UpdateVideoPair();
@@ -510,6 +517,7 @@ class App {
   Swapchain swapchains_[2];
   // Controllers
   XrActionSet action_set_ = XR_NULL_HANDLE;
+  std::string controller_look_;   // the models drawn (Scene::LoadControllers)
   XrPath hand_path_[2] = {};
   XrAction a_grip_pose_ = XR_NULL_HANDLE, a_aim_pose_ = XR_NULL_HANDLE, a_trigger_ = XR_NULL_HANDLE,
            a_squeeze_ = XR_NULL_HANDLE, a_stick_ = XR_NULL_HANDLE, a_stick_click_ = XR_NULL_HANDLE,
@@ -2235,6 +2243,24 @@ void App::SendStats() {
   }
 }
 
+// The runtime names the controllers once they are used, and again when others are paired.
+void App::FollowControllerModel() {
+  for (int h = 0; h < 2; h++) {
+    XrInteractionProfileState s{XR_TYPE_INTERACTION_PROFILE_STATE};
+    char path[XR_MAX_PATH_LENGTH] = "";
+    uint32_t n = 0;
+    if (XR_FAILED(xrGetCurrentInteractionProfile(session_, hand_path_[h], &s)) || s.interactionProfile == XR_NULL_PATH ||
+        XR_FAILED(xrPathToString(instance_, s.interactionProfile, sizeof path, &n, path)))
+      continue;
+    LOGI("%s controller: %s", h ? "right" : "left", path);
+    // shortcut: one model for both hands, the left one's first; per hand if someone plays with a mixed pair.
+    const char* look = ControllerModelOfProfile(path);
+    if (!look) continue;
+    if (controller_look_ != look && scene_.LoadControllers(app_->activity->assetManager, look)) controller_look_ = look;
+    return;
+  }
+}
+
 void App::PollXrEvents() {
   XrEventDataBuffer ev{XR_TYPE_EVENT_DATA_BUFFER};
   while (xrPollEvent(instance_, &ev) == XR_SUCCESS) {
@@ -2274,6 +2300,8 @@ void App::PollXrEvents() {
       } else if (state_ == XR_SESSION_STATE_EXITING || state_ == XR_SESSION_STATE_LOSS_PENDING) {
         quit_ = true;
       }
+    } else if (ev.type == XR_TYPE_EVENT_DATA_INTERACTION_PROFILE_CHANGED) {
+      FollowControllerModel();
     } else if (ev.type == XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING) {
       quit_ = true;
     }
@@ -2685,6 +2713,7 @@ bool App::Init() {
   panel_ok_ = scene_.Init() && panel_.Init(env_, app_->activity->clazz) && MakeSwapchain(panel_sc_, Panel::kWidth, Panel::kHeight);
   if (!panel_ok_) LOGE("panel unavailable");
   const char* look = ControllerModel(device_name_);
+  if (look) controller_look_ = look;
   LOGI("controller models: %s", look && scene_.LoadControllers(app_->activity->assetManager, look) ? look : "none");
   const std::string files = app_->activity->internalDataPath ? app_->activity->internalDataPath : ".";
   menu_settings_path_ = files + "/menu-settings.txt";
