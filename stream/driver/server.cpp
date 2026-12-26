@@ -1855,13 +1855,15 @@ bool StreamServer::SubmitFrame(const FrameLayer* layers, int count, const Tracke
 }
 
 void StreamServer::ApplyPendingResize() {
+  // Jobs only come from SubmitFrame (this thread): once both encoders are idle, none starts until the rebuild is done.
+  // An encoder that cannot keep up is never idle between two frames, so it is waited for (without gpu_mu_, which it needs).
+  const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
+  for (auto& p : eye_) {
+    std::unique_lock<std::mutex> l(p.mu);
+    if (!p.cv.wait_until(l, until, [&] { return !p.encoding && !p.has_job; })) return;   // the next frame tries again
+  }
   {
     std::lock_guard<std::mutex> g(gpu_mu_);
-    // Jobs only come from SubmitFrame (this thread): once both encoders are idle, none starts until the rebuild is done.
-    for (auto& p : eye_) {
-      std::lock_guard<std::mutex> l(p.mu);
-      if (p.encoding || p.has_job) return;   // the next frame tries again
-    }
     s_.encode_size = pending_encode_size_;
     s_.warp_edge_pct = pending_warp_edge_pct_;
     for (auto& p : eye_) {
@@ -2036,6 +2038,7 @@ void StreamServer::EncoderThread(int e) {
     // Last: ApplyPendingResize frees p.enc once the encoder is idle, and the statistics above read it.
     std::lock_guard<std::mutex> l(p.mu);
     p.encoding = false;
+    p.cv.notify_all();
   }
 }
 
