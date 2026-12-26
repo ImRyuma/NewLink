@@ -406,6 +406,8 @@ class App {
   void SendInfoIfChanged(const XrView* views, const XrFrameState& fs);
   void OnMessage(uint8_t type, const uint8_t* data, size_t size);
   void SendStats();
+  void ReadControllerBatteries();   // once a second
+  struct ControllerBattery { int percent = -1, charging = -1; } controller_battery_[2];   // -1: unknown
   void UpdateAudio();
   // The stream connection (Net): opened when the user picks SteamVR or the desktop on the home screen, so that a
   // running SteamVR does not take the headset over as soon as the app starts; closed again when the desktop is left.
@@ -514,7 +516,8 @@ class App {
   XrAction a_grip_pose_ = XR_NULL_HANDLE, a_aim_pose_ = XR_NULL_HANDLE, a_trigger_ = XR_NULL_HANDLE,
            a_squeeze_ = XR_NULL_HANDLE, a_stick_ = XR_NULL_HANDLE, a_stick_click_ = XR_NULL_HANDLE,
            a_stick_touch_ = XR_NULL_HANDLE, a_trigger_touch_ = XR_NULL_HANDLE, a_btn_a_ = XR_NULL_HANDLE,
-           a_btn_b_ = XR_NULL_HANDLE, a_menu_ = XR_NULL_HANDLE, a_haptic_ = XR_NULL_HANDLE;
+           a_btn_b_ = XR_NULL_HANDLE, a_menu_ = XR_NULL_HANDLE, a_haptic_ = XR_NULL_HANDLE,
+           a_battery_ = XR_NULL_HANDLE;   // PICO
   XrSpace grip_space_[2] = {}, aim_space_[2] = {};
   // Eye gaze (XR_EXT_eye_gaze_interaction), for the foveated encoding: sent while the PC asks (kTrackGaze). Kept in an
   // action set of its own, made only when the last stream asked for the gaze (GazeFile): the controllers' set stays
@@ -894,8 +897,9 @@ void App::InitActions() {
   make(&a_btn_b_, "button_b", XR_ACTION_TYPE_BOOLEAN_INPUT);
   make(&a_menu_, "menu", XR_ACTION_TYPE_BOOLEAN_INPUT);
   make(&a_haptic_, "haptic", XR_ACTION_TYPE_VIBRATION_OUTPUT);
+  if (xr_.bd_controller && !xr_.battery_state) make(&a_battery_, "battery", XR_ACTION_TYPE_FLOAT_INPUT);
 
-  auto suggest = [&](const char* profile, bool menu_right) {
+  auto suggest = [&](const char* profile, bool menu_right, bool battery) {
     std::vector<XrActionSuggestedBinding> b;
     auto add = [&](XrAction a, const char* path) {
       XrPath p;
@@ -917,6 +921,9 @@ void App::InitActions() {
       if (left || menu_right) add(a_menu_, (u + "/input/menu/click").c_str());
       add(a_haptic_, (u + "/output/haptic").c_str());
     }
+    const size_t without_battery = b.size();
+    if (battery && a_battery_)   // in PICO's own SDK, not in the Khronos registry
+      for (const char* path : {"/user/hand/left/input/battery/value", "/user/hand/right/input/battery/value"}) add(a_battery_, path);
     XrPath pp;
     xrStringToPath(instance_, profile, &pp);
     XrInteractionProfileSuggestedBinding sb{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
@@ -924,9 +931,14 @@ void App::InitActions() {
     sb.countSuggestedBindings = uint32_t(b.size());
     sb.suggestedBindings = b.data();
     XrResult r = xrSuggestInteractionProfileBindings(instance_, &sb);
+    if (XR_FAILED(r) && b.size() > without_battery) {   // never without the buttons because of it
+      LOGE("bindings for %s: %d with the battery, tried without", profile, int(r));
+      sb.countSuggestedBindings = uint32_t(without_battery);
+      r = xrSuggestInteractionProfileBindings(instance_, &sb);
+    }
     LOGI("bindings for %s: %d", profile, int(r));
   };
-  for (const auto& p : nlv::ControllerProfiles(xr_)) suggest(p.path, p.menu_right);
+  for (const auto& p : nlv::ControllerProfiles(xr_)) suggest(p.path, p.menu_right, p.battery);
   const bool gaze_wanted = has_eye_gaze_ && access(GazeFile().c_str(), F_OK) == 0;
   LOGI("eye gaze action: %s", gaze_wanted ? "made (foveated encoder)" : has_eye_gaze_ ? "not made (foveated encoder off)" : "unavailable");
   XrActionSetCreateInfo gsi{XR_TYPE_ACTION_SET_CREATE_INFO};
@@ -2145,6 +2157,31 @@ void App::UpdateAudio() {
   }
 }
 
+// The standard extension where the runtime has it, else PICO's battery input. A controller that sleeps or gives way to a
+// bare hand keeps its last level.
+void App::ReadControllerBatteries() {
+  for (int h = 0; h < 2; h++) {
+    ControllerBattery now = controller_battery_[h];
+    XrBatteryStateDisplayEXT level{XR_TYPE_BATTERY_STATE_DISPLAY_EXT};
+    XrInteractionProfileState profile{XR_TYPE_INTERACTION_PROFILE_STATE, &level};
+    XrActionStateGetInfo gi{XR_TYPE_ACTION_STATE_GET_INFO, nullptr, a_battery_, hand_path_[h]};
+    XrActionStateFloat input{XR_TYPE_ACTION_STATE_FLOAT};
+    if (xr_.battery_state) {
+      if (XR_SUCCEEDED(xrGetCurrentInteractionProfile(session_, hand_path_[h], &profile)) &&
+          (level.stateFlags & XR_BATTERY_STATE_DISPLAY_STATE_VALID_BIT_EXT) &&
+          !(level.stateFlags & XR_BATTERY_STATE_DISPLAY_STATE_NO_BATTERY_BIT_EXT))
+        now = {int(std::lround(std::clamp(level.batteryLevel, 0.0f, 1.0f) * 100)),
+               (level.stateFlags & XR_BATTERY_STATE_DISPLAY_STATE_CHARGING_BIT_EXT) ? 1 : 0};
+    } else if (a_battery_ && XR_SUCCEEDED(xrGetActionStateFloat(session_, &gi, &input)) && input.isActive &&
+               nlv::PicoBatteryPercent(input.currentState) >= 0) {
+      now.percent = nlv::PicoBatteryPercent(input.currentState);
+    }
+    if (now.percent != controller_battery_[h].percent)
+      LOGI("%s controller battery: %d%% (raw %.2f)", h ? "right" : "left", now.percent, input.currentState);
+    controller_battery_[h] = now;
+  }
+}
+
 void App::SendStats() {
   int64_t now = NowNs();
   if (now - last_stats_ns_ < 1000000000) return;
@@ -2203,8 +2240,16 @@ void App::SendStats() {
     t.frames_replaced = s.frames_replaced;
     control_.SendTelemetry(t, true);
   }
+  ReadControllerBatteries();
   if (net_.connected()) {
     net_.Send(nlp::kStats, &s, sizeof s);
+    const DeviceState d = device_.Get();
+    nlp::Battery battery{{int8_t(d.battery_pct), -1, -1}, {int8_t(d.charging), -1, -1}};
+    for (int h = 0; h < 2; h++) {
+      battery.percent[h + 1] = int8_t(controller_battery_[h].percent);
+      battery.charging[h + 1] = int8_t(controller_battery_[h].charging);
+    }
+    net_.Send(nlp::kBattery, &battery, sizeof battery);
     if (s.frames_received)
       LOGI("stats: received %u, decoded %u, shown %u, replaced %u, decode %.2f ms, slack min %.2f p05 %.2f avg %.2f "
            "p95 %.2f ms, %.1f Mb/s", s.frames_received, s.frames_decoded, s.frames_shown, s.frames_replaced, s.decode_ms,

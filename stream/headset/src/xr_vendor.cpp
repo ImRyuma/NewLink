@@ -26,6 +26,7 @@ const KnownExtension kExtensions[] = {
     {"XR_EXT_hand_tracking", nlc::kFeatHandTracking, nullptr},
     {"XR_EXT_eye_gaze_interaction", nlc::kFeatEyeGaze, nullptr},
     {"XR_EXT_performance_settings", nlc::kFeatPerformanceSettings, &XrSupport::perf_settings},
+    {XR_EXT_INTERACTION_PROFILE_BATTERY_STATE_DISPLAY_EXTENSION_NAME, 0, &XrSupport::battery_state},
     // PICO (BD / PICO)
     {"XR_BD_controller_interaction", nlc::kFeatBdController, &XrSupport::bd_controller},
     {kPicoLayerSettingsExtension, nlc::kFeatPicoLayerSettings, &XrSupport::pico_layer_settings},
@@ -103,11 +104,11 @@ XrSupport PickExtensions(const std::vector<XrExtensionProperties>& exts, std::ve
 
 std::vector<ControllerProfile> ControllerProfiles(const XrSupport& s) {
   std::vector<ControllerProfile> p;
-  if (s.bd_controller) p.push_back({"/interaction_profiles/bytedance/pico4_controller", true});
-  if (s.touch_plus) p.push_back({"/interaction_profiles/meta/touch_controller_plus", false});
-  if (s.touch_pro) p.push_back({"/interaction_profiles/facebook/touch_controller_pro", false});
-  if (s.focus3_controller) p.push_back({"/interaction_profiles/htc/vive_focus3_controller", false});
-  p.push_back({"/interaction_profiles/oculus/touch_controller", false});
+  if (s.bd_controller) p.push_back({"/interaction_profiles/bytedance/pico4_controller", true, true});
+  if (s.touch_plus) p.push_back({"/interaction_profiles/meta/touch_controller_plus", false, false});
+  if (s.touch_pro) p.push_back({"/interaction_profiles/facebook/touch_controller_pro", false, false});
+  if (s.focus3_controller) p.push_back({"/interaction_profiles/htc/vive_focus3_controller", false, false});
+  p.push_back({"/interaction_profiles/oculus/touch_controller", false, false});
   return p;
 }
 
