@@ -99,6 +99,12 @@ XrSupport PickExtensions(const std::vector<XrExtensionProperties>& exts, std::ve
         enable->push_back(k.name);
       }
     }
+  // PICO, Android XR and Quest 1 runtimes list it too, but a PICO 4 Pro takes the frames and shows a broken picture. Only
+  // Quest 2 and later name these controllers.
+  if (!s.touch_plus) {
+    s.space_warp = false;
+    s.features &= ~nlc::kFeatSpaceWarp;
+  }
   return s;
 }
 
