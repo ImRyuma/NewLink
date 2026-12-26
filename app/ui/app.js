@@ -537,7 +537,7 @@
         r.querySelector("input").checked = get("game.frameSync") !== false;   // on unless turned off
         return r;
       })(),
-      // Only for headsets that report it (Quest).
+      // Only for headsets that report it: a Snapdragon that measures motion.
       caps && (caps.features || []).includes("spaceWarp") ? (() => {
         const r = toggle("game.spaceWarp", t("app.streaming.spaceWarp"), t("app.streaming.spaceWarp.desc"));
         r.querySelector(".title").appendChild(el("span", "badge", t("app.streaming.spaceWarp.badge")));

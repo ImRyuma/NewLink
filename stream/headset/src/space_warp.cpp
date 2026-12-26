@@ -68,6 +68,7 @@ uniform mat3 before;
 uniform vec2 px;       // size of a pixel of the compared pictures in uv
 uniform vec2 block;    // size of a search block in uv
 uniform float scale;   // nlw::MotionScale
+uniform bool own;      // for NewLink's own grid: only what moved in the game, and which way it goes on
 in vec2 uv;
 out vec4 motion;
 
@@ -93,13 +94,18 @@ void main() {
   // Kept only where it explains the picture at least as well as no motion (a cut, a snap turn), and where the previous
   // picture had something to compare.
   float moved = 0.0, still = 0.0;
-  for (int i = 0; i < 4; i++) {
-    vec2 o = vec2(i < 2 ? -2.0 : 2.0, (i & 1) == 0 ? -2.0 : 2.0) * px;
+  for (int i = 0; i < 16; i++) {   // over the block and a little around
+    vec2 o = (vec2(float(i & 3), float(i >> 2)) * 3.0 - 4.5) * px;
     float c = texture(now, uv + o).r;
     moved += abs(c - texture(aligned, uv + v + o).r);
     still += abs(c - texture(aligned, uv + o).r);
   }
-  if (moved > still + 0.02 || p.z <= 0.0 || any(greaterThan(abs(p.xy), vec2(p.z)))) v = vec2(0.0);
+  // Drawing a still menu slightly off at every other frame would show: there, motion has to explain the picture better.
+  if (moved > still + (own ? -0.08 : 0.08) || p.z <= 0.0 || any(greaterThan(abs(p.xy), vec2(p.z)))) v = vec2(0.0);
+  if (own) {
+    motion = vec4(-v * scale * 2.0, 0.0, 0.0);
+    return;
+  }
   p = before * vec3(at + v * scale * 2.0, 1.0);
   motion = vec4(p.z > 0.0 ? at - p.xy / p.z : vec2(0.0), 0.0, 0.0);
 })";
@@ -204,6 +210,20 @@ bool SpaceWarp::Init(XrSession session) {
   glSamplerParameteri(sampler_, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
   aligned_ = Texture(GL_R8, luma_w_, luma_h_);
   vectors_ = Texture(GL_RGBA16F, luma_w_ / block_x_, luma_h_ / block_y_);
+  if (own_) {
+    width_ = luma_w_ / block_x_;
+    height_ = luma_h_ / block_y_;
+    for (Eye& e : eye_) {
+      for (GLuint& t : e.luma) t = Texture(GL_R8, luma_w_, luma_h_);
+      e.moves = Texture(GL_RGBA16F, width_, height_);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    }
+    LOGI("space warp: made by NewLink, moves %dx%d, measured on %dx%d pictures", width_, height_, luma_w_, luma_h_);
+    return true;
+  }
   uint32_t n = 0;
   xrEnumerateSwapchainFormats(session, 0, &n, nullptr);
   std::vector<int64_t> formats(n);
@@ -267,51 +287,78 @@ void SpaceWarp::Update(XrSession session, int eye, GLuint picture, const nlw::Pi
   glUniform2fv(glGetUniformLocation(luma_program_, "px"), 1, px);
   DrawTo(e.luma[e.now], luma_w_, luma_h_);
 
-  uint32_t mi = 0, di = 0;
-  if (e.pictures == 2) {
-    const nlw::Mat3 before = nlw::PreviousFromCurrent(view, last);
-    glUseProgram(align_program_);
-    Use(align_program_, 0, "tex", e.luma[e.now ^ 1]);
-    glUniformMatrix3fv(glGetUniformLocation(align_program_, "before"), 1, GL_FALSE, before.data());
-    DrawTo(aligned_, luma_w_, luma_h_);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
-    // From the current picture to the previous one: a vector per block of the current picture, where it is needed.
-    estimate_(e.luma[e.now], aligned_, vectors_);
-
-    if (!Acquire(e.motion.handle, &mi) || !Acquire(e.depth.handle, &di)) {
-      Fail("its swapchains gave no image");
-    } else {
-      glUseProgram(motion_program_);
-      Use(motion_program_, 0, "vectors", vectors_);
-      Use(motion_program_, 1, "now", e.luma[e.now]);
-      Use(motion_program_, 2, "aligned", aligned_);
-      glUniformMatrix3fv(glGetUniformLocation(motion_program_, "before"), 1, GL_FALSE, before.data());
-      glUniform2fv(glGetUniformLocation(motion_program_, "px"), 1, px);
-      glUniform2f(glGetUniformLocation(motion_program_, "block"), px[0] * float(block_x_), px[1] * float(block_y_));
-      glUniform1f(glGetUniformLocation(motion_program_, "scale"), nlw::MotionScale(gap, frame_ns));
-      glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, e.depth.images[di].image, 0);
-      glClearDepthf(1.0f - kNear / kDistance);   // depth of kDistance between kNear and infinity
-      glClear(GL_DEPTH_BUFFER_BIT);
-      glClearDepthf(1);
-      DrawTo(e.motion.images[mi].image, width_, height_);
-      if (!checked_) {
-        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) Fail("incomplete framebuffer");
-        if (const GLenum err = glGetError()) Fail(("OpenGL error " + std::to_string(err)).c_str());
-        checked_ = true;
-      }
-      glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
-      Release(e.motion.handle);
-      Release(e.depth.handle);
-    }
+  e.pending = e.pictures == 2;
+  if (e.pending) {
+    e.before = nlw::PreviousFromCurrent(view, last);
+    e.scale = nlw::MotionScale(gap, frame_ns);
   }
+  Restore();
+  if (!own_ || eye == 0) Measure(eye);
+}
+
+void SpaceWarp::Restore() {
   for (GLuint u = 0; u < 3; u++) glBindSampler(u, 0);
   glActiveTexture(GL_TEXTURE0);
   glBindFramebuffer(GL_FRAMEBUFFER, 0);
 }
 
+void SpaceWarp::Measure(int eye) {
+  Eye& e = eye_[eye];
+  if (!usable() || !e.pending) return;
+  e.pending = false;
+  glBindVertexArray(vao_);
+  glBindFramebuffer(GL_FRAMEBUFFER, fbo_);
+  for (GLuint u = 0; u < 3; u++) glBindSampler(u, sampler_);
+  const float px[2] = {1.0f / float(luma_w_), 1.0f / float(luma_h_)};
+  glUseProgram(align_program_);
+  Use(align_program_, 0, "tex", e.luma[e.now ^ 1]);
+  glUniformMatrix3fv(glGetUniformLocation(align_program_, "before"), 1, GL_FALSE, e.before.data());
+  DrawTo(aligned_, luma_w_, luma_h_);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+  // From the current picture to the previous one: a vector per block of the current picture, where it is needed.
+  estimate_(e.luma[e.now], aligned_, vectors_);
+
+  uint32_t mi = 0, di = 0;
+  if (!own_ && (!Acquire(e.motion.handle, &mi) || !Acquire(e.depth.handle, &di))) {
+    Fail("its swapchains gave no image");
+    return Restore();
+  }
+  glUseProgram(motion_program_);
+  Use(motion_program_, 0, "vectors", vectors_);
+  Use(motion_program_, 1, "now", e.luma[e.now]);
+  Use(motion_program_, 2, "aligned", aligned_);
+  glUniformMatrix3fv(glGetUniformLocation(motion_program_, "before"), 1, GL_FALSE, e.before.data());
+  glUniform2fv(glGetUniformLocation(motion_program_, "px"), 1, px);
+  glUniform2f(glGetUniformLocation(motion_program_, "block"), px[0] * float(block_x_), px[1] * float(block_y_));
+  glUniform1f(glGetUniformLocation(motion_program_, "scale"), e.scale);
+  glUniform1i(glGetUniformLocation(motion_program_, "own"), own_);
+  if (!own_) {
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, e.depth.images[di].image, 0);
+    glClearDepthf(1.0f - kNear / kDistance);   // depth of kDistance between kNear and infinity
+    glClear(GL_DEPTH_BUFFER_BIT);
+    glClearDepthf(1);
+  }
+  DrawTo(own_ ? e.moves : e.motion.images[mi].image, width_, height_);
+  if (!checked_) {
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) Fail("incomplete framebuffer");
+    if (const GLenum err = glGetError()) Fail(("OpenGL error " + std::to_string(err)).c_str());
+    checked_ = true;
+  }
+  if (!own_) {
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
+    Release(e.motion.handle);
+    Release(e.depth.handle);
+  }
+  Restore();
+}
+
+GLuint SpaceWarp::Moves(int eye) const {
+  return own_ && usable() && eye_[eye].pictures == 2 && !eye_[eye].pending ? eye_[eye].moves : 0;
+}
+
 const XrCompositionLayerSpaceWarpInfoFB* SpaceWarp::Info(int eye, bool repeated) {
   // Both eyes or none.
-  if (!usable() || eye_[0].pictures < 2 || eye_[1].pictures < 2) return nullptr;
+  if (own_ || !usable() || eye_[0].pictures < 2 || eye_[1].pictures < 2) return nullptr;
   Eye& e = eye_[eye];
   e.info.layerFlags = repeated ? XR_COMPOSITION_LAYER_SPACE_WARP_INFO_FRAME_SKIP_BIT_FB : 0;
   return &e.info;

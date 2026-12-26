@@ -115,6 +115,8 @@ bool HasMicPermission(JNIEnv* env, jobject activity) { return HasPermission(env,
 // (its slope is continuous), so a 64 x 64 grid stays within a tenth of a pixel of it. grid = 0: one triangle.
 const char* kVs = R"(#version 300 es
 uniform int grid;
+uniform highp sampler2D moves;   // space_warp.h: this picture is shown again, moved on
+uniform highp float ahead;       // 0: not moved
 uniform highp vec4 warp;
 uniform highp vec3 fovea;
 out highp vec2 uv;
@@ -145,6 +147,8 @@ void main() {
   uv = vec2(p.x, 1.0 - p.y);   // picture row 0 is the top, GL's y = 0 is the bottom
   at = grid == 0 ? uv : Warp(uv);
   gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+  if (ahead > 0.0 && all(greaterThan(p, vec2(0.0))) && all(lessThan(p, vec2(1.0))))   // the border stays: no gap
+    gl_Position.xy += texture(moves, p).xy * ahead;
 })";
 // The decoded picture holds sRGB-encoded values and the swapchain is sRGB: decode to linear, the GPU re-encodes.
 //
@@ -310,7 +314,7 @@ void main() {
   color = vec4(l, 1.0);
 })";
 
-constexpr int kWarpGrid = 64;   // quads per side when edge compression is undone (kVs)
+constexpr int kWarpGrid = 64;   // quads per side when edge compression is undone or a picture moves on (kVs)
 
 struct Swapchain {
   XrSwapchain handle = XR_NULL_HANDLE;
@@ -506,14 +510,14 @@ class App {
   bool have_last_head_ = false;
   PFN_xrRequestDisplayRefreshRateFB xrRequestDisplayRefreshRateFB_ = nullptr;
   PFN_xrGetDisplayRefreshRateFB xrGetDisplayRefreshRateFB_ = nullptr;
-  // Space warp: the PC sends every other picture, the runtime makes the ones between (kSpaceWarp, space_warp.h).
+  // Space warp: the PC sends every other picture, the headset makes the ones between (kSpaceWarp, space_warp.h).
   SpaceWarp space_warp_;
   std::atomic<bool> space_warp_asked_{false};
   bool SpaceWarpOn() const {
-    return space_warp_asked_ && video_ready_ && cfg_.mode == nlp::kModeVr && xr_.space_warp && xrGetDisplayRefreshRateFB_ &&
-           space_warp_.usable();
+    return space_warp_asked_ && video_ready_ && cfg_.mode == nlp::kModeVr && space_warp_.usable();
   }
   uint32_t warp_shown_[2] = {};   // frame number of the picture each eye last gave to space_warp_
+  int warp_again_[2] = {};        // times it was shown again since
   uint32_t warp_frames_ = 0, warp_repeats_ = 0, loops_ = 0;   // statistics, per second
   void SetColorSpace();
   int64_t swapchain_format_ = 0;
@@ -839,11 +843,22 @@ bool App::InitXr() {
   }
   if (xr_.space_warp) {
     space_warp_.SetSize(warp_props.recommendedMotionVectorImageRectWidth, warp_props.recommendedMotionVectorImageRectHeight);
-    const bool motion = space_warp_.FindMotionEstimation();
-    LOGI("space warp: vectors %ux%u, motion estimation %s", warp_props.recommendedMotionVectorImageRectWidth,
-         warp_props.recommendedMotionVectorImageRectHeight, motion ? "yes" : "no");
   }
-  if (!space_warp_.usable() || !xrGetDisplayRefreshRateFB_) caps_.features &= ~nlc::kFeatSpaceWarp;   // listed but not usable
+  {
+    // PICO, Android XR and Quest 1 runtimes list XR_FB_space_warp too, but a PICO 4 Pro took the frames and showed a broken
+    // picture. Only Quest 2 and later name the Touch Plus controllers. Test switch, read here:
+    // `setprop debug.newlink.warp runtime|own`.
+    char p[PROP_VALUE_MAX] = {};
+    __system_property_get("debug.newlink.warp", p);
+    const bool can = xr_.space_warp && xrGetDisplayRefreshRateFB_;
+    const bool runtime = can && std::strcmp(p, "own") && (xr_.touch_plus || !std::strcmp(p, "runtime"));
+    space_warp_.SetOwn(!runtime);
+    const bool motion = space_warp_.FindMotionEstimation();
+    LOGI("space warp: %s, vectors %ux%u, motion estimation %s", runtime ? "by the runtime" : "by NewLink",
+         warp_props.recommendedMotionVectorImageRectWidth, warp_props.recommendedMotionVectorImageRectHeight,
+         motion ? "yes" : "no");
+  }
+  if (space_warp_.usable()) caps_.features |= nlc::kFeatSpaceWarp;
   XrGraphicsBindingOpenGLESAndroidKHR gb{XR_TYPE_GRAPHICS_BINDING_OPENGL_ES_ANDROID_KHR};
   gb.display = display_;
   gb.config = egl_config_;
@@ -2250,8 +2265,8 @@ void App::SendStats() {
            std::max(decoders_[0].max_au.exchange(0), decoders_[1].max_au.exchange(0)) / 1000, key_asked_.exchange(0),
            eye_wait_);
     if (warp_frames_)
-      LOGI("space warp: %u frames sent to the runtime (%u of the same picture) in %.1f s, display %.0f Hz, app loop %.0f Hz",
-           warp_frames_, warp_repeats_, secs, display_hz_, loops_ / secs);
+      LOGI("space warp: %u frames %s (%u of the same picture) in %.1f s, display %.0f Hz, app loop %.0f Hz",
+           warp_frames_, space_warp_.own() ? "made by NewLink" : "sent to the runtime", warp_repeats_, secs, display_hz_, loops_ / secs);
     LOGI("tracking: %u frames position not tracked, %u orientation not tracked, largest head move between frames %.1f mm, "
          "%.2f deg, latency %.1f ms, predicted %.1f ms ahead, picture vs head when shown up to %.1f mm %.2f deg",
          head_untracked_, head_rot_untracked_, head_jump_mm_, head_turn_deg_, latency_ns_ / 1e6, horizon_ns_ / 1e6,
@@ -2328,12 +2343,11 @@ void App::Frame() {
   if (fs.predictedDisplayPeriod > 0) display_hz_ = 1e9f / float(fs.predictedDisplayPeriod);
   loops_++;
   const bool space_warp = SpaceWarpOn();
-  if (space_warp) {   // the runtime may give the period of the app's frames, not the display's
+  if (space_warp && !space_warp_.own()) {   // the runtime may give the period of the app's frames, not the display's
     float hz = 0;
     if (XR_SUCCEEDED(xrGetDisplayRefreshRateFB_(session_, &hz)) && hz > 0) display_hz_ = hz;
-  } else {
-    space_warp_.Forget();
   }
+  if (!space_warp) space_warp_.Forget();
   bool warp_repeat = false;   // this frame shows the same picture as the one before
   xrBeginFrame(session_, nullptr);
 
@@ -2433,9 +2447,17 @@ void App::Frame() {
       XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
       wi.timeout = XR_INFINITE_DURATION;
       xrWaitSwapchainImage(sc.handle, &wi);
-      glBindFramebuffer(GL_FRAMEBUFFER, sc.fbos[idx]);
       XrPosef head_pose = head.pose;
       const bool vr_video = video_[e].image && !desktop;
+      GLuint moves = 0;   // NewLink's own space warp: this picture was already shown, its grid moves on
+      if (space_warp && vr_video && space_warp_.own()) {
+        warp_again_[e] = video_[e].pose.frame == warp_shown_[e] ? warp_again_[e] + 1 : 0;
+        if (warp_again_[e]) {
+          space_warp_.Measure(e);
+          moves = space_warp_.Moves(e);
+        }
+      }
+      glBindFramebuffer(GL_FRAMEBUFFER, sc.fbos[idx]);
       // Without a game's picture, NewLink's own world at the size the runtime recommends, in a corner of an image as
       // large as the video: at 2208 px it took a PICO 4 more than a display frame.
       const int w = vr_video ? sc.width : std::min(sc.width, int(rec_width_));
@@ -2477,7 +2499,15 @@ void App::Frame() {
                     menu_settings_.color >= 0 ? menu_settings_.color : int(cfg_.color_mode <= 2 ? cfg_.color_mode : 0));
         glUniform1f(glGetUniformLocation(prog, "saturation"),
                     cfg_.saturation ? float(std::min(300u, cfg_.saturation)) / 100.0f : 1.4f);
-        const int grid = warp_.on ? kWarpGrid : 0;
+        glUniform1i(glGetUniformLocation(prog, "moves"), 1);   // never the video's unit: another kind of sampler
+        glUniform1f(glGetUniformLocation(prog, "ahead"), moves ? nlw::Ahead(warp_again_[e]) : 0.0f);
+        if (moves) {
+          glActiveTexture(GL_TEXTURE1);
+          glBindTexture(GL_TEXTURE_2D, moves);
+          glActiveTexture(GL_TEXTURE0);
+          if (e == 0) warp_frames_++;
+        }
+        const int grid = warp_.on || moves ? kWarpGrid : 0;
         glUniform1i(glGetUniformLocation(prog, "grid"), grid);
         glBindVertexArray(vao_);
         glDrawArrays(GL_TRIANGLES, 0, grid ? grid * grid * 6 : 3);

@@ -76,6 +76,7 @@ int main() {
 
   Check(MotionScale(22'000'000, 22'222'222) == 1 && MotionScale(0, 22'222'222) == 1, "one frame apart, or unknown: whole motion");
   Check(std::fabs(MotionScale(44'444'444, 22'222'222) - 0.5f) < 1e-6f, "two frames apart: half of the motion");
+  Check(Ahead(0) == 0 && Ahead(1) == 0.5f && Ahead(2) == 1 && Ahead(9) == 1, "a new picture is not moved, a late one no further than one frame");
   std::printf("%s\n", failures ? "FAILED" : "all passed");
   return failures ? 1 : 0;
 }

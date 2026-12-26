@@ -379,7 +379,7 @@ function newlinkStreamSettings(game = {}, widths = {}) {
     adaptiveBitrate: game.adaptiveBitrate === false ? 0 : 1,   // up to bitrateKbps, on unless turned off, applied at once
     // SteamVR's vsync follows the headset's frames while the game keeps up; on unless turned off, applied at once.
     frameSync: game.frameSync === false ? 0 : 1,
-    spaceWarp: game.spaceWarp ? 1 : 0,   // half of the frames made by the headset (Quest), experimental, applied at once
+    spaceWarp: game.spaceWarp ? 1 : 0,   // half of the frames made by the headset, experimental, applied at once
     foveaGaze: game.foveated ? 1 : 0,   // the sharp zone follows the eyes; live while the size stays
     codec: game.codec === "avc" ? "h264" : "hevc",
     // HEVC Main10: smoother gradients in dark scenes at the same cost; on unless turned off, 8-bit if the GPU refuses.

@@ -37,7 +37,7 @@ const KnownExtension kExtensions[] = {
     {"XR_FB_passthrough", nlc::kFeatPassthroughFb, nullptr},
     {"XR_FB_foveation", nlc::kFeatFoveationFb, nullptr},
     {"XR_FB_color_space", nlc::kFeatColorSpaceFb, &XrSupport::color_space},
-    {"XR_FB_space_warp", nlc::kFeatSpaceWarp, &XrSupport::space_warp},
+    {"XR_FB_space_warp", 0, &XrSupport::space_warp},
     {"XR_META_local_dimming", nlc::kFeatLocalDimming, &XrSupport::local_dimming},
     {"XR_META_touch_controller_plus", nlc::kFeatTouchPlus, &XrSupport::touch_plus},
     {"XR_FB_touch_controller_pro", 0, &XrSupport::touch_pro},
@@ -99,12 +99,6 @@ XrSupport PickExtensions(const std::vector<XrExtensionProperties>& exts, std::ve
         enable->push_back(k.name);
       }
     }
-  // PICO, Android XR and Quest 1 runtimes list it too, but a PICO 4 Pro takes the frames and shows a broken picture. Only
-  // Quest 2 and later name these controllers.
-  if (!s.touch_plus) {
-    s.space_warp = false;
-    s.features &= ~nlc::kFeatSpaceWarp;
-  }
   return s;
 }
 
