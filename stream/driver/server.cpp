@@ -878,7 +878,12 @@ void StreamServer::SendFace(const uint8_t* d, size_t n) {
     face_report_ns_ = now;
   }
 }
-ControllerInput StreamServer::controller_input(int side) const { std::lock_guard<std::mutex> l(track_mu_); return input_[side & 1]; }
+// Nothing held after half a second without a message: during a network cut the connection only ends seconds later, and a
+// stick pushed when it began kept the player walking until then. Shorter hiccups let go of nothing.
+ControllerInput StreamServer::controller_input(int side) const {
+  std::lock_guard<std::mutex> l(track_mu_);
+  return NowMs() - tracking_ms_ > 500 ? ControllerInput{} : input_[side & 1];
+}
 
 bool StreamServer::hand_mode(int side, TrackedPose* device, HandJointPose* joints) const {
   side &= 1;
@@ -1039,6 +1044,7 @@ void StreamServer::OnAppMessage(uint8_t type, const uint8_t* d, size_t n) {
       TrackedPose h;
       h.valid = (t.head_flags & 1) != 0;
       pose_of(t.head, h);
+      tracking_ms_ = NowMs();
       if (t.head_flags & 2) {
         std::memcpy(h.lin_vel, t.head_linear_velocity, 12);
         std::memcpy(h.ang_vel, t.head_angular_velocity, 12);
