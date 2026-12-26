@@ -39,6 +39,15 @@ int main() {
         "more slots: the extra ones are skipped");
   Check(!nlp::ViveTracker{0x3, {}}.tracked() && !nlp::ViveTracker{0x7, {}}.tracked() && !nlp::ViveTracker{0, {}}.tracked(),
         "a pose only remembered or estimated is not tracked");
+  Check(!nlp::ViveTracker{nlp::kViveTrackerActive | 0x3, {}}.tracked() && nlp::ViveTracker{nlp::kViveTrackerActive | 0xF, {}}.tracked(),
+        "active is not tracked");
+  m = Message(0);
+  Check(nlp::ReadViveTrackers(m.data(), m.size(), &v) && v.count == 0 && !v.trackers[0].tracked(), "refused: no slot");
+  Check(nlp::ViveTrackerSlot("/user/xr_tracker_htc/vive_ultimate_tracker_3/input/entity_htc/pose", 0) == 3 &&
+            nlp::ViveTrackerSlot("/user/xr_tracker_htc/vive_self_tracker_4/input/entity_htc/pose", 9) == 4 &&
+            nlp::ViveTrackerSlot("/user/xr_tracker_htc/tracker_12", 0) == 2 &&
+            nlp::ViveTrackerSlot("/user/xr_tracker_htc/waist/input/entity_htc/pose", 1) == 1,
+        "slot: the number of the name, else its place");
   std::printf(failures ? "%d FAILED\n" : "all passed\n", failures);
   return failures ? 1 : 0;
 }

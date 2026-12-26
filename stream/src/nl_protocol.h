@@ -11,7 +11,9 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
+#include <string>
 
 namespace nlp {
 
@@ -386,18 +388,19 @@ struct Body {
   BodyJoint joints[kBodyJoints];
 };
 
-// VIVE Ultimate Trackers paired with the headset, by HTC's slot (/user/xr_tracker_htc/vive_ultimate_tracker_<slot>), in
+// VIVE Ultimate Trackers paired with the headset, by HTC's slot (the number its names end with, ViveTrackerSlot), in
 // the same space as Tracking. A slot with no tracker has no flags.
 constexpr uint32_t kViveTrackerSlots = 5;   // what HTC's headsets take
+constexpr uint32_t kViveTrackerActive = 0x10;   // the headset knows a tracker in this slot, located or not
 struct ViveTracker {
-  uint32_t flags;               // XrSpaceLocationFlags (bits 0..3, as BodyJoint)
+  uint32_t flags;               // XrSpaceLocationFlags (bits 0..3, as BodyJoint), kViveTrackerActive
   float pose[7];
   // Located by its cameras now: a pose the runtime only estimates or remembers does not count.
   bool tracked() const { return (flags & 0xF) == 0xF; }
 };
 struct ViveTrackers {
   int64_t time;
-  uint32_t count;               // kViveTrackerSlots; the message may stop after that many, the PC skips those it does not know
+  uint32_t count;               // kViveTrackerSlots, or 0 when the headset refused the trackers; the message may stop after that many, the PC skips those it does not know
   ViveTracker trackers[kViveTrackerSlots];
 };
 
@@ -451,6 +454,15 @@ struct Stats {
   float slack_p95_ms;
 };
 #pragma pack(pop)
+
+// The slot of a tracker's OpenXR name ("/user/xr_tracker_htc/vive_ultimate_tracker_3/input/entity_htc/pose": 3). The
+// `index`-th name goes by its place when it has no number.
+// shortcut: names 5 apart share a slot (the tracked one wins), more slots if HTC ever takes over 5 trackers.
+inline uint32_t ViveTrackerSlot(const std::string& name, uint32_t index) {
+  size_t end = name.find("/input/"), start = end = end == std::string::npos ? name.size() : end;
+  while (start && name[start - 1] >= '0' && name[start - 1] <= '9') start--;
+  return (start < end ? uint32_t(std::strtoul(name.c_str() + start, nullptr, 10)) : index) % kViveTrackerSlots;
+}
 
 // Reads a kViveTrackers message, from a headset app with fewer or more slots than this side. False: cut short.
 inline bool ReadViveTrackers(const uint8_t* d, size_t n, ViveTrackers* out) {

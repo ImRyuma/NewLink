@@ -1172,6 +1172,11 @@ void StreamServer::OnAppMessage(uint8_t type, const uint8_t* d, size_t n) {
       if (!nlp::ReadViveTrackers(d, n, &v)) return;
       std::lock_guard<std::mutex> l(track_mu_);
       vive_received_ms_ = NowMs();
+      // For the tester's report, which has no headset log: what the headset says of each slot, when it changes.
+      std::string said = v.count ? "" : "refused by the headset's runtime";
+      for (uint32_t i = 0; i < v.count; i++)
+        said += (i ? ", " : "") + std::to_string(i) + (v.trackers[i].tracked() ? " tracked" : v.trackers[i].flags ? " seen, not located" : " none");
+      if (said != vive_said_) Log("VIVE trackers: " + (vive_said_ = said));
       for (uint32_t i = 0; i < nlp::kViveTrackerSlots; i++) {
         TrackedPose p;
         pose_of(v.trackers[i].pose, p);

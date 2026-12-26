@@ -241,6 +241,7 @@ class StreamServer {
   std::array<TrackedPose, nlp::kBodyJoints> body_{};   // under track_mu_
   std::array<TrackedPose, nlp::kViveTrackerSlots> vive_trackers_{};   // under track_mu_
   int64_t vive_received_ms_ = 0;                       // PC clock, under track_mu_
+  std::string vive_said_;                              // last logged, under track_mu_
   HandJointPose hand_joints_[2][kTrackedHandJoints];   // under track_mu_
   int64_t hand_received_ns_[2] = {0, 0};               // PC clock of the last sample with that hand tracked
   bool hand_mode_logged_[2] = {false, false};

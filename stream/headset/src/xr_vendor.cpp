@@ -43,7 +43,7 @@ const KnownExtension kExtensions[] = {
     // HTC
     {"XR_HTC_facial_tracking", nlc::kFeatFaceTrackingHtc, nullptr},
     {"XR_HTC_vive_focus3_controller_interaction", 0, &XrSupport::focus3_controller},
-    {kViveTrackerExtension, nlc::kFeatViveTrackers, nullptr},   // enabled by main.cpp once the PC asked for them
+    {kViveTrackerExtension, nlc::kFeatViveTrackers, nullptr},   // enabled by main.cpp, with the names' extension
 };
 
 }  // namespace
@@ -100,6 +100,54 @@ XrSupport PickExtensions(const std::vector<XrExtensionProperties>& exts, std::ve
       }
     }
   return s;
+}
+
+namespace {
+
+// XR_HTC_path_enumeration, not in Khronos' headers: declarations from HTC's document of it. The structure has no
+// type of its own there; HTC's plugin sends XR_TYPE_UNKNOWN.
+struct VivePathsInfo {
+  XrStructureType type;
+  const void* next;
+  XrPath interactionProfile;
+  XrPath userPath;   // XR_NULL_PATH: the profile's user paths; else that user path's inputs
+};
+typedef XrResult(XRAPI_PTR* PFN_VivePaths)(XrInstance, const VivePathsInfo*, uint32_t, uint32_t*, XrPath*);
+
+std::vector<std::string> VivePaths(XrInstance instance, PFN_VivePaths enumerate, XrPath profile, const char* user) {
+  VivePathsInfo info{XR_TYPE_UNKNOWN, nullptr, profile, XR_NULL_PATH};
+  if (user) xrStringToPath(instance, user, &info.userPath);
+  uint32_t n = 0;
+  std::vector<std::string> names;
+  if (XR_FAILED(enumerate(instance, &info, 0, &n, nullptr)) || !n) return names;
+  std::vector<XrPath> paths(n);
+  if (XR_FAILED(enumerate(instance, &info, n, &n, paths.data()))) return names;
+  paths.resize(n);
+  for (XrPath p : paths) {
+    char text[XR_MAX_PATH_LENGTH] = {};
+    uint32_t len = 0;
+    if (XR_SUCCEEDED(xrPathToString(instance, p, sizeof text, &len, text))) names.push_back(text);
+  }
+  return names;
+}
+
+}  // namespace
+
+std::vector<std::string> ViveTrackerPoses(XrInstance instance) {
+  std::vector<std::string> poses;
+  PFN_VivePaths enumerate = nullptr;
+  XrPath profile = XR_NULL_PATH;
+  if (XR_SUCCEEDED(xrGetInstanceProcAddr(instance, "xrEnumeratePathsForInteractionProfileHTC",
+                                         reinterpret_cast<PFN_xrVoidFunction*>(&enumerate))) &&
+      enumerate && XR_SUCCEEDED(xrStringToPath(instance, kViveTrackerProfile, &profile)))
+    for (const std::string& user : VivePaths(instance, enumerate, profile, nullptr))
+      for (const std::string& input : VivePaths(instance, enumerate, profile, user.c_str()))
+        if (input.size() > 5 && !input.compare(input.size() - 5, 5, "/pose"))
+          poses.push_back(input.compare(0, 6, "/user/") ? user + input : input);
+  if (poses.empty())
+    for (char slot = '0'; slot < '5'; slot++)
+      poses.push_back(std::string("/user/xr_tracker_htc/vive_ultimate_tracker_") + slot + "/input/entity_htc/pose");
+  return poses;
 }
 
 std::vector<ControllerProfile> ControllerProfiles(const XrSupport& s) {
