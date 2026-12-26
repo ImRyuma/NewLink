@@ -18,6 +18,7 @@ class Scene {
   void DrawRay(const XrPosef& eye, const XrFovf& fov, const XrVector3f& from, const XrVector3f& to);
   // The controllers' meshes and textures, assets/controllers/<profile>_left|right.bin and .tex (or <profile>.tex for
   // both sides), from convert_webxr_controllers.py --headset.
+  // Called again, it replaces them.
   bool LoadControllers(AAssetManager* assets, const char* profile);
   bool HasControllers() const { return mesh_[0].count && mesh_[1].count; }
   // Controller `side` (0 left) at its OpenXR grip pose, depth-tested: the bound framebuffer needs a depth buffer.
