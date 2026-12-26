@@ -470,7 +470,7 @@ bool BodyFace::ReadFacePico(nlp::Face* f) {
     if (face_mode_ok_) { LOGI("tracking: face tracking mode accepted"); face_errors_ = 0; }
     else return false;
   }
-  if (face_errors_ > 100) return false;
+  if (face_errors_ > 100 && ++face_retry_ % 300) return false;   // lost for now: asked again every few seconds
   face_calls_++;
   PicoFaceData d{};
   const XrResult r = get_face_(session_, 0, kGetFace, &d);
@@ -479,6 +479,8 @@ bool BodyFace::ReadFacePico(nlp::Face* f) {
       LOGI("tracking: face data unavailable (%d; face and eye tracking permissions granted?)", int(r));
     return false;
   }
+  if (face_errors_ >= 100) LOGI("tracking: face data is back");
+  face_errors_ = 0;
   if (d.time == 0 || d.time == last_face_time_) { ReportFace(nullptr); return false; }
   face_new_++;
   ReportFace(d.weights);
