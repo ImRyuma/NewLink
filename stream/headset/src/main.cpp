@@ -1318,7 +1318,11 @@ void App::ApplyPendingConfig() {
   else if (smaller) LOGI("upscaling %ux%u to %dx%d per eye: shader", c.width, c.height, out_w, out_h);
   bool ok = decoders_[0].Start(c.codec, int(c.width), int(c.height), c.fps) &&
             decoders_[1].Start(c.codec, int(c.width), int(c.height), c.fps);
-  if (xrRequestDisplayRefreshRateFB_ && c.fps > 0) xrRequestDisplayRefreshRateFB_(session_, c.fps);
+  if (xrRequestDisplayRefreshRateFB_ && c.fps > 0 && XR_SUCCEEDED(xrRequestDisplayRefreshRateFB_(session_, c.fps)) &&
+      menu_settings_.home_rate != int(std::lround(c.fps))) {
+    menu_settings_.home_rate = int(std::lround(c.fps));
+    SaveMenuSettings();
+  }
   cfg_ = c;
   want_audio_ = c.audio;
   body_face_.Configure(c.tracking);
@@ -2246,6 +2250,10 @@ void App::PollXrEvents() {
         XrSessionBeginInfo bi{XR_TYPE_SESSION_BEGIN_INFO};
         bi.primaryViewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
         session_running_ = XrOk(xrBeginSession(session_, &bi), "xrBeginSession");
+        // The home at the PC's rate too (Quest starts apps at 72 Hz). The PC gives it with a stream only: the last one's.
+        if (session_running_ && xrRequestDisplayRefreshRateFB_ && menu_settings_.home_rate > 0)
+          LOGI("home at %d Hz: %d", menu_settings_.home_rate,
+               int(xrRequestDisplayRefreshRateFB_(session_, float(menu_settings_.home_rate))));
         // Back in VR (the app was left for the PICO home, then picked again): the PC's picture and sound are welcome.
         if (session_running_ && stream_paused_) {
           stream_paused_ = false;
