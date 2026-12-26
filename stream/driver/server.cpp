@@ -2043,8 +2043,9 @@ void StreamServer::EncoderThread(int e) {
 // direction at that pose's time (or the latest) is projected into each eye's picture with the projection SteamVR
 // renders with. The zone stays where it is while the eyes look around inside it (they never hold still, and a moving
 // zone warps the whole picture, which costs bits), and jumps when they look elsewhere; it waits half a second before
-// going back to the middle when the eyes are lost (a blink), and goes there when the headset sends no gaze at all,
-// as headsets without eye tracking do.
+// going back straight ahead when the eyes are lost (a blink), and stays there when the headset sends no gaze at all, as
+// headsets without eye tracking do. Straight ahead is not the middle of the picture on Quest and VIVE, whose lenses see
+// further outwards than inwards.
 void StreamServer::FoveaFor(const TrackedPose& render, uint8_t out[2][2], bool* moved) {
   const nlp::EdgeWarp w = s_.Warp();
   // The zone follows the eyes smoothly: it glides towards the smoothed gaze (time constant kGlideMs) and holds still
@@ -2055,14 +2056,30 @@ void StreamServer::FoveaFor(const TrackedPose& render, uint8_t out[2][2], bool* 
   constexpr float kGlideMs = 50;
   std::lock_guard<std::mutex> l(track_mu_);
   const int64_t now = NowMs();
-  *moved = false;
+  // Where a direction (tangents from the head's axis) falls in each eye's picture; false when no field of view is known.
+  auto project = [&](float tx, float ty, float (&at)[2][2]) {
+    bool any = false;
+    for (int e = 0; e < 2; e++) {
+      const Fov& f = render_fov_set_ ? render_fov_[e] : fov_[e];
+      if (f.right - f.left <= 0 || f.up - f.down <= 0) continue;
+      at[e][0] = w.ClampCenter((tx - f.left) / (f.right - f.left));
+      at[e][1] = w.ClampCenter((f.up - ty) / (f.up - f.down));   // picture row 0 is the top
+      any = true;
+    }
+    return any;
+  };
+  float ahead[2][2] = {{0.5f, 0.5f}, {0.5f, 0.5f}};
+  project(0, 0, ahead);
+  *moved = true;   // the headset reads this frame's zone from its header
   if (!fovea_on_ || now - gaze_ms_ > 500) {   // off, or no gaze messages (no eye tracking, older headset app)
-    for (int e = 0; e < 2; e++) fovea_[e][0] = fovea_[e][1] = fovea_goal_[e][0] = fovea_goal_[e][1] = 0.5f;
-    for (int e = 0; e < 2; e++) out[e][0] = out[e][1] = 128;
+    for (int e = 0; e < 2; e++)
+      for (int a = 0; a < 2; a++) {
+        out[e][a] = uint8_t(std::lround(ahead[e][a] * 255));
+        fovea_[e][a] = fovea_goal_[e][a] = nlp::FoveaCoord(out[e][a]);
+      }
     fovea_step_ms_ = 0;
     return;
   }
-  *moved = true;   // the headset reads this frame's zone from its header from now on
   const nlp::Gaze* g = nullptr;
   for (auto& s : gaze_)
     if (s.time == render.timestamp_ns && (s.flags & 1)) g = &s;
@@ -2070,20 +2087,12 @@ void StreamServer::FoveaFor(const TrackedPose& render, uint8_t out[2][2], bool* 
     const nlp::Gaze& last = gaze_[(gaze_pos_ + gaze_.size() - 1) % gaze_.size()];
     if (last.flags & 1) g = &last;
   }
-  float target[2][2];
+  float target[2][2] = {{0.5f, 0.5f}, {0.5f, 0.5f}};
   bool have = false;
-  if (g && g->dir[2] < -0.1f) {   // ahead of the head
-    const float tx = g->dir[0] / -g->dir[2], ty = g->dir[1] / -g->dir[2];
-    for (int e = 0; e < 2; e++) {
-      const Fov& f = render_fov_set_ ? render_fov_[e] : fov_[e];
-      if (f.right - f.left <= 0 || f.up - f.down <= 0) continue;
-      target[e][0] = w.ClampCenter((tx - f.left) / (f.right - f.left));
-      target[e][1] = w.ClampCenter((f.up - ty) / (f.up - f.down));   // picture row 0 is the top
-      have = true;
-    }
-  }
+  if (g && g->dir[2] < -0.1f)   // ahead of the head
+    have = project(g->dir[0] / -g->dir[2], g->dir[1] / -g->dir[2], target);
   if (!have && now - gaze_valid_ms_ > 500)
-    for (int e = 0; e < 2; e++) target[e][0] = target[e][1] = 0.5f;
+    std::memcpy(target, ahead, sizeof target);
   else if (!have)
     for (int e = 0; e < 2; e++) { target[e][0] = fovea_goal_[e][0]; target[e][1] = fovea_goal_[e][1]; }
   // The eye tracker's jitter is smoothed out (a quarter of the way per frame, about 30 ms at 90 Hz) so the zone does
