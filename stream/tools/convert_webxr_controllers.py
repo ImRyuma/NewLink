@@ -358,7 +358,7 @@ def pose_components(left, touch_to_device):
 # Needs etc1tool (Android SDK platform-tools) for the textures.
 # PICO: placed exactly as the driver's render models (model_to_device, then GripToTouchPose undone with our_grip).
 # The others: the WebXR model's root is taken as the grip pose (WebXR's gripSpace, the same definition as OpenXR's);
-# not checked in a headset. (PICO's own WebXR models do not follow that: their root sits about 5 cm under and 3.6 cm
+# in a headset neither HTC's nor Quest's does: main.cpp moves those (kViveGripFix, QuestGripFix). (PICO's own WebXR models do not follow that: their root sits about 5 cm under and 3.6 cm
 # behind the grip, turned about 36 degrees.)
 HEADSET_PROFILES = ("pico-4", "pico-4u", "meta-quest-touch-plus", "meta-quest-touch-pro", "oculus-touch-v3",
                     "oculus-touch-v2", "htc-vive-focus-3")

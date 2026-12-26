@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdio>
 
+#include "../driver/grip_offset.h"
 #include "../driver/hand_tracked.h"
 
 using namespace newlink;
@@ -152,6 +153,16 @@ int main() {
       Check(std::fabs(BentAmount(left, b, 17) - 0.9f) < 0.02f, "a fist keeps its ring finger");
     }
   }
+  for (int side = 0; side < 2; side++) {
+    // SteamVR's Touch models put the OpenXR grip 10.19 cm along z, tilted 20.6 degrees ("openxr_grip"): undone, the
+    // same turn as the Quest offset, and a place within 2 cm of it.
+    const GripOffset o = GripOffsetOf(side, false, true);
+    const float a = o.pitch * 3.14159265f / 180, y = o.p[1] - std::sin(a) * o.back, z = o.p[2] + std::cos(a) * o.back;
+    Check(o.yaw == 0 && std::fabs(o.pitch + 20.6f) < 0.1f && std::fabs(y + 0.0342f) < 0.005f && std::fabs(z + 0.0961f) < 0.02f,
+          "Quest grip: turned as SteamVR's own Touch models say");
+  }
+  Check(GripOffsetOf(0, false, false).p[0] == -GripOffsetOf(1, false, false).p[0] && GripOffsetOf(0, true, false).back == -0.12f,
+        "grip offsets: PICO mirrored, VIVE as measured");
   std::printf(failures ? "%d failed\n" : "all passed\n", failures);
   return failures ? 1 : 0;
 }
