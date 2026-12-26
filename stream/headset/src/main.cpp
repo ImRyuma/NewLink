@@ -2083,6 +2083,8 @@ void App::DrawDesktop() {
   glUniform1f(glGetUniformLocation(program_, "sharp"), 0.0f);
   glUniform4f(glGetUniformLocation(program_, "warp"), 0, 0, 0, 1);
   glUniform3f(glGetUniformLocation(program_, "fovea"), 0.5f, 0.5f, 1);
+  glUniform1i(glGetUniformLocation(program_, "moves"), 1);   // on the video's unit, left there, the draw is refused: black screen
+  glUniform1f(glGetUniformLocation(program_, "ahead"), 0.0f);
   glUniform1i(glGetUniformLocation(program_, "color_mode"), 0);
   glUniform1f(glGetUniformLocation(program_, "saturation"), 1.0f);
   glUniform1i(glGetUniformLocation(program_, "grid"), 0);
