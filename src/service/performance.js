@@ -50,6 +50,8 @@ function run({ exe, file, onProgress = () => {}, sizes = SIZES, rates = RATES, b
     p.on("close", (code) => {
       const a = load(tmp);
       if (code !== 0 || !a) { reject(new Error(err.trim() || "analyzer exit " + code)); return; }
+      // Nothing measured (no encoder...): the reason, not a result that says this PC is too slow.
+      if (a.error || a.runs.every((r) => r.error)) { reject(new Error(a.error || (a.runs[0] || {}).error || "nothing measured")); return; }
       a.date = new Date().toISOString();
       fs.writeFileSync(file, JSON.stringify(a, null, 1));
       try { fs.unlinkSync(tmp); } catch (_) { /* gone */ }

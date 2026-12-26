@@ -787,6 +787,7 @@ async function diagnosticFacts() {
       capabilities: caps ? { model: caps.model, system: caps.system, runtime: caps.runtime, codecs: caps.codecs, features: caps.features,
         refreshRates: caps.refreshRates } : null } : null,
     streamSettings,
+    performance: performance.load(performance.analysisFile(app.getPath("appData"))),
     steamvrInfo: steamvrPaths() ? diagnostics.steamvrInfo(steamvrPaths()) : null,
     crashes: crashDumps(),
   });

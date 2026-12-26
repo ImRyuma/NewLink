@@ -90,6 +90,10 @@ module.exports = [
     const text = report(d, checks(d), { app: { name: "NewLink", version: "1.2.3" }, en: { "app.diag.steamvr.ready": "Ready" },
       logs: { "session.log": "C:/Users/jdoe/AppData/Roaming/NewLink/x\nline 2" } });
     assert.ok(text.startsWith("NewLink 1.2.3 diagnostic report"));
+    assert.ok(text.includes("Performance test: none"));
+    d.performance = { date: "2026-12-26", system: { gpus: [{ name: "A" }, { name: "B", vramMB: 8000, tested: true }] },
+      runs: [{ size: 1408, fps: 72, ok: false, busyP99Ms: 19 }, { size: 1632, fps: 72, ok: false, error: "skipped" }] };
+    assert.ok(report(d, []).includes("on B (8000 MB), 1408@72 19 ms too slow, 1632@72 not run"));
     assert.ok(text.includes("[ok] Ready"));
     assert.strictEqual(scrub("C:/Users/jdoe/x and jdoe", "jdoe"), "C:/Users/<user>/x and <user>");
   }],

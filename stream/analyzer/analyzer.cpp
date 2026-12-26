@@ -31,6 +31,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
@@ -381,6 +382,54 @@ RECT View(int k, int size, int world, int eye, int fps) {
   const int x = int(cx) + eye * 40, y = int(cy);
   return RECT{x, y, x + size, y + size};
 }
+
+// A light load beside the timed runs, as a game is while it streams. With the encoder alone, the GPU saves power and
+// lowers its clocks, the encoder's included: the lower the rate, the slower it encoded, and the first run started from idle.
+// On an RTX 4070 laptop the slowest 1 % at 1408 px and 72 Hz took 8.4 ms without it and 5.4 with it, as at 120 Hz.
+// Bursts of 1 to 2 ms, about a third of the GPU: much shorter ones left the clocks low.
+class GameLoad {
+ public:
+  explicit GameLoad(IDXGIAdapter1* adapter) {
+    ComPtr<ID3D11Device> dev;
+    ComPtr<ID3D11DeviceContext> ctx;
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = td.Height = 1024;
+    td.MipLevels = td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+    ComPtr<ID3D11Texture2D> from, to;
+    ComPtr<ID3D11Query> done;
+    const D3D11_QUERY_DESC qd{D3D11_QUERY_EVENT, 0};
+    if (FAILED(D3D11CreateDevice(adapter, D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &dev, nullptr, &ctx)) ||
+        FAILED(dev->CreateTexture2D(&td, nullptr, &from)) || FAILED(dev->CreateTexture2D(&td, nullptr, &to)) ||
+        FAILED(dev->CreateQuery(&qd, &done)))
+      return;   // measured without it, as before
+    thread_ = std::thread([this, ctx, from, to, done] {
+      int copies = 16;
+      while (!stop_) {
+        const Clock::time_point begin = Clock::now();
+        for (int i = 0; i < copies; i++) ctx->CopyResource(to.Get(), from.Get());
+        ctx->End(done.Get());
+        ctx->Flush();
+        while (!stop_ && ctx->GetData(done.Get(), nullptr, 0, 0) == S_FALSE) std::this_thread::yield();
+        const auto took = Clock::now() - begin;
+        if (took < std::chrono::milliseconds(1)) copies = std::min(copies * 2, 4096);
+        else if (took > std::chrono::milliseconds(2)) copies = std::max(copies / 2, 1);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+    });
+  }
+  ~GameLoad() {
+    stop_ = true;
+    if (thread_.joinable()) thread_.join();
+  }
+
+ private:
+  std::atomic<bool> stop_{false};
+  std::thread thread_;
+};
 
 // ------------------------------------------------------------------------------------------------------- timed runs
 
@@ -776,6 +825,8 @@ int main(int argc, char** argv) {
 
       json += ",\"bitrateMbps\":" + std::to_string(bitrate) + ",\"runs\":[";
       bool first = true;
+      std::unique_ptr<GameLoad> load(new GameLoad(adapters[size_t(chosen)].adapter.Get()));
+      std::this_thread::sleep_for(std::chrono::seconds(2));   // the clocks are up before the first run
       for (int fps : rates) {
         bool failed = false;
         for (int size : sizes) {
@@ -804,6 +855,7 @@ int main(int argc, char** argv) {
           first = false;
         }
       }
+      load.reset();
       json += "]";
       if (quality) {
         json += ",\"quality\":[";

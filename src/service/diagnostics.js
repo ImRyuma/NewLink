@@ -146,6 +146,7 @@ async function collect(o) {
     streamSettings: o.streamSettings || null,   // driver-settings.txt: what the driver streams with
     steamvrInfo: o.steamvrInfo || null,         // steamvrInfo(): version, settings that matter, other drivers
     crashes: o.crashes || null,                 // NewLink's own crash dumps
+    performance: o.performance || null,         // the last performance analysis (performance.js)
     steamvr: o.steamvr || {},
     driverLive: o.driverLive || null,
     headset: o.headset || null,
@@ -290,6 +291,14 @@ function reportLogs({ vrserver = "", previous = "", session = "" } = {}) {
   return out;
 }
 
+/** The last performance analysis: when, on which GPU, and the time of the slowest 1 % of frames. */
+function performanceLine(a) {
+  if (!a) return "Performance test: none";
+  const gpu = ((a.system || {}).gpus || []).find((g) => g.tested) || {};
+  return `Performance test: ${a.date || "?"} on ${gpu.name || "?"} (${gpu.vramMB || "?"} MB), ` +
+    (a.runs || []).map((r) => `${r.size}@${r.fps} ${r.error ? "not run" : `${r.busyP99Ms} ms${r.ok ? "" : " too slow"}`}`).join(", ");
+}
+
 /** A few lines on top of the report: what was streamed, from what to what. */
 function summary(d, o = {}) {
   const s = d.streamSettings || {}, sv = d.steamvrInfo || {}, live = d.driverLive || {}, h = d.headset || {};
@@ -314,6 +323,7 @@ function summary(d, o = {}) {
     live.encoder ? `Last stream: ${live.encoder} on ${live.gpu}, ${live.encode_px || "?"} of ${live.render_px || "?"} px, ` +
       `${live.encoded_fps} fps encoded, encode ${live.encode_ms_avg} ms (max ${live.encode_ms_max}), ${Math.round((live.sent_kbps || 0) / 1000)} Mb/s sent, ` +
       `RTT ${live.rtt_ms} ms, ${live.skipped_busy || 0} frames left out (encoder busy), ${live.skipped_network || 0} (network)` : "Last stream: none",
+    performanceLine(d.performance),
   ];
 }
 
