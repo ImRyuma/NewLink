@@ -67,7 +67,7 @@ $objs = @()
 & $cc @cflags -c (Join-Path $glue "android_native_app_glue.c") -o (Join-Path $obj "glue.o")
 if ($LASTEXITCODE -ne 0) { throw "compile failed: native_app_glue" }
 $objs += Join-Path $obj "glue.o"
-foreach ($s in "main", "body_face", "window_app", "decoder", "net", "audio", "control", "links", "pairing", "panel", "scene", "telemetry", "xr_vendor") {
+foreach ($s in "main", "body_face", "window_app", "decoder", "net", "audio", "control", "links", "pairing", "panel", "scene", "space_warp", "telemetry", "xr_vendor") {
   $o = Join-Path $obj "$s.o"
   & $cxx @cflags "-std=c++17" -c (Join-Path $here "src\$s.cpp") -o $o
   if ($LASTEXITCODE -ne 0) { throw "compile failed: $s.cpp" }

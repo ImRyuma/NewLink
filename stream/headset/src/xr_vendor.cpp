@@ -37,6 +37,7 @@ const KnownExtension kExtensions[] = {
     {"XR_FB_passthrough", nlc::kFeatPassthroughFb, nullptr},
     {"XR_FB_foveation", nlc::kFeatFoveationFb, nullptr},
     {"XR_FB_color_space", nlc::kFeatColorSpaceFb, &XrSupport::color_space},
+    {"XR_FB_space_warp", 0, &XrSupport::space_warp},
     {"XR_META_local_dimming", nlc::kFeatLocalDimming, &XrSupport::local_dimming},
     {"XR_META_touch_controller_plus", nlc::kFeatTouchPlus, &XrSupport::touch_plus},
     {"XR_FB_touch_controller_pro", 0, &XrSupport::touch_pro},

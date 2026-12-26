@@ -698,6 +698,12 @@ class Hmd : public ITrackedDeviceServerDriver, public IVRDisplayComponent, publi
     bool followed = true;
     while (running_) {
       int64_t period = s_->frame_period_ns();
+      if (s_->half_rate() != half_rate_) {   // SteamVR and games time their frames and predictions on it
+        half_rate_ = !half_rate_;
+        const float hz = half_rate_ ? 1e9f / float(period) : float(fps_);
+        VRProperties()->SetFloatProperty(VRProperties()->TrackedDeviceToPropertyContainer(id_), Prop_DisplayFrequency_Float, hz);
+        Log("space warp " + std::string(half_rate_ ? "on" : "off") + ": SteamVR at " + std::to_string(int(hz + 0.5f)) + " Hz");
+      }
       // After a stall (PC asleep, debugger) the clock starts again from now instead of firing every missed vsync.
       if (newlink::FramePacer::Now() - next > 4 * period) next = newlink::FramePacer::Now();
       const bool follow = s_->frame_sync() && s_->pacer().GameKeepsUp(presents_, newlink::FramePacer::Now(), period);
@@ -716,6 +722,7 @@ class Hmd : public ITrackedDeviceServerDriver, public IVRDisplayComponent, publi
   int eye_, fps_;
   uint32_t id_ = k_unTrackedDeviceIndexInvalid;
   std::atomic<bool> running_{false};
+  bool half_rate_ = false;              // vsync thread: the rate last told to SteamVR is half of the headset's
   std::atomic<uint64_t> presents_{0};   // Present calls with a frame, for FramePacer::GameKeepsUp
   std::thread vsync_;
   std::mutex mu_;
@@ -1069,6 +1076,7 @@ class Provider : public IServerTrackedDeviceProvider {
     Log("SteamVR is NewLink's: " + why + (g_settings.empty() ? " (no driver-settings.txt: settings from steamvr.vrsettings)" : ""));
     newlink::ServerSettings s;
     s.frame_sync = SettingInt("frameSync", 1) != 0;
+    s.space_warp = SettingInt("spaceWarp", 0) != 0;
     s.headset_host = SettingString("headsetHost", "");
     // The PC app's session names the headset's address (its control channel connects out to it): the driver connects
     // out too, so no Windows Firewall rule is needed for vrserver.exe. Announcements stay the fallback.
