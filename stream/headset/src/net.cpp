@@ -55,6 +55,10 @@ void Net::Stop() {
     std::lock_guard<std::mutex> g(send_mu_);   // a Send still writing to it ends first (its number may be reused)
     close(c);
   }
+  {
+    std::lock_guard<std::mutex> g(send_mu_);
+    if (joining_ >= 0) shutdown(joining_, SHUT_RDWR);   // the pairing check ends at once; ServeLoop closes it
+  }
   if (announce_thread_.joinable()) announce_thread_.join();
   if (serve_thread_.joinable()) serve_thread_.join();
 }
@@ -109,7 +113,10 @@ void Net::ServeLoop() {
     setsockopt(c, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
     char ip[32];
     inet_ntop(AF_INET, &peer.sin_addr, ip, sizeof ip);
-    if (!Authenticate(c, ip)) {
+    { std::lock_guard<std::mutex> g(send_mu_); joining_ = c; }
+    const bool paired = run_ && Authenticate(c, ip);
+    { std::lock_guard<std::mutex> g(send_mu_); joining_ = -1; }
+    if (!paired) {
       close(c);
       continue;
     }
@@ -118,7 +125,7 @@ void Net::ServeLoop() {
     if (on_connection_) on_connection_(true);
     uint32_t removals = SharedPairing().removals();
     const int link = links::LinkOf(peer.sin_addr);
-    for (;;) {
+    while (run_) {   // Stop may have run just before client_ was set
       if (SharedPairing().removals() != removals) {   // a key went (control.cpp): still this PC's?
         removals = SharedPairing().removals();
         if (!SharedPairing().Find(pc_, nullptr)) {

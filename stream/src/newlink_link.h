@@ -63,6 +63,7 @@ class NewLinkLink {
   uint16_t port_;
   std::atomic<bool> running_{false};
   std::atomic<uintptr_t> sock_{~uintptr_t(0)};
+  uintptr_t joining_ = ~uintptr_t(0);   // connected, pairing check under way; under send_mu_
   std::mutex send_mu_;
   uint64_t written_ = 0;   // bytes sent on the current connection, under send_mu_
   std::thread thread_;

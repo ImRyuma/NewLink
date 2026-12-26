@@ -145,6 +145,10 @@ void NewLinkLink::Stop() {
   running_ = false;
   uintptr_t s = sock_.exchange(kNone);
   if (s != kNone) { shutdown(SOCKET(s), SD_BOTH); closesocket(SOCKET(s)); }
+  {
+    std::lock_guard<std::mutex> l(send_mu_);
+    if (joining_ != kNone) shutdown(SOCKET(joining_), SD_BOTH);   // the pairing check ends at once; Loop closes it
+  }
   if (thread_.joinable()) thread_.join();
 }
 
@@ -268,7 +272,10 @@ void NewLinkLink::Loop() {
     // connection instead of holding the send lock, which SteamVR's own threads take too (haptics).
     DWORD send_tmo = 3000;
     setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&send_tmo), sizeof send_tmo);
-    if (!Authenticate(uintptr_t(s), LoadPairing())) {
+    { std::lock_guard<std::mutex> l(send_mu_); joining_ = uintptr_t(s); }
+    const bool paired = running_ && Authenticate(uintptr_t(s), LoadPairing());
+    { std::lock_guard<std::mutex> l(send_mu_); joining_ = kNone; }
+    if (!paired) {
       closesocket(s);
       for (int i = 0; i < 30 && running_; i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
       continue;
@@ -281,7 +288,7 @@ void NewLinkLink::Loop() {
     }
     Log("connected to " + host);
     if (on_conn_) on_conn_(true);
-    for (;;) {
+    while (running_) {   // Stop may have run just before sock_ was set
       uint8_t head[5];
       if (!RecvAll(s, head, 5)) break;
       uint32_t n;
