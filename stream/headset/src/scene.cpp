@@ -402,7 +402,7 @@ void Scene::DrawBattery(const XrPosef& eye, const XrFovf& fov, int side, const X
   glUniform4f(glGetUniformLocation(battery_, "eq"), -e.x, -e.y, -e.z, e.w);
   glUniform3f(glGetUniformLocation(battery_, "ep"), eye.position.x, eye.position.y, eye.position.z);
   glUniform4f(glGetUniformLocation(battery_, "proj"), 2 / (tr - tl), 2 / (tu - td), (tr + tl) / 2, (tu + td) / 2);
-  glUniform1f(glGetUniformLocation(battery_, "lit"), float(std::clamp((percent + 24) / 25, 1, 4)));
+  glUniform1f(glGetUniformLocation(battery_, "lit"), percent < 30 ? 1.f : percent < 60 ? 2.f : percent < 90 ? 3.f : 4.f);
   glBindVertexArray(vao_);
   glDrawArrays(GL_TRIANGLE_STRIP, 0, kBatteryStripPoints);
   glBindVertexArray(0);

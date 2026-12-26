@@ -19,7 +19,10 @@ PROFILES = ("pico-4", "pico-4u", "oculus-touch-v2", "oculus-touch-v3", "meta-que
             "htc-vive-focus-3")
 WIDTH, HEIGHT, COLUMNS = 0.0126, 0.0042, 9   # metres; points across
 ABOVE = 0.0004         # over the surface
-STATUS = 0.02          # the side of the square SteamVR draws on, as on Valve's controllers
+# SteamVR's picture for a status part (dashboard/css, controllerstatus): 256 x 256 px, a hand icon and, under it, four
+# lights. Only the lights are taken: left, top, right, bottom. They are elsewhere under 15 %, which PICO never gives.
+STATUS_LIGHTS = (62, 172, 199, 197)
+STATUS_WIDTH = 0.0142  # metres
 FROM_BOTTOM = 0.016    # up the handle
 
 
@@ -90,13 +93,13 @@ def strip(profile, side):
 
 
 def status(name, side):
-    """<name>_status.obj: a square of the handle's surface, texture upright (0,0 bottom left), in the driver's frame."""
+    """<name>_status.obj: the handle's surface at the lights' place, in the driver's frame, showing only the four lights of
+    SteamVR's picture."""
     folder = os.path.join(MODELS, name)
     points, tris = [], []
     for part in ("body", "body1"):
-        path = os.path.join(folder, "%s_%s.obj" % (name, part))
         first = len(points)
-        for line in open(path) if os.path.exists(path) else ():
+        for line in open(os.path.join(folder, "%s_%s.obj" % (name, part))):
             w = line.split()
             if w and w[0] == "v":
                 points.append([float(x) for x in w[1:4]])
@@ -111,23 +114,21 @@ def status(name, side):
         middle = np.array([(near[:, 0].min() + near[:, 0].max()) / 2, near[:, 1].max(), z])
     else:
         middle = np.array([0.0066 * m, 0.007, 0.1457])
-    middle = middle + r[:, 1] * 0.007   # its lower edge at the lights' place
-    n, lines, faces = 7, [], []
-    grid = [(i, j) for j in range(n) for i in range(n)]
-    for i, j in grid:
-        u, v = i / (n - 1), j / (n - 1)
-        # Past the handle's side: as deep as the last point on it.
-        for back in np.linspace(1, 0.5, 26):
-            p = hit(points, tris, middle + r @ np.array([(u - 0.5) * STATUS * back, (v - 0.5) * STATUS, 0.03]), -r[:, 2])
-            if p is not None:
-                break
-        assert p is not None, "%s: status off the handle" % name
-        p = p + r[:, 2] * ABOVE
-        lines.append(("v %.5f %.5f %.5f" % tuple(p), "vt %.4f %.4f" % (u, v)))
-    for j in range(n - 1):
-        for i in range(n - 1):
-            a = j * n + i + 1
-            faces += [(a, a + 1, a + n + 1), (a, a + n + 1, a + n)]
+    left, top, right, bottom = STATUS_LIGHTS
+    width = STATUS_WIDTH
+    height = width * (bottom - top) / (right - left)
+    rows, lines, faces = 3, [], []
+    for j in range(rows):
+        for i in range(COLUMNS):
+            u, v = i / (COLUMNS - 1), j / (rows - 1)
+            p = hit(points, tris, middle + r @ np.array([(u - 0.5) * width, (v - 0.5) * height, 0.03]), -r[:, 2])
+            assert p is not None, "%s: status off the handle" % name
+            lines.append(("v %.5f %.5f %.5f" % tuple(p + r[:, 2] * ABOVE),
+                          "vt %.4f %.4f" % ((left + u * (right - left)) / 256, 1 - (bottom + v * (top - bottom)) / 256)))
+    for j in range(rows - 1):
+        for i in range(COLUMNS - 1):
+            a = j * COLUMNS + i + 1
+            faces += [(a, a + 1, a + COLUMNS + 1), (a, a + COLUMNS + 1, a + COLUMNS)]
     with open(os.path.join(folder, name + "_status.obj"), "w", newline="\n") as f:
         f.write("mtllib %s_body.mtl\n" % name + "\n".join(v for v, _ in lines) + "\n" + "\n".join(t for _, t in lines) +
                 "\nvn %.4f %.4f %.4f\nusemtl body\n" % tuple(r[:, 2]) +

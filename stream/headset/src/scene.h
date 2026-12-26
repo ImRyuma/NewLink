@@ -22,7 +22,7 @@ class Scene {
   bool HasControllers() const { return mesh_[0].count && mesh_[1].count; }
   // Controller `side` (0 left) at its OpenXR grip pose, depth-tested: the bound framebuffer needs a depth buffer.
   void DrawController(const XrPosef& eye, const XrFovf& fov, int side, const XrPosef& grip);
-  // Its battery on the handle, once it is drawn: four lights, 25 % each. Nothing for an unknown level (-1).
+  // Its battery on the handle, once it is drawn: four lights, lit from 30, 60 and 90 % as in SteamVR. Nothing for an unknown level (-1).
   void DrawBattery(const XrPosef& eye, const XrFovf& fov, int side, const XrPosef& grip, int percent);
   // 4x MSAA for a framebuffer that renders into `texture` (GL_EXT_multisampled_render_to_texture: resolved on the
   // tile, no extra pass): attaches it to the bound framebuffer and gives `depth` multisampled storage. False without
