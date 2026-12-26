@@ -260,6 +260,7 @@ class StreamServer {
   uintptr_t face_socket_ = ~uintptr_t(0);              // UDP socket to VRCFaceTracking (INVALID_SOCKET: none yet)
   void SendFace(const uint8_t* d, size_t n);
   ControllerInput input_[2];
+  int64_t tracking_ms_ = 0;         // PC clock of the last Tracking message, under track_mu_
   Fov fov_[2];
   Fov render_fov_[2];
   bool render_fov_set_ = false;
