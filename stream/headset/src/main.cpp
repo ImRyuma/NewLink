@@ -593,6 +593,7 @@ class App {
   Swapchain desktop_sc_;
   XrPosef desktop_pose_{{0, 0, 0, 1}, {0, 1.5f, -2}};
   bool desktop_placed_ = false, bar_shown_ = false;
+  XrTime recentre_at_ = 0;   // the headset was recentred: the panel and the screen come back in front then; 0 no
   XrPosef bar_pose_{{0, 0, 0, 1}, {0, 1, -2}};   // the bar under the virtual screen (UpdateDesktopBar)
   float BarHigh() const { return Panel::kMetersHigh * float(panel_.DesktopStrip()) / Panel::kHeight; }
   float DesktopMetersWide() const { return float(menu_settings_.desktop_size) / 100.0f; }
@@ -2274,6 +2275,9 @@ void App::PollXrEvents() {
       } else if (state_ == XR_SESSION_STATE_EXITING || state_ == XR_SESSION_STATE_LOSS_PENDING) {
         quit_ = true;
       }
+    } else if (ev.type == XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING) {
+      recentre_at_ = reinterpret_cast<XrEventDataReferenceSpaceChangePending*>(&ev)->changeTime;
+      LOGI("the headset was recentred");
     } else if (ev.type == XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING) {
       quit_ = true;
     }
@@ -2331,6 +2335,11 @@ void App::Frame() {
     }
     bool streaming = net_.connected() && video_[0].image && (desktop || video_[1].image);
     const bool show_desktop = streaming && desktop && desktop_sc_.handle;
+    // The floor-level space may stay where it was (Quest's does): what was put in front of the user is put there again.
+    if (recentre_at_ && fs.predictedDisplayTime >= recentre_at_) {
+      recentre_at_ = 0;
+      panel_shown_ = desktop_placed_ = false;
+    }
     if (show_desktop && !desktop_placed_) {
       PlaceDesktop(head.pose);
     }
