@@ -1,6 +1,8 @@
 #include "passthrough.h"
 
 #include <android/log.h>
+#include <strings.h>
+#include <sys/system_properties.h>
 
 #include <cstring>
 
@@ -16,9 +18,20 @@ F Proc(XrInstance instance, const char* name) {
   return reinterpret_cast<F>(f);
 }
 
+// Not offered on PICO and VIVE yet: over a game, with the menu open, a PICO 4 Pro fell from 90 to 60 frames a second, and
+// no VIVE was tried. To work on it: `setprop debug.newlink.passthrough 1`, then start the app again.
+bool Offered() {
+  char p[PROP_VALUE_MAX] = "";
+  if (__system_property_get("debug.newlink.passthrough", p) > 0 && p[0] == '1') return true;
+  __system_property_get("ro.product.manufacturer", p);
+  return strcasecmp(p, "Pico") && strcasecmp(p, "HTC");
+}
+
 }  // namespace
 
 void Passthrough::PickExtensions(const std::vector<XrExtensionProperties>& exts, std::vector<const char*>* enable) {
+  offered_ = Offered();
+  if (!offered_) return;
   auto pick = [&](const char* name) {
     for (auto& e : exts)
       if (!std::strcmp(e.extensionName, name)) {
@@ -35,6 +48,10 @@ void Passthrough::PickExtensions(const std::vector<XrExtensionProperties>& exts,
 void Passthrough::Init(XrInstance instance, XrSystemId system, XrSession session) {
   instance_ = instance;
   session_ = session;
+  if (!offered_) {
+    LOGI("passthrough: not offered on this headset yet");
+    return;
+  }
   uint32_t n = 0;
   xrEnumerateEnvironmentBlendModes(instance, system, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, 0, &n, nullptr);
   std::vector<XrEnvironmentBlendMode> modes(n);

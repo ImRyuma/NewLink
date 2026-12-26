@@ -30,6 +30,7 @@ class Passthrough {
 
   XrInstance instance_ = XR_NULL_HANDLE;
   XrSession session_ = XR_NULL_HANDLE;
+  bool offered_ = false;   // this brand of headset gets it
   bool fb_ = false, htc_ = false, alpha_blend_ = false, boundary_ = false;   // offered by the runtime
   bool shown_ = false, refused_ = false;
   XrPassthroughFB fb_feature_ = XR_NULL_HANDLE;
