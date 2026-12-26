@@ -28,6 +28,7 @@ foreach ($t in $Targets) {
     "rate_test" { $srcs = @("`"$(Join-Path $here 'tools/rate_test.cpp')`""); $libs = "" }
     "calib_test" { $srcs = @("`"$(Join-Path $here 'tools/calib_test.cpp')`""); $libs = "" }
     "pacer_test" { $srcs = @("`"$(Join-Path $here 'tools/pacer_test.cpp')`""); $libs = "" }
+    "hand_pointer_test" { $srcs = @("`"$(Join-Path $here 'tools/hand_pointer_test.cpp')`""); $libs = ""; $extra = "/I`"$(Join-Path $repo 'third_party/openxr/include')`"" }
     "headset_feedback_test" { $srcs = @("`"$(Join-Path $here 'tools/headset_feedback_test.cpp')`""); $libs = "" }
     "gpu_pacer_test" { $srcs = @("`"$(Join-Path $here 'tools/gpu_pacer_test.cpp')`""); $libs = "" }
     "auth_test" { $srcs = @("`"$(Join-Path $here 'tools/auth_test.cpp')`"", "`"$(Join-Path $here 'src/newlink_link.cpp')`""); $libs = "ws2_32.lib" }

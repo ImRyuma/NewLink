@@ -87,10 +87,11 @@ out float k;
 void main() { k = gl_VertexID < 2 ? 0.0 : 1.0; gl_Position = pts[gl_VertexID]; })";
 const char* kRayFs = R"(#version 300 es
 precision mediump float;
+uniform float end_alpha;
 in float k;
 out vec4 color;
 void main() {   // the accent gradient, #7088ff to #9d7bf0, fading along the ray
-  float a = mix(0.85, 0.25, k);
+  float a = mix(0.85, end_alpha, k);
   color = vec4(mix(vec3(0.162, 0.246, 1.0), vec3(0.337, 0.198, 0.871), k) * a, a);
 })";
 // Controller models: grip space -> stage (mq, mp) -> eye (eq: the eye's inverse orientation, ep) -> clip, from the
@@ -389,7 +390,17 @@ void Scene::DrawVeil(float alpha) {
   glDisable(GL_BLEND);
 }
 
-void Scene::DrawRay(const XrPosef& eye, const XrFovf& fov, const XrVector3f& from, const XrVector3f& to) {
+void Scene::DrawHand(const XrPosef& eye, const XrFovf& fov, const XrVector3f* joints) {
+  for (int j = XR_HAND_JOINT_THUMB_METACARPAL_EXT; j < XR_HAND_JOINT_COUNT_EXT; j++) {
+    const bool first = j == XR_HAND_JOINT_THUMB_METACARPAL_EXT || j == XR_HAND_JOINT_INDEX_METACARPAL_EXT ||
+                       j == XR_HAND_JOINT_MIDDLE_METACARPAL_EXT || j == XR_HAND_JOINT_RING_METACARPAL_EXT ||
+                       j == XR_HAND_JOINT_LITTLE_METACARPAL_EXT;   // each finger starts at the wrist
+    DrawRay(eye, fov, joints[first ? XR_HAND_JOINT_WRIST_EXT : j - 1], joints[j], 0.004f, 0.85f);
+  }
+}
+
+void Scene::DrawRay(const XrPosef& eye, const XrFovf& fov, const XrVector3f& from, const XrVector3f& to, float half,
+                    float end_alpha) {
   XrQuaternionf inv{-eye.orientation.x, -eye.orientation.y, -eye.orientation.z, eye.orientation.w};
   auto view = [&](const XrVector3f& p) {
     return Rot(inv, {p.x - eye.position.x, p.y - eye.position.y, p.z - eye.position.z});
@@ -400,7 +411,6 @@ void Scene::DrawRay(const XrPosef& eye, const XrFovf& fov, const XrVector3f& fro
   XrVector3f s{d.y * m.z - d.z * m.y, d.z * m.x - d.x * m.z, d.x * m.y - d.y * m.x};   // across the ray, facing the eye
   float n = std::sqrt(s.x * s.x + s.y * s.y + s.z * s.z);
   if (n < 1e-6f) return;
-  const float half = 0.0025f;
   s = {s.x / n * half, s.y / n * half, s.z / n * half};
   float tl = std::tan(fov.angleLeft), tr = std::tan(fov.angleRight), td = std::tan(fov.angleDown),
         tu = std::tan(fov.angleUp);
@@ -420,6 +430,7 @@ void Scene::DrawRay(const XrPosef& eye, const XrFovf& fov, const XrVector3f& fro
   glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
   glUseProgram(ray_);
   glUniform4fv(glGetUniformLocation(ray_, "pts"), 4, pts);
+  glUniform1f(glGetUniformLocation(ray_, "end_alpha"), end_alpha);
   glBindVertexArray(vao_);
   glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
   glDisable(GL_BLEND);

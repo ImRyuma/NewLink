@@ -15,7 +15,11 @@ class Scene {
   // eye: the eye's pose in the base (stage) space, fov its field of view. Draws into the bound framebuffer.
   void DrawRoom(const XrPosef& eye, const XrFovf& fov);
   void DrawVeil(float alpha);
-  void DrawRay(const XrPosef& eye, const XrFovf& fov, const XrVector3f& from, const XrVector3f& to);
+  // half: half its width in metres. end_alpha: how opaque its far end is (its near end: 0.85).
+  void DrawRay(const XrPosef& eye, const XrFovf& fov, const XrVector3f& from, const XrVector3f& to, float half = 0.0025f,
+               float end_alpha = 0.25f);
+  // A bare hand as its bones, in the ray's colours: XR_HAND_JOINT_COUNT_EXT positions.
+  void DrawHand(const XrPosef& eye, const XrFovf& fov, const XrVector3f* joints);
   // The controllers' meshes and textures, assets/controllers/<profile>_left|right.bin and .tex (or <profile>.tex for
   // both sides), from convert_webxr_controllers.py --headset.
   bool LoadControllers(AAssetManager* assets, const char* profile);
