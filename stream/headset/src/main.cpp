@@ -353,6 +353,7 @@ class App {
   void ApplyPendingConfig();
   void UpdateVideoPair();
   bool UpdateVideo(int eye, uint32_t min_frame, uint32_t keep);
+  void CountSlack(int64_t ready_ns);
   void ReleaseVideo(int eye);
   void RetireVideo(int eye);     // ReleaseVideo once the GPU is done with the picture
   void ReapRetired(bool wait);   // gives back the retired pictures the GPU is done with (all of them with wait)
@@ -1168,7 +1169,11 @@ void App::UpdateVideoPair() {
       const EyeVideo& other = video_[1 - e];
       uint32_t min_frame = other.image ? other.pose.frame : 0;
       if (video_[e].image && int32_t(video_[e].pose.frame + 1 - min_frame) > 0) min_frame = video_[e].pose.frame + 1;
-      if (!UpdateVideo(e, min_frame, keep_frames_) && e == 0 && video_[0].image) empty_++;
+      if (UpdateVideo(e, min_frame, keep_frames_)) {
+        if (e == 0) CountSlack(video_[0].pose.ready_ns);
+      } else if (e == 0 && video_[0].image) {
+        empty_++;
+      }
     }
     return;
   }
@@ -1191,7 +1196,8 @@ void App::UpdateVideoPair() {
   // Like AcquireNext's jitter buffer: at most `keep` common frames left waiting behind the one shown.
   const size_t pick = both_.size() > size_t(keep_frames_) + 1 ? both_.size() - keep_frames_ - 1 : 0;
   const uint32_t target = both_[pick];
-  for (int e = 0; e < 2; e++) UpdateVideo(e, target, 64);
+  const bool left = UpdateVideo(0, target, 64), right = UpdateVideo(1, target, 64);
+  if (left && right) CountSlack(std::max(video_[0].pose.ready_ns, video_[1].pose.ready_ns));
 }
 
 bool App::UpdateVideo(int eye, uint32_t min_frame, uint32_t keep) {
@@ -1221,17 +1227,19 @@ bool App::UpdateVideo(int eye, uint32_t min_frame, uint32_t keep) {
   glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
   glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
   glEGLImageTargetTexture2DOES_(GL_TEXTURE_EXTERNAL_OES, ei);
-  if (eye == 0) {
-    frames_shown_++;
-    if (pose.ready_ns) {
-      double slack = double(NowNs() - pose.ready_ns) / 1e6;
-      slack_sum_ += slack;
-      slack_n_++;
-      slacks_.push_back(float(slack));
-      if (slack < slack_min_) slack_min_ = slack;
-    }
-  }
+  if (eye == 0) frames_shown_++;
   return true;
+}
+
+// How long the picture shown now had been ready. Of the two eyes, the later one: they are shown together, and the PC's
+// frame sync would otherwise time its frames on the first, which left the second no margin.
+void App::CountSlack(int64_t ready_ns) {
+  if (!ready_ns) return;
+  const double slack = double(NowNs() - ready_ns) / 1e6;
+  slack_sum_ += slack;
+  slack_n_++;
+  slacks_.push_back(float(slack));
+  if (slack < slack_min_) slack_min_ = slack;
 }
 
 void App::ApplyPendingConfig() {
@@ -2325,7 +2333,7 @@ void App::Frame() {
     } else if (desktop) {
       // One picture: the newest decoded one (the screen does not need a jitter buffer).
       uint32_t after = video_[0].image ? video_[0].pose.frame + 1 : 0;
-      UpdateVideo(0, after, 0);
+      if (UpdateVideo(0, after, 0)) CountSlack(video_[0].pose.ready_ns);
     } else {
       UpdateVideoPair();
     }

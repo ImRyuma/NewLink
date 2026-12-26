@@ -705,6 +705,7 @@ class Hmd : public ITrackedDeviceServerDriver, public IVRDisplayComponent, publi
         Log(follow ? "frame timing: the game keeps up again, following the headset's frames"
                    : "frame timing: the game is below the refresh rate, steady clock until it keeps up");
       followed = follow;
+      s_->pacer().SetFollowing(follow);
       next = follow ? s_->pacer().Next(next, period) : next + period;
       newlink::FramePacer::SleepUntil(next);
       VRServerDriverHost()->VsyncEvent(0);
