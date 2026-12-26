@@ -1,4 +1,5 @@
 #include "server.h"
+#include "grip_offset.h"
 
 #include "../src/encoder_d3d12.h"
 #include "../src/encoder_nvenc.h"
@@ -116,25 +117,19 @@ void ApplyLocal(TrackedPose& t, const float q_off[4], const float p_off[3]) {
 }
 
 // The headset app sends the OpenXR grip pose of each controller; SteamVR wants the pose its controller render models
-// (Quest 2 Touch, PICO 4) are drawn from. The conversion follows ALVR, which streams PICO 4 controllers the same way:
-// its client moves the PICO grip pose by (-1, -3.5, 0) cm turned 6 degrees about y then -6 degrees about x
-// (alvr/client_openxr/src/interaction.rs), and its server moves that by its default controller offset, 11 cm back
-// along z (alvr/session/src/settings.rs). Right hand mirrored. The render models' own "openxr_grip" component gave the
-// same position but a 20.6 degree tilt, and the controllers then drifted from the hands as they turned.
-// HTC VIVE controllers (Focus 3 profile): 12 cm along the handle, not turned. Bracketed by a tester on a VIVE XR Elite by
-// touching the two rings together: at 13 cm (ALVR's) the drawn rings went into each other, at 9.7 cm (the "handgrip" of
-// SteamVR's model) they were apart. The headset app's own model follows (kViveGripFix in stream/headset/src/main.cpp).
-void GripToTouchPose(TrackedPose& t, int side, bool vive) {
+// (Quest 2 Touch, PICO 4) are drawn from: grip_offset.h, per maker.
+void GripToTouchPose(TrackedPose& t, int side, bool vive, bool quest) {
   if (!t.valid) return;
   const float mirror = side == 0 ? 1.0f : -1.0f;
+  const GripOffset o = GripOffsetOf(side, vive, quest);
   float ry[4], rx[4], q[4];
-  AxisQuat(1, vive ? 0.0f : 6.0f * mirror, ry);
-  AxisQuat(0, vive ? 0.0f : -6.0f, rx);
+  AxisQuat(1, o.yaw, ry);
+  AxisQuat(0, o.pitch, rx);
   QuatMul(ry, rx, q);
-  const float back[3] = {0, 0, vive ? -0.12f : -0.11f};
+  const float back[3] = {0, 0, o.back};
   float b[3];
   QuatRotate(q, back, b);
-  const float p[3] = {(vive ? 0.0f : -0.01f * mirror) + b[0], (vive ? 0.0f : -0.035f) + b[1], b[2]};
+  const float p[3] = {o.p[0] + b[0], o.p[1] + b[1], o.p[2] + b[2]};
   ApplyLocal(t, q, p);
   // Hand tuning on top, in the device's own frame.
   const HandTuning tune = LoadTuning();
@@ -930,7 +925,7 @@ bool StreamServer::hand_mode(int side, TrackedPose* device, HandJointPose* joint
     std::memcpy(t.p, joints[0].p, sizeof t.p);
   }
   t.timestamp_ns = head_.timestamp_ns;
-  GripToTouchPose(t, side, vive_);
+  GripToTouchPose(t, side, vive_, quest_);
   *device = t;
   return true;
 }
@@ -1010,6 +1005,7 @@ void StreamServer::OnAppMessage(uint8_t type, const uint8_t* d, size_t n) {
         std::string lower = headset_model_;
         for (char& ch : lower) ch = char(std::tolower(static_cast<unsigned char>(ch)));
         vive_ = lower.find("vive") != std::string::npos;   // "VIVE Focus 3", "VIVE XR Series", "VIVE Focus Vision"
+        quest_ = lower.find("quest") != std::string::npos || lower.find("oculus") != std::string::npos;
       }
       headset_gen_++;
       if (i.refresh_hz > 20 && i.refresh_hz < 1000) frame_period_ns_ = int64_t(1e9 / i.refresh_hz);
@@ -1074,7 +1070,7 @@ void StreamServer::OnAppMessage(uint8_t type, const uint8_t* d, size_t n) {
           std::memcpy(p.lin_vel, c.linear_velocity, 12);
           std::memcpy(p.ang_vel, c.angular_velocity, 12);
         }
-        GripToTouchPose(p, s, vive_);
+        GripToTouchPose(p, s, vive_, quest_);
         p.timestamp_ns = p.valid ? t.time : 0;
         ctrl_[s] = p;
         ControllerInput& in = input_[s];

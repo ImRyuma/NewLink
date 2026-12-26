@@ -270,6 +270,7 @@ class StreamServer {
   std::atomic<uint64_t> tracking_gen_{0};
   std::string headset_model_;   // under track_mu_
   std::atomic<bool> vive_{false};   // the headset is an HTC VIVE (its controllers' grip pose differs from PICO's)
+  std::atomic<bool> quest_{false};  // the same for a Meta Quest
   std::atomic<uint64_t> headset_gen_{0};
   std::array<TrackedPose, 128> history_{};  // head poses received, to match the render pose
   // Foveated encoding: gaze samples received (under track_mu_), and the centre zone of each eye's picture now.

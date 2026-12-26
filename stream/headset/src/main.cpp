@@ -75,6 +75,9 @@ XrVector3f Rotate(const XrQuaternionf& q, const XrVector3f& v) {
 // HTC's runtime puts the grip 3.2 cm lower on the handle than its WebXR model, which the VIVE mesh comes from; same place
 // as in SteamVR (GripToTouchPose in stream/driver/server.cpp).
 constexpr XrPosef kViveGripFix{{0, 0, 0, 1}, {0, -0.002f, -0.032f}};
+// Quest's too, whose WebXR models are not drawn from the runtime's grip either: 17 degrees and 4.5 cm away from it. The
+// same place as in SteamVR, worked out for the Touch Plus and Pro models (within 4 mm for the Quest 2's).
+XrPosef QuestGripFix(int side) { return {{-0.1478f, 0, 0, 0.9890f}, {side ? -0.0037f : 0.0037f, -0.012f, -0.0435f}}; }
 XrPosef Compose(const XrPosef& a, const XrPosef& b) {  // b expressed in a's frame
   XrVector3f t = Rotate(a.orientation, b.position);
   return {Mul(a.orientation, b.orientation), {a.position.x + t.x, a.position.y + t.y, a.position.z + t.z}};
@@ -365,6 +368,7 @@ class App {
   // out from the pose `space` has a little after `time` instead. False when that later pose is not known.
   bool VelocityFromPoses(XrSpace space, XrTime time, const XrPosef& now, float linear[3], float angular[3]);
   bool htc_ = false;   // an HTC VIVE headset (ro.product.manufacturer)
+  bool quest_ = false;   // a Meta headset, likewise
   // HTC: the head pose sent to the PC, `ahead_ns` after the display time, worked out here from the head's motion over
   // the 10 ms before the display time instead of asked of the runtime for that later time: a VIVE XR Elite showed wide
   // black edges on fast turns. Velocities from the same motion. False: not known.
@@ -686,6 +690,7 @@ void App::FillCapabilities() {
   __system_property_get("ro.product.manufacturer", prop);
   std::snprintf(caps_.manufacturer, sizeof caps_.manufacturer, "%s", prop);
   htc_ = !strcasecmp(prop, "HTC");
+  quest_ = !strcasecmp(prop, "Oculus") || !strcasecmp(prop, "Meta");
   prop[0] = 0;
   __system_property_get("ro.product.model", prop);
   std::snprintf(caps_.model, sizeof caps_.model, "%s", prop);
@@ -2636,7 +2641,11 @@ void App::Frame() {
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
         if (desktop_ray) scene_.DrawRay(ray_eye_[e], ray_fov_[e], ray_from_, ray_to_);
         for (int h = 0; h < 2; h++)
-          if (hands[h]) scene_.DrawController(ray_eye_[e], ray_fov_[e], h, htc_ ? Compose(GetPose(t.hand[h].pose), kViveGripFix) : GetPose(t.hand[h].pose));
+          if (hands[h]) {
+            const XrPosef grip = GetPose(t.hand[h].pose);
+            scene_.DrawController(ray_eye_[e], ray_fov_[e], h,
+                                  htc_ ? Compose(grip, kViveGripFix) : quest_ ? Compose(grip, QuestGripFix(h)) : grip);
+          }
         const GLenum depth = GL_DEPTH_ATTACHMENT;   // never written back to memory
         glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &depth);
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
