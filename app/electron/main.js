@@ -281,8 +281,9 @@ let keepCable = false;   // NewLink closes and the stream goes on, or NewLink op
 function syncCable() {
   if (!cable) cable = new CableOnDemand({ file: path.join(app.getPath("userData"), "cable-on.json"), log: sessionLog,
     find: async () => { await readAudioDevices(); return disabledCable; },
-    run: (on, ids) => new Promise((resolve, reject) => execFile(DESKTOP_EXE, [on ? "--cable-on" : "--cable-off", ids.join(",")],
-      { windowsHide: true, timeout: 10000 }, (e, out) => (e ? reject(new Error(String(out).trim() || e.message)) : resolve()))),
+    run: (on, ids, defaults) => new Promise((resolve, reject) => execFile(DESKTOP_EXE,
+      ["--cable-default", String(defaults), on ? "--cable-on" : "--cable-off", ids.join(",")],
+      { windowsHide: true, timeout: 10000 }, (e, out) => (e ? reject(new Error(String(out).trim() || e.message)) : resolve(String(out))))),
     onChange: () => {
       audioCache.at = 0;
       writeDriverSettings(driverValues());

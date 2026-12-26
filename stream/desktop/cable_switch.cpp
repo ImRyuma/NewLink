@@ -62,7 +62,7 @@ std::wstring Default(IMMDeviceEnumerator* en, EDataFlow flow, ERole role) {
 
 }  // namespace
 
-int SwitchCable(bool on, const std::string& ids) {
+int SwitchCable(bool on, const std::string& ids, unsigned defaults) {
   CoInitializeEx(nullptr, COINIT_MULTITHREADED);
   ComPtr<IMMDeviceEnumerator> en;
   ComPtr<IPolicyConfig> policy;
@@ -96,18 +96,26 @@ int SwitchCable(bool on, const std::string& ids) {
   const ERole roles[] = {eConsole, eMultimedia, eCommunications};
   std::wstring before[2][3];
   for (int f = 0; f < 2; f++) for (int r = 0; r < 3; r++) before[f][r] = Default(en.Get(), flows[f], roles[r]);
+  if (!on) std::printf("cable: default %u\n", HeldDefaults(before, names));
 
   for (size_t i = 0; i < devices.size(); i++) {
     if (State(devices[i].Get()) != from) continue;
     hr = policy->SetEndpointVisibility(names[i].c_str(), on);
     if (FAILED(hr)) std::printf("cable: Windows refused (0x%08lx)\n", hr);
   }
+  // The default devices the user had chosen it for, before it was turned off. An endpoint id starts with its flow.
+  for (int i = 0; on && i < 6; i++)
+    for (const std::wstring& id : names)
+      if ((defaults >> i & 1) && before[i / 3][i % 3] != id && !id.compare(0, 7, i < 3 ? L"{0.0.0." : L"{0.0.1.")) {
+        hr = policy->SetDefaultEndpoint(id.c_str(), roles[i % 3]);
+        std::printf("cable: default %s device again (0x%08lx)\n", i < 3 ? "output" : "input", hr);
+      }
   // Windows can make a device that appears the default one, a moment later: the user's sound would go to the cable.
   for (int i = 0; on && i < 20; i++) {
     Sleep(100);
     for (int f = 0; f < 2; f++)
       for (int r = 0; r < 3; r++)
-        if (TookDefault(before[f][r], Default(en.Get(), flows[f], roles[r]), names)) {
+        if (!(defaults >> (f * 3 + r) & 1) && TookDefault(before[f][r], Default(en.Get(), flows[f], roles[r]), names)) {
           hr = policy->SetDefaultEndpoint(before[f][r].c_str(), roles[r]);
           std::printf("cable: default %s device put back (0x%08lx)\n", f ? "input" : "output", hr);
         }

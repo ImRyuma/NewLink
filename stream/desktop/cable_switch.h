@@ -14,5 +14,14 @@ inline bool TookDefault(const std::wstring& before, const std::wstring& now, con
   return !before.empty() && !ours(before) && ours(now);
 }
 
+// Which of Windows' default devices are among `ids`: bit flow * 3 + role, flow 0 for outputs and 1 for inputs.
+inline unsigned HeldDefaults(const std::wstring (&now)[2][3], const std::vector<std::wstring>& ids) {
+  unsigned held = 0;
+  for (int i = 0; i < 6; i++)
+    for (const std::wstring& id : ids) if (id == now[i / 3][i % 3]) held |= 1u << i;
+  return held;
+}
+
 // ids: endpoint ids separated by commas. 0 when every device is in the state wanted; prints why otherwise.
-int SwitchCable(bool on, const std::string& ids);
+// Turned off, it prints "cable: default <HeldDefaults>"; that number as `defaults` makes them the defaults again once on.
+int SwitchCable(bool on, const std::string& ids, unsigned defaults = 0);

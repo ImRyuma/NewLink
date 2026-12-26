@@ -103,6 +103,8 @@ int main() {
     const std::vector<std::wstring> ids = {L"in", L"out"};
     Check(TookDefault(L"speakers", L"in", ids), "cable: it became the default, the previous one comes back");
     Check(!TookDefault(L"speakers", L"speakers", ids) && !TookDefault(L"speakers", L"headphones", ids), "cable: a default that is not the cable is left alone");
+    const std::wstring now[2][3] = {{L"in", L"speakers", L"in"}, {L"", L"out", L"microphone"}};
+    Check(HeldDefaults(now, ids) == (1u | 4u | 16u) && HeldDefaults(now, {L"other"}) == 0, "cable: the defaults it held are known");
     Check(!TookDefault(L"", L"out", ids) && !TookDefault(L"out", L"in", ids), "cable: no previous default to put back");
   }
   std::printf(failures ? "%d failed\n" : "all passed\n", failures);

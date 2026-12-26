@@ -31,11 +31,13 @@ function pickDisabledCable({ outputs, inputs, disabled, cable }) {
 class CableOnDemand {
   /**
    * o.file: remembers what NewLink turned on, through a crash or a reboot; o.find(): pickDisabledCable's answer now;
-   * o.run(on, ids): switches them, rejects when Windows refuses; o.onChange(): `output` or `failed` changed.
+   * o.run(on, ids, defaults): switches them, gives what it printed, rejects when Windows refuses; o.onChange(): `output` or `failed` changed.
    */
   constructor(o) {
     this.o = Object.assign({ log: () => {}, onChange: () => {}, delayMs: OFF_DELAY_MS }, o);
     const v = readJsonFile(o.file).value;
+    // The default devices the cable was when NewLink turned it off (cable_switch.h, HeldDefaults): given back with it.
+    this.defaults = v && Number.isInteger(v.defaults) ? v.defaults : 0;
     this.held = v && Array.isArray(v.ids) && v.ids.length && v.ids.every((i) => typeof i === "string") && typeof v.output === "string" ? v : null;
     this.active = false;   // what is held was turned on (or checked) by this run of NewLink
     this.failed = false;
@@ -71,8 +73,11 @@ class CableOnDemand {
     return this.ready;
   }
   set(held, active, failed = false) {
-    if (held && held !== this.held) writeJsonFile(this.o.file, held);
-    else if (!held && this.held) fs.rmSync(this.o.file, { force: true });
+    if (held && held !== this.held) writeJsonFile(this.o.file, Object.assign({}, held, { defaults: this.defaults }));
+    else if (!held && this.held) {
+      if (this.defaults) writeJsonFile(this.o.file, { defaults: this.defaults });
+      else fs.rmSync(this.o.file, { force: true });
+    }
     Object.assign(this, { held, active, failed });
     this.o.onChange();
   }
@@ -83,7 +88,7 @@ class CableOnDemand {
     if (!target || !this.wanted) return;
     this.set(target, false);   // on the disk before anything changes in Windows
     try {
-      await this.o.run(true, target.ids);
+      await this.o.run(true, target.ids, this.defaults);
       this.set(target, true);
       this.o.log({ kind: "cable", on: true });
     } catch (e) {
@@ -95,7 +100,11 @@ class CableOnDemand {
   async turnOff() {
     if (this.wanted && this.active) return;   // the headset came back meanwhile
     if (this.held) {
-      try { await this.o.run(false, this.held.ids); }
+      try {
+        const said = /cable: default (\d+)/.exec(await this.o.run(false, this.held.ids, 0) || "");
+        // A crash or a refusal in between: it may not have had them back yet, so what was known stays.
+        if (said && this.active) this.defaults = Number(said[1]);
+      }
       catch (e) { this.o.log({ kind: "cable", on: false, error: String(e && e.message || e) }); return; }   // still held: tried again later
       this.o.log({ kind: "cable", on: false });
     }

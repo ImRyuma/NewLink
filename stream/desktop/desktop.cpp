@@ -8,7 +8,7 @@
 // Started by the NewLink PC app when the headset asks for the desktop (control channel, Launch kDesktop):
 //   newlink_desktop.exe --host <headset IP> [--screen N] [--bitrate kbps] [--fps N] [--audio "" | off | <device>]
 //                       [--mic "" | off | <device>] [--parent <pid>]
-//        newlink_desktop --cable-on | --cable-off <endpoint ids>   (cable_switch.cpp)
+//        newlink_desktop [--cable-default <n>] --cable-on | --cable-off <endpoint ids>   (cable_switch.cpp)
 // It ends when the headset leaves desktop mode or disconnects, or when the parent process ends.
 // SPDX-License-Identifier: GPL-3.0-or-later
 #ifndef WIN32_LEAN_AND_MEAN
@@ -526,9 +526,11 @@ int main(int argc, char** argv) {
   Desktop::Options o;
   RuntimeStreamOptions r;   // --runtime 1: stream NewLink's OpenXR runtime instead of the screen (runtime_stream.cpp)
   bool runtime = false, bitrate_set = false;
+  unsigned cable_defaults = 0;
   for (int i = 1; i + 1 < argc; i += 2) {
     std::string k = argv[i], v = argv[i + 1];
-    if (k == "--cable-on" || k == "--cable-off") return SwitchCable(k == "--cable-on", v);   // nothing is streamed
+    if (k == "--cable-default") { cable_defaults = unsigned(std::strtoul(v.c_str(), nullptr, 10)); continue; }
+    if (k == "--cable-on" || k == "--cable-off") return SwitchCable(k == "--cable-on", v, cable_defaults);   // nothing is streamed
     if (k == "--host") o.host = v;
     else if (k == "--screen") o.screen = std::atoi(v.c_str());
     else if (k == "--bitrate") { o.bitrate_kbps = std::clamp(std::atoi(v.c_str()), 2000, 200000); bitrate_set = true; }

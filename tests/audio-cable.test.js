@@ -61,6 +61,19 @@ module.exports = [
     await d.c.sync(true); await d.c.release();
     assert.deepStrictEqual(d.ran, [], "nothing disabled: nothing touched");
   }],
+  ["the default devices the cable was come back with it, also in a new run of NewLink", async () => {
+    const given = [];
+    const run = async (on, ids, defaults) => { if (on) given.push(defaults); return on ? "" : "cable: default 5\n"; };
+    const a = make({ run });
+    await a.c.sync(true); await a.c.release(); await a.c.sync(true); await a.c.release();
+    const b = make({ file: a.file, run });
+    assert.ok(!b.c.held, "off: nothing to turn off again");
+    await b.c.sync(true);
+    assert.deepStrictEqual(given, [0, 5, 5]);
+    const crashed = make({ file: a.file, run: async () => "cable: default 0" });
+    await crashed.c.release();
+    assert.strictEqual(crashed.c.defaults, 5, "turned off before it was given them back");
+  }],
   ["Windows refuses: what may have been enabled is undone and said; a failed undo is tried again", async () => {
     let refuse = true;
     const { c, file } = make({ run: async (on) => { if (on || refuse) throw new Error("refused"); } });
