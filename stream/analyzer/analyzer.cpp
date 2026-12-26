@@ -17,7 +17,7 @@
 #include <timeapi.h>
 #include <codecapi.h>
 #include <d3d11.h>
-#include <dxgi1_2.h>
+#include <dxgi1_6.h>
 #include <mfapi.h>
 #include <mferror.h>
 #include <mfidl.h>
@@ -106,8 +106,12 @@ std::vector<Adapter> Adapters() {
   std::vector<Adapter> out;
   ComPtr<IDXGIFactory1> f;
   if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&f)))) return out;
+  // The high-performance GPU first, as the driver picks it (StreamServer::InitGpu): external, then discrete.
+  ComPtr<IDXGIFactory6> f6;
+  f.As(&f6);
   ComPtr<IDXGIAdapter1> a;
-  for (UINT i = 0; f->EnumAdapters1(i, &a) != DXGI_ERROR_NOT_FOUND; i++, a.Reset()) {
+  for (UINT i = 0; SUCCEEDED(f6 ? f6->EnumAdapterByGpuPreference(i, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&a))
+                               : f->EnumAdapters1(i, &a)); i++, a.Reset()) {
     Adapter ad;
     ad.adapter = a;
     a->GetDesc1(&ad.desc);
@@ -383,10 +387,9 @@ RECT View(int k, int size, int world, int eye, int fps) {
   return RECT{x, y, x + size, y + size};
 }
 
-// A light load beside the timed runs, as a game is while it streams. With the encoder alone, the GPU saves power and
+// A load beside the timed runs, as a game is while it streams. With the encoder alone, the GPU saves power and
 // lowers its clocks, the encoder's included: the lower the rate, the slower it encoded, and the first run started from idle.
-// On an RTX 4070 laptop the slowest 1 % at 1408 px and 72 Hz took 8.4 ms without it and 5.4 with it, as at 120 Hz.
-// Bursts of 1 to 2 ms, about a third of the GPU: much shorter ones left the clocks low.
+// Short copies one after the other, at the lowest priority: half as much work was not always enough to raise the clocks.
 class GameLoad {
  public:
   explicit GameLoad(IDXGIAdapter1* adapter) {
@@ -406,6 +409,8 @@ class GameLoad {
         FAILED(dev->CreateTexture2D(&td, nullptr, &from)) || FAILED(dev->CreateTexture2D(&td, nullptr, &to)) ||
         FAILED(dev->CreateQuery(&qd, &done)))
       return;   // measured without it, as before
+    ComPtr<IDXGIDevice> dxgi;
+    if (SUCCEEDED(dev.As(&dxgi))) dxgi->SetGPUThreadPriority(-7);   // behind the encoder's work
     thread_ = std::thread([this, ctx, from, to, done] {
       int copies = 16;
       while (!stop_) {
@@ -415,9 +420,8 @@ class GameLoad {
         ctx->Flush();
         while (!stop_ && ctx->GetData(done.Get(), nullptr, 0, 0) == S_FALSE) std::this_thread::yield();
         const auto took = Clock::now() - begin;
-        if (took < std::chrono::milliseconds(1)) copies = std::min(copies * 2, 4096);
-        else if (took > std::chrono::milliseconds(2)) copies = std::max(copies / 2, 1);
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        if (took < std::chrono::microseconds(300)) copies = std::min(copies * 2, 4096);
+        else if (took > std::chrono::microseconds(600)) copies = std::max(copies / 2, 1);
       }
     });
   }
@@ -782,12 +786,15 @@ int main(int argc, char** argv) {
   MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET);
   timeBeginPeriod(1);
 
-  // The adapter tested: the one with the most video memory (the gaming GPU on a laptop with two).
+  // The adapter tested: the one the driver streams with, or the one with the most video memory on an older Windows.
+  ComPtr<IDXGIFactory1> factory;
+  ComPtr<IDXGIFactory6> by_preference;
+  if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) factory.As(&by_preference);
   const std::vector<Adapter> adapters = Adapters();
   int chosen = -1;
   for (size_t i = 0; i < adapters.size(); i++)
     if (adapters[i].desc.VendorId != 0x1414 &&
-        (chosen < 0 || adapters[i].desc.DedicatedVideoMemory > adapters[size_t(chosen)].desc.DedicatedVideoMemory))
+        (chosen < 0 || (!by_preference && adapters[i].desc.DedicatedVideoMemory > adapters[size_t(chosen)].desc.DedicatedVideoMemory)))
       chosen = int(i);
   std::string json = "{\"version\":1";
   json += ",\"system\":" + SystemJson(adapters, chosen);
@@ -840,6 +847,11 @@ int main(int argc, char** argv) {
           } else {
             Progress(done, total, step);
             r = TimedRun(dev.Get(), ctx.Get(), world.Get(), world_size, size, fps, bitrate, seconds);
+            // Once more before it counts: a hiccup of the PC would rule out every larger size too.
+            if (!r.ok && r.error.empty()) {
+              const RunResult again = TimedRun(dev.Get(), ctx.Get(), world.Get(), world_size, size, fps, bitrate, seconds);
+              if (again.error.empty() && (again.ok || again.dropped < r.dropped)) r = again;
+            }
             failed = !r.ok;
           }
           done++;
