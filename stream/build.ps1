@@ -26,6 +26,7 @@ foreach ($t in $Targets) {
     "mic_gain_test" { $srcs = @("`"$(Join-Path $here 'tools/mic_gain_test.cpp')`"", "`"$(Join-Path $here 'src/audio.cpp')`""); $libs = "ole32.lib" }
     "audio_test" { $srcs = @("`"$(Join-Path $here 'tools/audio_test.cpp')`"", "`"$(Join-Path $here 'src/audio.cpp')`""); $libs = "ole32.lib" }
     "rate_test" { $srcs = @("`"$(Join-Path $here 'tools/rate_test.cpp')`""); $libs = "" }
+    "vive_tracker_test" { $srcs = @("`"$(Join-Path $here 'tools/vive_tracker_test.cpp')`""); $libs = "" }
     "calib_test" { $srcs = @("`"$(Join-Path $here 'tools/calib_test.cpp')`""); $libs = "" }
     "pacer_test" { $srcs = @("`"$(Join-Path $here 'tools/pacer_test.cpp')`""); $libs = "" }
     "headset_feedback_test" { $srcs = @("`"$(Join-Path $here 'tools/headset_feedback_test.cpp')`""); $libs = "" }

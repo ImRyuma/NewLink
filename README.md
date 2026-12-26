@@ -102,6 +102,7 @@
 - Face and eye tracking sent to VRCFaceTracking through NewLink's own module.
 - Hand tracking with fingers when the controllers are put down.
 - PICO Motion Tracker body points as SteamVR trackers.
+- VIVE Ultimate Trackers paired with the headset as SteamVR trackers (new, not yet tried with real trackers).
 
 **Sound**
 - The PC sound in the headset (all outputs, or only the ones you pick).

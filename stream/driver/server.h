@@ -161,6 +161,8 @@ class StreamServer {
   // Body joint j (nlp::kBodyJoints, XR_BD_body_tracking order) from the NewLink headset app; not valid when the
   // headset sends none or has not for a while.
   TrackedPose body_joint(int j) const;
+  // VIVE Ultimate Tracker in HTC's slot i (nlp::kViveTrackerSlots); not valid when it is not tracked now.
+  TrackedPose vive_tracker(int i) const;
   // Hand mode: hand tracking is on and the headset tracks this hand, which it does only while that controller is put
   // down (PICO tracks either, and keeps reporting the set-down controller's pose as valid). Then
   // *device is the pose SteamVR gets for the controller (a grip pose made from the palm, as a controller held there)
@@ -237,6 +239,9 @@ class StreamServer {
   mutable std::condition_variable track_cv_;
   TrackedPose head_, ctrl_[2];
   std::array<TrackedPose, nlp::kBodyJoints> body_{};   // under track_mu_
+  std::array<TrackedPose, nlp::kViveTrackerSlots> vive_trackers_{};   // under track_mu_
+  int64_t vive_received_ms_ = 0;                       // PC clock, under track_mu_
+  std::string vive_said_;                              // last logged, under track_mu_
   HandJointPose hand_joints_[2][kTrackedHandJoints];   // under track_mu_
   int64_t hand_received_ns_[2] = {0, 0};               // PC clock of the last sample with that hand tracked
   bool hand_mode_logged_[2] = {false, false};

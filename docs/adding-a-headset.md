@@ -102,9 +102,16 @@ only HTC standalone entry: Focus 3):
 - Model names (`ro.product.model`): "VIVE Focus 3", "VIVE XR Series" (XR Elite), "VIVE Focus Vision".
 - Manifest: ALVR marks `wave.feature.handtracking` required; HTC's docs only show `required="true"` and do not say
   whether `false` still starts the hand service. NewLink keeps `false` until a VIVE run shows hands work.
-- Not yet supported: VIVE Ultimate Trackers (`XR_HTC_vive_xr_tracker_interaction`, beta, XR Elite and Focus 3, with
-  the `wave.feature.tracker` manifest entry) and wrist trackers, so `motionTrackers` stays false for VIVE in
-  `models.js`; HTC passthrough and foveation, which NewLink does not use on any headset.
+- VIVE Ultimate Trackers (`XR_HTC_vive_xr_tracker_interaction`, beta; Focus Vision, XR Elite and Focus 3), written
+  without trackers to check them. The extension is not in the Khronos registry: its names come from HTC's OpenXR
+  plugin for Unity (`ViveXRTracker.cs`), which binds five fixed slots, `/user/xr_tracker_htc/vive_ultimate_tracker_0`
+  to `_4`, so `XR_HTC_path_enumeration` is not needed. HTC asks for ROM 1.0.999.540 or later on XR Elite, and its
+  Unity plugin adds `wave.feature.tracker` as required; NewLink has it with `required="false"`, as WiVRn does.
+  The extension is enabled, and the trackers' own action set made, only at the app start after a stream asked for them
+  (`kTrackVive`); if the runtime refuses any of it, the app goes on with the controllers alone. To check on a headset:
+  the log lines `VIVE tracker <slot>: ...`, that the controllers still work with the switch on, that a tracker keeps
+  its slot (its SteamVR serial, so its role) after a restart, and that its axes suit SteamVR's.
+- Not yet supported: VIVE wrist trackers; HTC passthrough and foveation, which NewLink does not use on any headset.
 
 Apple Vision Pro is recognised by the PC app (`models.js`) but cannot run the headset app: visionOS has no Android or
 OpenXR.

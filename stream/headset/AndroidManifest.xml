@@ -42,6 +42,8 @@
   <uses-feature android:name="wave.feature.handtracking" android:required="false" />
   <uses-feature android:name="wave.feature.eyetracking" android:required="false" />
   <uses-feature android:name="wave.feature.lipexpression" android:required="false" />
+  <!-- VIVE Ultimate Trackers (XR_HTC_vive_xr_tracker_interaction). -->
+  <uses-feature android:name="wave.feature.tracker" android:required="false" />
   <uses-permission android:name="org.khronos.openxr.permission.OPENXR" />
   <uses-permission android:name="org.khronos.openxr.permission.OPENXR_SYSTEM" />
 

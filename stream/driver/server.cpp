@@ -688,6 +688,16 @@ void StreamServer::ApplyLive(const std::string& text) {
       if (app_ready_ && app_) app_->Send(nlp::kTrackingRequest, &tracking, sizeof tracking);
     }
   }
+  // VIVE Ultimate Trackers switched on or off in NewLink.
+  const std::string vt = LiveValue(text, "viveTrackers");
+  if (!vt.empty()) {
+    const uint32_t tracking = vt != "0" ? (s_.tracking | nlp::kTrackVive) : (s_.tracking & ~nlp::kTrackVive);
+    if (tracking != s_.tracking) {
+      s_.tracking = tracking;
+      Log(std::string("live settings: VIVE trackers ") + (vt != "0" ? "on" : "off"));
+      if (app_ready_ && app_) app_->Send(nlp::kTrackingRequest, &tracking, sizeof tracking);
+    }
+  }
   const std::string bc = LiveValue(text, "micBoostCompensation");
   if (!bc.empty() && (bc != "0") != s_.mic_boost_compensation) {
     s_.mic_boost_compensation = bc != "0";
@@ -794,6 +804,13 @@ TrackedPose StreamServer::body_joint(int j) const {
                           std::chrono::steady_clock::now().time_since_epoch()).count();
   if (now - body_received_ns_ > 500'000'000) return {};
   return body_[size_t(j)];
+}
+
+TrackedPose StreamServer::vive_tracker(int i) const {
+  std::lock_guard<std::mutex> l(track_mu_);
+  // Half a second without a message: as body_joint.
+  if (i < 0 || i >= int(vive_trackers_.size()) || NowMs() - vive_received_ms_ > 500) return {};
+  return vive_trackers_[size_t(i)];
 }
 
 // One face sample to VRCFaceTracking, in PICO's face packet layout (see ServerSettings::face_port). NewLink's own
@@ -1147,6 +1164,25 @@ void StreamServer::OnAppMessage(uint8_t type, const uint8_t* d, size_t n) {
       if (!body_logged_ && (b.flags & 1)) {
         body_logged_ = true;
         Log(std::string("body tracking: joints received") + ((b.flags & 2) ? "" : " (not all tracked yet)"));
+      }
+      break;
+    }
+    case nlp::kViveTrackers: {
+      nlp::ViveTrackers v;
+      if (!nlp::ReadViveTrackers(d, n, &v)) return;
+      std::lock_guard<std::mutex> l(track_mu_);
+      vive_received_ms_ = NowMs();
+      // For the tester's report, which has no headset log: what the headset says of each slot, when it changes.
+      std::string said = v.count ? "" : "refused by the headset's runtime";
+      for (uint32_t i = 0; i < v.count; i++)
+        said += (i ? ", " : "") + std::to_string(i) + (v.trackers[i].tracked() ? " tracked" : v.trackers[i].flags ? " seen, not located" : " none");
+      if (said != vive_said_) Log("VIVE trackers: " + (vive_said_ = said));
+      for (uint32_t i = 0; i < nlp::kViveTrackerSlots; i++) {
+        TrackedPose p;
+        pose_of(v.trackers[i].pose, p);
+        p.valid = v.trackers[i].tracked();
+        p.timestamp_ns = p.valid ? v.time : 0;
+        vive_trackers_[i] = p;
       }
       break;
     }

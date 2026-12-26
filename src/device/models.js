@@ -46,14 +46,15 @@
       faceTracking: true, eyeTracking: true, handTracking: true, motionTrackers: false },
     // HTC: "VIVE Focus 3", "VIVE XR Elite", "VIVE Focus Vision". Face and eye tracking come from HTC's add-on trackers
     // (built-in eye tracking on Focus Vision), so the options stay available.
+    // viveTrackers: HTC lists all three for the VIVE Ultimate Tracker.
     { id: "vivefocusvision", match: /focus\s*vision/i, name: "VIVE Focus Vision", art: "focusvision", front: "dark",
-      faceTracking: true, eyeTracking: true, handTracking: true, motionTrackers: false },
+      faceTracking: true, eyeTracking: true, handTracking: true, motionTrackers: false, viveTrackers: true },
     { id: "vivexrelite", match: /xr\s*(elite|series)/i, name: "VIVE XR Elite", art: "xrelite", front: "mirror",
-      faceTracking: true, eyeTracking: true, handTracking: true, motionTrackers: false },
+      faceTracking: true, eyeTracking: true, handTracking: true, motionTrackers: false, viveTrackers: true },
     { id: "vivefocus3", match: /focus\s*3/i, name: "VIVE Focus 3", art: "focus3", front: "black",
-      faceTracking: true, eyeTracking: true, handTracking: true, motionTrackers: false },
+      faceTracking: true, eyeTracking: true, handTracking: true, motionTrackers: false, viveTrackers: true },
   ];
-  const UNKNOWN = { id: "unknown", name: null, art: "generic", front: "dark", faceTracking: true, eyeTracking: true, handTracking: true, motionTrackers: true };
+  const UNKNOWN = { id: "unknown", name: null, art: "generic", front: "dark", faceTracking: true, eyeTracking: true, handTracking: true, motionTrackers: true, viveTrackers: true };
 
   /** Model for a device name. Unknown names keep every option available rather than hiding features. */
   function identify(deviceName) {
