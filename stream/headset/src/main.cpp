@@ -2129,6 +2129,10 @@ void App::UpdateAudio() {
     mic_.Stop();  // the PC changed the microphone processing: reopen
     audio_state_ &= ~uint32_t(nlp::kMicToPc);
   }
+  if ((audio_state_ & nlp::kMicToPc) && mic_.lost()) {   // its device went away: reopened just below
+    mic_.Stop();
+    audio_state_ &= ~uint32_t(nlp::kMicToPc);
+  }
   if ((want & nlp::kMicToPc) && !(audio_state_ & nlp::kMicToPc)) {
     if (!HasMicPermission(env_, app_->activity->clazz)) {
       if (!mic_permission_asked_) {
