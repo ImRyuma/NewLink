@@ -542,8 +542,9 @@ RunResult TimedRun(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11Texture2D*
   for (double t : all_busy) bsum += t;
   r.busy_avg = all_busy.empty() ? NAN : bsum / all_busy.size();
   r.busy_p99 = Percentile(all_busy, 0.99);
-  // Kept up: at most 1 % of frames skipped, and even the slowest 1 % encoded within the frame time.
-  r.ok = r.dropped <= r.frames / 100 && r.busy_p99 <= 1000.0 / fps;
+  // Kept up: at most 3 % of frames skipped (one hiccup of 40 ms is over 1 %, too heavy a size skips 7 % or more),
+  // and even the slowest 1 % encoded within the frame time.
+  r.ok = r.dropped <= r.frames * 3 / 100 && r.busy_p99 <= 1000.0 / fps;
   return r;
 }
 
