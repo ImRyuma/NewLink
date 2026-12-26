@@ -1918,7 +1918,10 @@ void StreamServer::EncoderThread(int e) {
     }
     // What NewLink wants (the adaptive bitrate, or the bitrate set), divided by what the encoder is known to overshoot.
     const int want_kbps = rate_kbps_ > 0 ? rate_kbps_.load() : s_.bitrate_kbps;
-    const int give_kbps = p.calib.EncoderKbps(want_kbps);
+    // The encoder shares its bitrate over s_.fps frames a second, and space warp sends half of them: at the plain bitrate
+    // only half of what was set went out. shortcut: 1.4x and not 2x, so 70 %: frames of twice the size took the PICO 4 up
+    // to 150 ms to decode at full resolution; go higher once decode times are measured with space warp on.
+    const int give_kbps = p.calib.EncoderKbps(half_rate() ? want_kbps * 7 / 5 : want_kbps);
     if (give_kbps != p.enc_kbps) {
       if (!p.enc->SetBitrate(give_kbps) && !bitrate_refused_.exchange(true))
         Log("encoder: " + p.enc->name() + " refused a bitrate change while encoding (adaptive bitrate and calibration have no effect)");
