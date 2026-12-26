@@ -121,6 +121,9 @@ void RequestPermissions(JNIEnv* env, jobject activity, std::initializer_list<con
     if (!HasPermission(env, activity, n)) missing.push_back(n);
   if (missing.empty()) return;
   jclass cls = env->GetObjectClass(activity);
+  // StreamActivity asks for them one request after the other; the window, a plain NativeActivity, only ever makes one.
+  jmethodID queue = env->GetMethodID(cls, "queuePermissions", "([Ljava/lang/String;)V");
+  if (env->ExceptionCheck()) env->ExceptionClear();
   jmethodID req = env->GetMethodID(cls, "requestPermissions", "([Ljava/lang/String;I)V");
   jclass str = env->FindClass("java/lang/String");
   jobjectArray arr = env->NewObjectArray(jsize(missing.size()), str, nullptr);
@@ -130,7 +133,8 @@ void RequestPermissions(JNIEnv* env, jobject activity, std::initializer_list<con
     env->DeleteLocalRef(p);
     LOGI("asking for %s", missing[i]);
   }
-  if (req) env->CallVoidMethod(activity, req, arr, 1);
+  if (queue) env->CallVoidMethod(activity, queue, arr);
+  else if (req) env->CallVoidMethod(activity, req, arr, 1);
   if (env->ExceptionCheck()) env->ExceptionClear();
   env->DeleteLocalRef(arr);
   env->DeleteLocalRef(str);
