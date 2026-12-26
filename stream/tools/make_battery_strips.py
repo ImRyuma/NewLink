@@ -1,8 +1,11 @@
 # Writes stream/headset/src/battery_strips.h: where the battery lights go on each controller model of the headset app, low
-# on the handle, facing the user, where a PICO 4 controller has its own. Run after the models change (needs numpy):
+# on the handle, facing the user, where a PICO 4 controller has its own. Also gives the driver's PICO models a "status"
+# part there, on which SteamVR's dashboard draws the battery (Valve's models have one). Run after the models change, that
+# is after convert_webxr_controllers.py (needs numpy):
 #   python stream/tools/make_battery_strips.py
 # Each strip is laid on the handle by casting rays at the meshes (assets/controllers/*.bin, see headset_mesh in
 # convert_webxr_controllers.py), in the OpenXR grip pose's frame.
+import json
 import math
 import os
 
@@ -11,10 +14,12 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 ASSETS = os.path.join(HERE, "../headset/assets/controllers")
 OUT = os.path.join(HERE, "../headset/src/battery_strips.h")
+MODELS = os.path.join(HERE, "../driver/resources/rendermodels")
 PROFILES = ("pico-4", "pico-4u", "oculus-touch-v2", "oculus-touch-v3", "meta-quest-touch-plus", "meta-quest-touch-pro",
             "htc-vive-focus-3")
 WIDTH, HEIGHT, COLUMNS = 0.0126, 0.0042, 9   # metres; points across
 ABOVE = 0.0004         # over the surface
+STATUS = 0.02          # the side of the square SteamVR draws on, as on Valve's controllers
 FROM_BOTTOM = 0.016    # up the handle
 
 
@@ -83,6 +88,62 @@ def strip(profile, side):
             rows.append(p + r[:, 2] * ABOVE)
     return np.round(np.array(rows) * 1e5).astype(int)
 
+
+def status(name, side):
+    """<name>_status.obj: a square of the handle's surface, texture upright (0,0 bottom left), in the driver's frame."""
+    folder = os.path.join(MODELS, name)
+    points, tris = [], []
+    for part in ("body", "body1"):
+        path = os.path.join(folder, "%s_%s.obj" % (name, part))
+        first = len(points)
+        for line in open(path) if os.path.exists(path) else ():
+            w = line.split()
+            if w and w[0] == "v":
+                points.append([float(x) for x in w[1:4]])
+            elif w and w[0] == "f":
+                tris.append([first + int(c.split("/")[0]) - 1 for c in w[1:4]])
+    points, tris = np.array(points), np.array(tris)
+    m = 1 if side == "left" else -1
+    r = frame(np.array([0, 0.944, 0.33]), np.array([0, 0.33, -0.944]))
+    if "ultra" in name:
+        z = points[:, 2].max() - FROM_BOTTOM
+        near = points[abs(points[:, 2] - z) < 0.004]
+        middle = np.array([(near[:, 0].min() + near[:, 0].max()) / 2, near[:, 1].max(), z])
+    else:
+        middle = np.array([0.0066 * m, 0.007, 0.1457])
+    middle = middle + r[:, 1] * 0.007   # its lower edge at the lights' place
+    n, lines, faces = 7, [], []
+    grid = [(i, j) for j in range(n) for i in range(n)]
+    for i, j in grid:
+        u, v = i / (n - 1), j / (n - 1)
+        # Past the handle's side: as deep as the last point on it.
+        for back in np.linspace(1, 0.5, 26):
+            p = hit(points, tris, middle + r @ np.array([(u - 0.5) * STATUS * back, (v - 0.5) * STATUS, 0.03]), -r[:, 2])
+            if p is not None:
+                break
+        assert p is not None, "%s: status off the handle" % name
+        p = p + r[:, 2] * ABOVE
+        lines.append(("v %.5f %.5f %.5f" % tuple(p), "vt %.4f %.4f" % (u, v)))
+    for j in range(n - 1):
+        for i in range(n - 1):
+            a = j * n + i + 1
+            faces += [(a, a + 1, a + n + 1), (a, a + n + 1, a + n)]
+    with open(os.path.join(folder, name + "_status.obj"), "w", newline="\n") as f:
+        f.write("mtllib %s_body.mtl\n" % name + "\n".join(v for v, _ in lines) + "\n" + "\n".join(t for _, t in lines) +
+                "\nvn %.4f %.4f %.4f\nusemtl body\n" % tuple(r[:, 2]) +
+                "\n".join("f " + " ".join("%d/%d/1" % (k, k) for k in f3) for f3 in faces) + "\n")
+    path = os.path.join(folder, name + ".json")
+    with open(path, encoding="utf-8") as f:
+        model = json.load(f)
+    model["components"]["status"] = {"filename": name + "_status.obj", "visibility": {"default": False}}
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(model, f, indent=2)
+        f.write("\n")
+
+
+for side in ("left", "right"):
+    for model in ("newlink_pico4_controller_", "newlink_pico4ultra_controller_"):
+        status(model + side, side)
 
 with open(OUT, "w", newline="\r\n") as f:
     f.write("// Written by stream/tools/make_battery_strips.py: do not edit. The battery lights' place on each controller model, a\n"
