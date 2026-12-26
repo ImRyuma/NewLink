@@ -40,6 +40,7 @@
 #include "decoder.h"
 #include "net.h"
 #include "panel.h"
+#include "passthrough.h"
 #include "links.h"
 #include "scene.h"
 #include "shared.h"
@@ -573,6 +574,7 @@ class App {
   float display_hz_ = 0;
   Panel panel_;
   Scene scene_;
+  Passthrough passthrough_;   // the real room behind the panel (menu_settings_.passthrough)
   BodyFace body_face_;   // face and body tracking for the PC (StreamConfig.tracking)
   std::atomic<int64_t> tracking_request_{-1};   // kTrackingRequest not applied yet (-1: none)
   bool panel_ok_ = false, panel_shown_ = false, menu_open_ = false;
@@ -763,6 +765,8 @@ bool App::InitXr() {
       if (!added) enable.push_back(XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME);
       has_eye_gaze_ = true;   // confirmed below, from the system's properties
     }
+  const size_t without_passthrough = enable.size();
+  passthrough_.PickExtensions(exts, &enable);
   // Logged in pieces: Android cuts log lines at about 4 KB, and the list is longer.
   for (size_t i = 0; i < list.size(); i += 900) LOGI("OpenXR extensions: %s", list.substr(i, 900).c_str());
   LOGI("PICO layer settings (super resolution): %s", xr_.pico_layer_settings ? "yes" : "no");
@@ -778,7 +782,13 @@ bool App::InitXr() {
   ci.applicationInfo.apiVersion = XR_MAKE_VERSION(1, 0, 34);
   ci.enabledExtensionCount = uint32_t(enable.size());
   ci.enabledExtensionNames = enable.data();
-  if (!XrOk(xrCreateInstance(&ci, &instance_), "xrCreateInstance")) return false;
+  if (!XrOk(xrCreateInstance(&ci, &instance_), "xrCreateInstance")) {
+    // Not worth losing the app for: once more without the passthrough's extensions.
+    if (enable.size() == without_passthrough) return false;
+    passthrough_ = {};
+    ci.enabledExtensionCount = uint32_t(without_passthrough);
+    if (!XrOk(xrCreateInstance(&ci, &instance_), "xrCreateInstance, without passthrough")) return false;
+  }
   XrInstanceProperties ip{XR_TYPE_INSTANCE_PROPERTIES};
   xrGetInstanceProperties(instance_, &ip);
   LOGI("runtime: %s %u.%u.%u", ip.runtimeName, XR_VERSION_MAJOR(ip.runtimeVersion), XR_VERSION_MINOR(ip.runtimeVersion),
@@ -830,6 +840,8 @@ bool App::InitXr() {
   sci.systemId = system_;
   if (!XrOk(xrCreateSession(instance_, &sci, &session_), "xrCreateSession")) return false;
   SetColorSpace();
+  passthrough_.Init(instance_, system_, session_);
+  if (passthrough_.available()) caps_.features |= nlc::kFeatPassthrough;
   body_face_.Init(instance_, session_, nlv::PicoRuntimeGetProcAddr());
   if (body_face_.body_available()) caps_.features |= nlc::kFeatBodyTrackingBd;
   if (body_face_.pico_face_available()) caps_.features |= nlc::kFeatFaceTrackingPico;
@@ -1781,6 +1793,8 @@ bool App::UpdatePanel(nlp::Tracking& t, const XrSpaceLocation& head, bool stream
   m.mic_used = (audio_state_ & nlp::kMicToPc) != 0;
   m.dimming_available = xr_.local_dimming;
   m.dimming = menu_settings_.dimming;
+  m.features = caps_.features;
+  m.settings = menu_settings_;
   if (test_u >= 0) {   // hover first so the click lands on the button under that point
     panel_.Update(m, test_u, test_v, false);
     u = test_u;
@@ -1824,6 +1838,7 @@ bool App::UpdatePanel(nlp::Tracking& t, const XrSpaceLocation& head, bool stream
     case PanelAction::kVolume: menu_settings_.volume = a.value; SaveMenuSettings(); SendAudioSettings(true); break;
     case PanelAction::kMic: menu_settings_.mic = a.value != 0; SaveMenuSettings(); SendAudioSettings(true); break;
     case PanelAction::kDimming: menu_settings_.dimming = a.value != 0; SaveMenuSettings(); break;
+    case PanelAction::kSetting: menu_settings_.*a.setting = a.value; SaveMenuSettings(); break;
     case PanelAction::kBackHome:
       if (VrHome()) { StopStream(); control_.ClearLaunch(); menu_open_ = false; }   // the home is here
       else ANativeActivity_finish(app_->activity);
@@ -2243,6 +2258,8 @@ void App::PollXrEvents() {
       state_ = sc->state;
       LOGI("session state %d", int(state_));
       if (state_ == XR_SESSION_STATE_READY) {
+        menu_settings_.Load(menu_settings_path_);   // the window may have changed them meanwhile
+        ApplyMenuSettings();
         XrSessionBeginInfo bi{XR_TYPE_SESSION_BEGIN_INFO};
         bi.primaryViewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
         session_running_ = XrOk(xrBeginSession(session_, &bi), "xrBeginSession");
@@ -2262,6 +2279,8 @@ void App::PollXrEvents() {
           LOGI("performance level sustained high: cpu %d, gpu %d", int(c), int(g));
         }
       } else if (state_ == XR_SESSION_STATE_STOPPING) {
+        passthrough_.HideBoundary(false, NowNs());
+        passthrough_.Show(false);
         xrEndSession(session_);
         session_running_ = false;
         // Left for the PICO home (the app keeps running behind it): the stream closes, so the PC's sound stops
@@ -2276,6 +2295,8 @@ void App::PollXrEvents() {
       }
     } else if (ev.type == XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING) {
       quit_ = true;
+    } else {
+      passthrough_.OnEvent(ev);
     }
     ev = {XR_TYPE_EVENT_DATA_BUFFER};
   }
@@ -2303,7 +2324,7 @@ void App::Frame() {
   XrCompositionLayerProjectionView rv[2] = {{XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW},
                                             {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW}};
   XrCompositionLayerProjection ray_layer{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
-  const XrCompositionLayerBaseHeader* layers[5];
+  const XrCompositionLayerBaseHeader* layers[6];
   uint32_t layer_count = 0;
 
   if (fs.shouldRender) {
@@ -2380,7 +2401,11 @@ void App::Frame() {
     // Once per frame: about 30 frames (a third of a second at 90 Hz) to reach a new sharpening strength.
     sharp_shown_ += (sharpen_ / 100.0f - sharp_shown_) * 0.1f;
 
-    if (panel_ok_ && (desktop || !video_[0].image || !video_[1].image)) scene_.DrawSky();
+    // The real room in place of NewLink's own: never around a game, where the boundary matters.
+    const bool room = passthrough_.Show(menu_settings_.passthrough && (desktop || (!video_[0].image && !video_[1].image)));
+    passthrough_.HideBoundary(room, now_ns);
+    if (room && passthrough_.Layer()) layers[layer_count++] = passthrough_.Layer();
+    if (panel_ok_ && !room && (desktop || !video_[0].image || !video_[1].image)) scene_.DrawSky();
     for (int e = 0; e < 2; e++) {
       Swapchain& sc = swapchains_[e];
       uint32_t idx = 0;
@@ -2438,6 +2463,9 @@ void App::Frame() {
         glBindVertexArray(vao_);
         glDrawArrays(GL_TRIANGLES, 0, grid ? grid * grid * 6 : 3);
         if (panel) scene_.DrawVeil(0.55f);
+      } else if (room) {
+        glClearColor(0, 0, 0, 0);
+        glClear(GL_COLOR_BUFFER_BIT);
       } else if (panel_ok_) {
         scene_.DrawRoom(Compose(grid_inv_, eye_pose), views[e].fov);
       } else {
@@ -2514,11 +2542,12 @@ void App::Frame() {
     // PICO's super resolution of the video (see pico_sr_ and PicoSrOnVideo). It
     // replaces the runtime's FB super-sampling, which would filter the same picture a second time.
     static nlv::XrLayerSettingsPico sr{nlv::kTypeLayerSettingsPico};
-    if (video_[0].image && PicoSrOnVideo()) {
+    if (video_[0].image && !room && PicoSrOnVideo()) {   // it may not keep the room's transparency
       sr.next = nullptr;
       sr.layerFlags = pico_sr_ == 2 ? nlv::kLayerSettingsNeuralSuperResolutionPico : nlv::kLayerSettingsSuperResolutionPico;
       layer.next = &sr;
     }
+    layer.layerFlags = room ? XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT : 0;   // premultiplied
     layer.space = base_space_;
     layer.viewCount = 2;
     layer.views = pv;
@@ -2657,7 +2686,7 @@ void App::Frame() {
   dimming.localDimmingMode = menu_settings_.dimming ? XR_LOCAL_DIMMING_MODE_ON_META : XR_LOCAL_DIMMING_MODE_OFF_META;
   if (xr_.local_dimming) fe.next = &dimming;
   fe.displayTime = fs.predictedDisplayTime;
-  fe.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+  fe.environmentBlendMode = passthrough_.BlendMode();
   fe.layerCount = layer_count;
   fe.layers = layers;
   xrEndFrame(session_, &fe);
@@ -2735,6 +2764,8 @@ void App::Shutdown() {
   if (!panel_sc_.fbos.empty()) glDeleteFramebuffers(GLsizei(panel_sc_.fbos.size()), panel_sc_.fbos.data());
   if (panel_sc_.handle) xrDestroySwapchain(panel_sc_.handle);
   body_face_.Shutdown();
+  passthrough_.HideBoundary(false, NowNs());
+  passthrough_.Show(false);
   if (session_) xrDestroySession(session_);
   if (instance_) xrDestroyInstance(instance_);
   if (display_ != EGL_NO_DISPLAY) {
