@@ -26,7 +26,7 @@ and not checked yet, **to check** means a lead that still needs a headset.
 | Wi-Fi RSSI, link speed, frequency (`dumpsys wifi`) | verified | to check | to check | to check |
 | Thermal status and CPU / GPU / skin temperatures (`dumpsys thermalservice`) | verified (Android 10) | to check | to check | to check |
 | Runtime frame statistics (logcat) | NewLink app statistics (verified) | `VrApi` line every second: FPS, stale frames, tears, CPU / GPU levels and load, temperature (documented) | `VRMetric` (Wave SDK), `RENDER_ATW: [FPS] new texture` (VIVE OpenXR), `CPU_USAGE` (documented) | no public logcat tag found; Google points to its Performance Metrics API (to check) |
-| Controller batteries | to do (OpenXR has no battery API; PICO's own extension to check) | `dumpsys OVRRemoteService` (to check: output format) | to check | to check |
+| Controller batteries | written: `/input/battery/value` of the PICO 4 controller profile (from PICO's SDK, not in the Khronos registry), 1 to 5 | `dumpsys OVRRemoteService` (to check: output format) | to check | to check |
 | NewLink app statistics (`NewLink` logcat tag) | verified | same app, to check | same app, to check | same app, to check |
 
 The VR Performance Logger follows the right logcat tags for the brand it finds (`getprop ro.product.manufacturer`):

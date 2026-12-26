@@ -104,11 +104,11 @@ XrSupport PickExtensions(const std::vector<XrExtensionProperties>& exts, std::ve
 
 std::vector<ControllerProfile> ControllerProfiles(const XrSupport& s) {
   std::vector<ControllerProfile> p;
-  if (s.bd_controller) p.push_back({"/interaction_profiles/bytedance/pico4_controller", true});
-  if (s.touch_plus) p.push_back({"/interaction_profiles/meta/touch_controller_plus", false});
-  if (s.touch_pro) p.push_back({"/interaction_profiles/facebook/touch_controller_pro", false});
-  if (s.focus3_controller) p.push_back({"/interaction_profiles/htc/vive_focus3_controller", false});
-  p.push_back({"/interaction_profiles/oculus/touch_controller", false});
+  if (s.bd_controller) p.push_back({"/interaction_profiles/bytedance/pico4_controller", true, true});
+  if (s.touch_plus) p.push_back({"/interaction_profiles/meta/touch_controller_plus", false, false});
+  if (s.touch_pro) p.push_back({"/interaction_profiles/facebook/touch_controller_pro", false, false});
+  if (s.focus3_controller) p.push_back({"/interaction_profiles/htc/vive_focus3_controller", false, false});
+  p.push_back({"/interaction_profiles/oculus/touch_controller", false, false});
   return p;
 }
 

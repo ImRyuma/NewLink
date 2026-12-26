@@ -66,7 +66,12 @@ XrSupport PickExtensions(const std::vector<XrExtensionProperties>& exts, std::ve
 struct ControllerProfile {
   const char* path;
   bool menu_right;
+  bool battery;   // has PICO's "/input/battery/value"
 };
+
+// PICO's battery input gives a level from 1 to 5; -1 for anything else.
+constexpr int PicoBatteryPercent(float level) { return level >= 0.5f && level < 5.5f ? int(level + 0.5f) * 20 : -1; }
+static_assert(PicoBatteryPercent(1) == 20 && PicoBatteryPercent(5) == 100 && PicoBatteryPercent(0) == -1 && PicoBatteryPercent(80) == -1);
 
 // The profiles the runtime can use, most specific first. The Oculus Touch profile is always included: most runtimes
 // map their own controllers to it.
