@@ -25,6 +25,27 @@ struct HandJointPose {
   float p[3] = {0, 0, 0};
 };
 
+// A controller put down while its hand is tracked. PICO keeps its pose valid on the table, so when the cameras lose the
+// hand for a moment, that pose must not take the hand's place: the controller comes back once it is used, or has moved.
+struct PutDownController {
+  bool down = false;
+  bool placed = false;       // p is known
+  float p[3] = {0, 0, 0};
+
+  // The hand is tracked, the controller's pose being `pos` (when valid).
+  void Put(bool valid, const float* pos) {
+    down = true;
+    placed = valid;
+    if (valid) for (int i = 0; i < 3; i++) p[i] = pos[i];
+  }
+  // A new state of the controller; used: a button, the stick or a touch.
+  void Update(bool valid, const float* pos, bool used) {
+    if (!down || !(valid || used)) return;
+    const float d[3] = {pos[0] - p[0], pos[1] - p[1], pos[2] - p[2]};
+    if (used || !placed || d[0] * d[0] + d[1] * d[1] + d[2] * d[2] > 0.03f * 0.03f) down = false;
+  }
+};
+
 namespace hand_detail {
 
 struct Q { float w = 1, x = 0, y = 0, z = 0; };

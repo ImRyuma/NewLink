@@ -167,6 +167,8 @@ class StreamServer {
   // and joints[kTrackedHandJoints] the hand's joints.
   bool hand_mode(int side, TrackedPose* device, HandJointPose* joints) const;
   // The hand devices exist (made when SteamVR starts with hand tracking on): without them there is no hand mode.
+  // The controller lies where it was put down for its hand, which the cameras lost since: not to be shown.
+  bool controller_put_down(int side) const;
   void set_hand_devices(bool on) { hand_devices_ = on; }
   // The body points NewLink last asked for while SteamVR runs ("waist,knees", empty: none; ApplyLive), and a count
   // that changes with them: the driver then adds the trackers it lacks and switches off the others.
@@ -239,6 +241,7 @@ class StreamServer {
   std::array<TrackedPose, nlp::kBodyJoints> body_{};   // under track_mu_
   HandJointPose hand_joints_[2][kTrackedHandJoints];   // under track_mu_
   int64_t hand_received_ns_[2] = {0, 0};               // PC clock of the last sample with that hand tracked
+  PutDownController put_down_[2];                      // under track_mu_
   bool hand_mode_logged_[2] = {false, false};
   std::atomic<bool> hand_devices_{false};
   mutable std::mutex body_mu_;

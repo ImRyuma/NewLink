@@ -361,7 +361,7 @@ void StreamServer::Start() {
     headset_audio_settings_ = false;
     // No button or stick stays held, and the controllers stop tracking, once the headset is gone.
     std::lock_guard<std::mutex> l(track_mu_);
-    for (int s = 0; s < 2; s++) { ctrl_[s] = {}; input_[s] = {}; }
+    for (int s = 0; s < 2; s++) { ctrl_[s] = {}; input_[s] = {}; put_down_[s] = {}; }
     tracking_gen_++;
   });
   app_->Start();
@@ -880,6 +880,11 @@ void StreamServer::SendFace(const uint8_t* d, size_t n) {
 }
 ControllerInput StreamServer::controller_input(int side) const { std::lock_guard<std::mutex> l(track_mu_); return input_[side & 1]; }
 
+bool StreamServer::controller_put_down(int side) const {
+  std::lock_guard<std::mutex> l(track_mu_);
+  return hand_devices_ && (s_.tracking & nlp::kTrackHands) && put_down_[side & 1].down;
+}
+
 bool StreamServer::hand_mode(int side, TrackedPose* device, HandJointPose* joints) const {
   side &= 1;
   const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -1084,6 +1089,8 @@ void StreamServer::OnAppMessage(uint8_t type, const uint8_t* d, size_t n) {
         in.joy_y = c.stick_y;
         in.trigger = c.trigger;
         in.grip = c.grip;
+        put_down_[s].Update(p.valid, p.p, in.buttons || in.trigger > 0.1f || in.grip > 0.1f ||
+                                              std::fabs(in.joy_x) + std::fabs(in.joy_y) > 0.2f);
       }
       tracking_gen_++;
       track_cv_.notify_all();
@@ -1179,6 +1186,7 @@ void StreamServer::OnAppMessage(uint8_t type, const uint8_t* d, size_t n) {
           }
           hand_smoother_[s].Apply(hand_joints_[s], h.time, float(hand_smoothing_pct_) / 100.0f);
           hand_received_ns_[s] = now;
+          put_down_[s].Put(ctrl_[s].valid, ctrl_[s].p);
         } else {
           hand_smoother_[s].Reset();
         }
@@ -1186,7 +1194,7 @@ void StreamServer::OnAppMessage(uint8_t type, const uint8_t* d, size_t n) {
         // PICO keeps a set-down controller's pose valid).
         if (tracked != hand_mode_logged_[s]) {
           hand_mode_logged_[s] = tracked;
-          Log(std::string(s == 0 ? "left" : "right") + (tracked ? " hand tracked: replaces the controller" : " controller back") +
+          Log(std::string(s == 0 ? "left" : "right") + (tracked ? " hand tracked: replaces the controller" : " hand lost: its controller comes back once used or moved") +
               " (controller pose " + (ctrl_[s].valid ? "valid" : "not valid") + ", " + (input_[s].active ? "active" : "not active") + ")");
         }
       }

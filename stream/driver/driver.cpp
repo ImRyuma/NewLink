@@ -924,7 +924,8 @@ class Controller : public ITrackedDeviceServerDriver {
     const bool hand_mode = s_->hand_mode(side_, &hand_device, hand_joints_);
     if (hand_) return hand_mode ? MakePose(hand_device, true, nullptr) : MakePose(TrackedPose{}, false, kFallback[side_]);
     TrackedPose t = s_->controller_pose(side_);
-    return MakePose(t, t.valid && !hand_mode, kFallback[side_]);   // put down: its hand stands in
+    // Put down: its hand stands in, or was lost by the cameras a moment ago.
+    return MakePose(t, t.valid && !hand_mode && !s_->controller_put_down(side_), kFallback[side_]);
   }
 
   void Update() {
@@ -936,7 +937,7 @@ class Controller : public ITrackedDeviceServerDriver {
       return;
     }
     // The other device of the pair is in use, or this controller belongs to a headset not connected now: disconnected.
-    if (hand_ || hand_mode || !active()) {
+    if (hand_ || hand_mode || !active() || s_->controller_put_down(side_)) {
       VRServerDriverHost()->TrackedDevicePoseUpdated(id_, GetPose(), sizeof(DriverPose_t));
       // Its buttons are let go once: a press held at the switch (PICO's hand menu gesture fires the menu button then)
       // would stay down and open SteamVR's menu.
