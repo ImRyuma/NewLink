@@ -186,6 +186,12 @@
           0.0
         ]
       }
+    },
+    "status": {
+      "filename": "newlink_pico4_controller_left_status.obj",
+      "visibility": {
+        "default": false
+      }
     }
   }
 }

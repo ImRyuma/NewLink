@@ -22,6 +22,8 @@ class Scene {
   bool HasControllers() const { return mesh_[0].count && mesh_[1].count; }
   // Controller `side` (0 left) at its OpenXR grip pose, depth-tested: the bound framebuffer needs a depth buffer.
   void DrawController(const XrPosef& eye, const XrFovf& fov, int side, const XrPosef& grip);
+  // Its battery on the handle, once it is drawn: four lights, lit from 30, 60 and 90 % as in SteamVR. Nothing for an unknown level (-1).
+  void DrawBattery(const XrPosef& eye, const XrFovf& fov, int side, const XrPosef& grip, int percent);
   // 4x MSAA for a framebuffer that renders into `texture` (GL_EXT_multisampled_render_to_texture: resolved on the
   // tile, no extra pass): attaches it to the bound framebuffer and gives `depth` multisampled storage. False without
   // the extension (then attach and allocate as usual).
@@ -29,7 +31,8 @@ class Scene {
 
  private:
   struct Mesh { GLuint vao = 0, vbo = 0, ibo = 0, tex = 0; GLsizei count = 0; };
-  GLuint room_ = 0, veil_ = 0, ray_ = 0, model_ = 0, vao_ = 0;
+  GLuint room_ = 0, veil_ = 0, ray_ = 0, model_ = 0, battery_ = 0, vao_ = 0;
+  const struct BatteryStrip* strip_ = nullptr;   // the loaded controllers'
   Mesh mesh_[2];
   float aniso_ = 0;   // GL_EXT_texture_filter_anisotropic's limit, 0 without it
   void (*rbo_ms_)(GLenum, GLsizei, GLenum, GLsizei, GLsizei) = nullptr;   // glRenderbufferStorageMultisampleEXT
