@@ -1,5 +1,7 @@
 #include "scene.h"
 
+#include "battery_strips.h"
+
 #include <EGL/egl.h>
 #include <android/log.h>
 
@@ -119,6 +121,32 @@ void main() {
   gl_Position = vec4(proj.x * (v.x + proj.z * v.z), proj.y * (v.y + proj.w * v.z),
                      -(zf + zn) / (zf - zn) * v.z - 2.0 * zf * zn / (zf - zn), -v.z);
 })";
+// The battery lights on a controller's handle (battery_strips.h), placed like the model: four of them, lit from the first.
+const char* kBatteryVs = R"(#version 300 es
+uniform vec3 pts[18];   // kBatteryStripPoints
+uniform vec4 mq, eq;
+uniform vec3 mp, ep;
+uniform vec4 proj;      // as kModelVs
+out highp vec2 at;      // across the strip in lights, and up it
+vec3 rot(vec4 q, vec3 v) { vec3 t = 2.0 * cross(q.xyz, v); return v + q.w * t + cross(q.xyz, t); }
+void main() {
+  vec3 v = rot(eq, mp + rot(mq, pts[gl_VertexID]) - ep);
+  at = vec2(float(gl_VertexID / 2) * 0.5, gl_VertexID & 1);
+  const float zn = 0.02, zf = 20.0;
+  gl_Position = vec4(proj.x * (v.x + proj.z * v.z), proj.y * (v.y + proj.w * v.z),
+                     -(zf + zn) / (zf - zn) * v.z - 2.0 * zf * zn / (zf - zn), -v.z);
+})";
+const char* kBatteryFs = R"(#version 300 es
+precision mediump float;
+uniform float lit;      // how many
+in highp vec2 at;
+out vec4 color;         // linear: the swapchain is sRGB
+void main() {
+  highp vec2 d = abs(vec2(fract(at.x), at.y) - 0.5), soft = fwidth(at) + 0.01;
+  float a = (1.0 - smoothstep(0.4 - soft.x, 0.4, d.x)) * (1.0 - smoothstep(0.5 - soft.y, 0.5, d.y));
+  vec3 on = lit > 1.5 ? vec3(0.08, 0.8, 0.25) : vec3(0.9, 0.08, 0.03);   // the last one is red
+  color = vec4(at.x < lit ? on : vec3(0.01), 1.0) * a;
+})";
 // A key light above the viewer's head, a sky/floor hemisphere ambient, a soft Blinn-Phong highlight and a cool
 // fresnel rim, so that dark plastic still shows its shape. Linear out: the swapchain is sRGB.
 const char* kModelFs = R"(#version 300 es
@@ -194,6 +222,7 @@ bool Scene::Init() {
   veil_ = Program(kFullVs, kVeilFs);
   ray_ = Program(kRayVs, kRayFs);
   model_ = Program(kModelVs, kModelFs);
+  battery_ = Program(kBatteryVs, kBatteryFs);
   glGenVertexArrays(1, &vao_);
   GLint n = 0;
   glGetIntegerv(GL_NUM_EXTENSIONS, &n);
@@ -264,6 +293,8 @@ GLuint LoadTexture(AAssetManager* assets, const std::string& name, float aniso) 
 }  // namespace
 
 bool Scene::LoadControllers(AAssetManager* assets, const char* profile) {
+  for (const BatteryStrip& b : kBatteryStrips)
+    if (!std::strcmp(b.profile, profile)) strip_ = &b;
   for (int side = 0; side < 2; side++) {
     const std::string base = std::string("controllers/") + profile + (side ? "_right" : "_left");
     const uint8_t* d = nullptr;
@@ -349,6 +380,33 @@ void Scene::DrawController(const XrPosef& eye, const XrFovf& fov, int side, cons
   glDrawElements(GL_TRIANGLES, m.count, GL_UNSIGNED_SHORT, nullptr);
   glBindVertexArray(0);
   glBindTexture(GL_TEXTURE_2D, 0);
+  glDisable(GL_DEPTH_TEST);
+}
+
+void Scene::DrawBattery(const XrPosef& eye, const XrFovf& fov, int side, const XrPosef& grip, int percent) {
+  if (percent < 0 || !strip_ || !battery_) return;
+  float pts[kBatteryStripPoints][3];
+  for (int i = 0; i < kBatteryStripPoints; i++)
+    for (int k = 0; k < 3; k++) pts[i][k] = float(strip_->side[side][i][k]) * 1e-5f;
+  const float tl = std::tan(fov.angleLeft), tr = std::tan(fov.angleRight), td = std::tan(fov.angleDown),
+              tu = std::tan(fov.angleUp);
+  const auto& q = grip.orientation;
+  const auto& e = eye.orientation;
+  glEnable(GL_DEPTH_TEST);
+  glEnable(GL_BLEND);
+  glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+  glUseProgram(battery_);
+  glUniform3fv(glGetUniformLocation(battery_, "pts"), kBatteryStripPoints, pts[0]);
+  glUniform4f(glGetUniformLocation(battery_, "mq"), q.x, q.y, q.z, q.w);
+  glUniform3f(glGetUniformLocation(battery_, "mp"), grip.position.x, grip.position.y, grip.position.z);
+  glUniform4f(glGetUniformLocation(battery_, "eq"), -e.x, -e.y, -e.z, e.w);
+  glUniform3f(glGetUniformLocation(battery_, "ep"), eye.position.x, eye.position.y, eye.position.z);
+  glUniform4f(glGetUniformLocation(battery_, "proj"), 2 / (tr - tl), 2 / (tu - td), (tr + tl) / 2, (tu + td) / 2);
+  glUniform1f(glGetUniformLocation(battery_, "lit"), float(std::clamp((percent + 24) / 25, 1, 4)));
+  glBindVertexArray(vao_);
+  glDrawArrays(GL_TRIANGLE_STRIP, 0, kBatteryStripPoints);
+  glBindVertexArray(0);
+  glDisable(GL_BLEND);
   glDisable(GL_DEPTH_TEST);
 }
 
