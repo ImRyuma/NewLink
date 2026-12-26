@@ -371,6 +371,10 @@ class App {
   void UpdatePrediction(const XrFrameState& fs);
   bool UpdatePanel(nlp::Tracking& t, const XrSpaceLocation& head, bool streaming);
   void ConfigureTracking(uint32_t flags);
+  bool Quest() const { return xr_.touch_plus || xr_.touch_pro; }   // its runtime only names these controllers
+  // Where bare hands point in the menus: a VIVE, whose whole home is in VR, and Quest, as its own menus.
+  bool MenuHands() const { return VrHome() || Quest(); }
+  XrVector3f menu_hand_[2][XR_HAND_JOINT_COUNT_EXT] = {};   // where they are, for those HandsAsControllers returned
   uint32_t HandsAsControllers(XrTime time, const XrPosef& head, nlp::Tracking* t);
   void PlacePanel(const XrPosef& head);
   // The menu's sound settings take effect at once; picture settings are read where the video is drawn.
@@ -1677,10 +1681,10 @@ nlp::Tracking App::ReadTracking(XrTime target, XrTime display, const XrSpaceLoca
   return t;
 }
 
-// Starts the trackers the PC asks for. Where the whole home is in VR (VIVE), the hands too: they point in its menus.
-void App::ConfigureTracking(uint32_t flags) { body_face_.Configure(flags | (VrHome() ? uint32_t(nlp::kTrackHands) : 0u)); }
+// Starts the trackers the PC asks for, and the hands where they point in the menus.
+void App::ConfigureTracking(uint32_t flags) { body_face_.Configure(flags | (MenuHands() ? uint32_t(nlp::kTrackHands) : 0u)); }
 
-// Bare hands in the menus of a VIVE, whose home is in VR: a tracked hand takes the place of a controller that is not in
+// Bare hands in the menus (MenuHands): a tracked hand takes the place of a controller that is not in
 // use, its pinch the trigger's. Returns the hands that did (bit 0 left, bit 1 right).
 uint32_t App::HandsAsControllers(XrTime time, const XrPosef& head, nlp::Tracking* t) {
   nlp::Hands hands;
@@ -1689,7 +1693,8 @@ uint32_t App::HandsAsControllers(XrTime time, const XrPosef& head, nlp::Tracking
   for (int h = 0; h < 2; h++) {
     nlp::ControllerState& c = t->hand[h];
     if (!hands.flags[h] || (hands.joints[h][XR_HAND_JOINT_PALM_EXT].flags & 3) != 3) continue;
-    if (c.flags & 1) { held |= 1u << h; continue; }   // the runtime still gives this controller
+    // The runtime still gives this controller. Quest's gives one for a bare hand too, and no hand for one that holds it.
+    if ((c.flags & 1) && !Quest()) { held |= 1u << h; continue; }
     XrVector3f joints[XR_HAND_JOINT_COUNT_EXT];
     for (int j = 0; j < XR_HAND_JOINT_COUNT_EXT; j++) joints[j] = GetPose(hands.joints[h][j].pose).position;
     const HandPointer p = PointWithHand(head, joints, h == 1);
@@ -1698,6 +1703,7 @@ uint32_t App::HandsAsControllers(XrTime time, const XrPosef& head, nlp::Tracking
     PutPose(c.pose, p.aim);
     PutPose(c.aim, p.aim);
     c.trigger = p.pinch;
+    std::copy(joints, joints + XR_HAND_JOINT_COUNT_EXT, menu_hand_[h]);
     bare |= 1u << h;
   }
   static uint32_t logged = 0;
@@ -2385,7 +2391,7 @@ void App::Frame() {
     if (htc_ && PredictHead(fs.predictedDisplayTime, target - fs.predictedDisplayTime, head, &pred, &pred_vel))
       pred.next = &pred_vel;
     nlp::Tracking t = ReadTracking(target, fs.predictedDisplayTime, pred, pred_vel);
-    const uint32_t bare = VrHome() && (!streaming || desktop) ? HandsAsControllers(target, pred.pose, &t) : 0;
+    const uint32_t bare = MenuHands() && (!streaming || desktop) ? HandsAsControllers(target, pred.pose, &t) : 0;
     bool panel = UpdatePanel(t, head, streaming);
     const int64_t now_ns = NowNs();
     const float dt = last_frame_ns_ ? std::min(0.1f, float(now_ns - last_frame_ns_) / 1e9f) : 0.0f;
@@ -2393,7 +2399,7 @@ void App::Frame() {
     bar_shown_ = show_desktop && !panel && panel_ok_;
     if (bar_shown_ && !UpdateDesktopBar(t)) UpdateDesktopPointer(t, dt);
     for (int h = 0; h < 2; h++)
-      if (bare & (1u << h)) t.hand[h] = {};   // for the menus only: the PC gets the hands themselves, and no model is drawn
+      if (bare & (1u << h)) t.hand[h] = {};   // for the menus only: the PC gets the hands themselves, and they are drawn as hands
     if (net_.connected()) {
       SendInfoIfChanged(views, fs);
       if (!desktop) {
@@ -2630,7 +2636,7 @@ void App::Frame() {
     bool hands[2] = {};
     if (panel || !streaming || show_desktop)
       for (int h = 0; h < 2; h++) hands[h] = scene_.HasControllers() && (t.hand[h].flags & 2);
-    if (desktop_ray || hands[0] || hands[1]) {
+    if (desktop_ray || hands[0] || hands[1] || bare) {
       for (int e = 0; e < 2; e++) {
         Swapchain& sc = ray_sc_[e];
         const int w = std::min(swapchains_[e].width, int(rec_width_)), h = std::min(swapchains_[e].height, int(rec_height_));
@@ -2674,7 +2680,8 @@ void App::Frame() {
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
         if (desktop_ray) scene_.DrawRay(ray_eye_[e], ray_fov_[e], ray_from_, ray_to_);
         for (int h = 0; h < 2; h++)
-          if (hands[h]) scene_.DrawController(ray_eye_[e], ray_fov_[e], h, GetPose(t.hand[h].pose));
+          if (bare & (1u << h)) scene_.DrawHand(ray_eye_[e], ray_fov_[e], menu_hand_[h]);
+          else if (hands[h]) scene_.DrawController(ray_eye_[e], ray_fov_[e], h, GetPose(t.hand[h].pose));
         const GLenum depth = GL_DEPTH_ATTACHMENT;   // never written back to memory
         glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &depth);
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
