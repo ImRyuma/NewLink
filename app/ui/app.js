@@ -963,7 +963,8 @@
       const nameCtl = el("div", "control-inner profile-pick"); nameCtl.append(name, save);
       rows.push(row(t("app.profiles.rename"), e.reportedName ? t("app.profiles.reported", { name: e.reportedName }) : "", nameCtl));
       // One headset seen by an older NewLink version and by NewLink's app has two entries: merge them into this one.
-      const others = p.headsets.filter((h) => h.id !== e.id);
+      // Only one of the same model, or whose model NewLink does not know.
+      const others = p.headsets.filter((h) => h.id !== e.id && (h.modelId === e.modelId || [h.modelId, e.modelId].includes("unknown")));
       if (others.length) {
         const from = dropdown(others.map((h) => option(h.id)), others[0].id, t("app.profiles.merge"));
         const same = others.find((h) => h.modelId === e.modelId && (h.via || []).join() !== (e.via || []).join());

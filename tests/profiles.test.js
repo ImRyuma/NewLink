@@ -130,6 +130,13 @@ module.exports = [
     assert.strictEqual(g.global.lastUsedDeviceId, "default");
     assert.throws(() => p.merge(g, "default", pico));
   }],
+  ["does not merge two different headset models", () => {
+    const f = p.normalize(p.migrate(flat(), { deviceId: "A", modelId: "vivexrelite", now }));
+    const a = p.deviceKey("A"), b = p.deviceKey("B");
+    p.ensureProfile(f, b, { modelId: "vivefocus3", now });
+    assert.throws(() => p.merge(f, b, a), /two headset models/);
+    assert.ok(f.headsets[a] && f.headsets[b] && f.profiles[b], "both are left as they were");
+  }],
   ["a new headset starts from its model's preset on top of the copied settings", () => {
     const f = p.migrate(flat());
     const a = p.deviceKey("A"), b = p.deviceKey("B");
