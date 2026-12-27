@@ -238,6 +238,10 @@ bool StreamServer::InitGpu(std::string* err) {
     }
     ComPtr<ID3D10Multithread> mt;
     if (SUCCEEDED(ctx_.As(&mt))) mt->SetMultithreadProtected(TRUE);
+    ComPtr<ID3D11Device5> d5;
+    if (FAILED(device_.As(&d5)) || FAILED(ctx_.As(&fence_ctx_)) ||
+        FAILED(d5->CreateFence(0, D3D11_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence_))))
+      fence_.Reset();
     // NewLink's own passes (layers, sharpening, edge warp, colour conversion) are short but sit between the game's
     // frame and the encoder: ahead of the game's work in the GPU's queue, they no longer wait for it when the game
     // keeps the GPU busy (SteamVR's compositor asks the same for itself).
@@ -1721,6 +1725,7 @@ void StreamServer::MaybeSnapshot() {
 
 bool StreamServer::SubmitFrame(const FrameLayer* layers, int count, const TrackedPose& render_pose) {
   if (!streaming() || !device_ || count <= 0) return false;
+  const auto present_start = std::chrono::steady_clock::now();
   {
     std::lock_guard<std::mutex> ll(live_mu_);
     live_.presented++;
@@ -1782,6 +1787,7 @@ bool StreamServer::SubmitFrame(const FrameLayer* layers, int count, const Tracke
   }
   if (resize_pending_) ApplyPendingResize();
   std::string err;
+  uint64_t drawn = 0;
   {
     std::lock_guard<std::mutex> g(gpu_mu_);
     if (!vs_ && !InitCompositor(&err)) { Log("compositor: " + err); return false; }
@@ -1829,6 +1835,7 @@ bool StreamServer::SubmitFrame(const FrameLayer* layers, int count, const Tracke
     ID3D11ShaderResourceView* none = nullptr;
     ctx_->PSSetShaderResources(0, 1, &none);
     ctx_->OMSetRenderTargets(0, nullptr, nullptr);
+    drawn = SignalGpu();
     ctx_->Flush();
     MaybeSnapshot();
   }
@@ -1844,6 +1851,7 @@ bool StreamServer::SubmitFrame(const FrameLayer* layers, int count, const Tracke
     p.fovea_xy[0] = fovea_xy[e][0];
     p.fovea_xy[1] = fovea_xy[e][1];
     p.frame = idx;
+    p.drawn = drawn;
     p.pose = match;
     p.key = key;
     p.has_job = true;
@@ -1851,6 +1859,9 @@ bool StreamServer::SubmitFrame(const FrameLayer* layers, int count, const Tracke
     if (p.encoding) { queued_frames_++; live_waited_++; }   // counted per eye
     p.cv.notify_all();
   }
+  const int held_us = int(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - present_start).count());
+  present_us_ += held_us;
+  if (held_us > present_max_us_) present_max_us_ = held_us;
   return true;
 }
 
@@ -1887,6 +1898,7 @@ void StreamServer::EncoderThread(int e) {
   std::vector<uint8_t> out;
   while (running_) {
     uint32_t frame;
+    uint64_t drawn, ready = 0;
     TrackedPose pose;
     bool key, fovea;
     uint8_t fovea_xy[2];
@@ -1900,6 +1912,7 @@ void StreamServer::EncoderThread(int e) {
       fovea_xy[0] = p.fovea_xy[0];
       fovea_xy[1] = p.fovea_xy[1];
       frame = p.frame;
+      drawn = p.drawn;
       pose = p.pose;
       key = p.key;
     }
@@ -1933,6 +1946,7 @@ void StreamServer::EncoderThread(int e) {
       } else {
         nv12 = p.conv.Convert(p.copy.Get());
       }
+      if (e == 0 && drawn) ready = SignalGpu();
     }
     {
       // The eye image is read (the GPU runs the commands in order): SubmitFrame may draw the next frame into it.
@@ -1952,8 +1966,28 @@ void StreamServer::EncoderThread(int e) {
         p.enc->SetZone(0.3f, 0.3f, 0.7f, 0.7f);
       }
     }
+    std::chrono::steady_clock::time_point split[3];
+    bool timed = false;
+    if (ready) {
+      // Without an event, the call returns once the GPU has reached the value (or was reset).
+      p.enc->on_queued = [&] {
+        split[0] = std::chrono::steady_clock::now();
+        fence_->SetEventOnCompletion(drawn, nullptr);
+        split[1] = std::chrono::steady_clock::now();
+        fence_->SetEventOnCompletion(ready, nullptr);
+        split[2] = std::chrono::steady_clock::now();
+        timed = true;
+      };
+    }
     bool ok = nv12 && p.enc->Encode(nv12, int64_t(frame) * 10'000'000 / s_.fps, key, out);
-    double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    p.enc->on_queued = nullptr;
+    const auto t1 = std::chrono::steady_clock::now();
+    double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    if (ok && timed) {
+      const std::chrono::steady_clock::time_point at[5] = {t0, split[0], split[1], split[2], t1};
+      for (int i = 0; i < 4; i++) split_ms_[i] += std::chrono::duration<double, std::milli>(at[i + 1] - at[i]).count();
+      split_n_++;
+    }
     if (ok) SampleRate();
     if (ok && p.calib.Add(out.size(), p.enc_kbps, key, s_.fps) &&
         std::fabs(p.calib.gain() - p.calib_logged) > 0.1f * p.calib_logged) {
@@ -2008,10 +2042,14 @@ void StreamServer::EncoderThread(int e) {
         const size_t filler = p.enc->TakeDroppedBytes();
         if (filler > 0)
           std::snprintf(filler_note, sizeof filler_note, ", %.1f Mb/s of filler dropped", filler * 8.0 / 1e6 / ((NowMs() - last_stats_ms_) / 1000.0));
-        char b[460];
-        std::snprintf(b, sizeof b, "video: %d frames in 10 s, encode %.1f ms per eye, %.1f Mb/s per eye%s, %d waited for the encoder, %d left out (encoder busy), "
+        char split_note[160] = "";
+        if (split_n_)
+          std::snprintf(split_note, sizeof split_note, " (%.1f handing over, %.1f waiting for the game on the GPU, %.1f NewLink's GPU passes, %.1f encoder)",
+                        split_ms_[0] / split_n_, split_ms_[1] / split_n_, split_ms_[2] / split_n_, split_ms_[3] / split_n_);
+        char b[700];
+        std::snprintf(b, sizeof b, "video: %d frames in 10 s, encode %.1f ms per eye%s, SteamVR held %.1f ms a frame (max %.1f), %.1f Mb/s per eye%s, %d waited for the encoder, %d left out (encoder busy), "
                       "%d left out (network); bitrate %d kb/s per eye%s%s, queue %.0f ms, RTT %.1f ms (min %.1f)",
-                      enc_n_, enc_sum_ / enc_n_, bytes_ * 8.0 / 1e6 / ((NowMs() - last_stats_ms_) / 1000.0), filler_note,
+                      enc_n_, enc_sum_ / enc_n_, split_note, present_us_.exchange(0) / 1000.0 / enc_n_, present_max_us_.exchange(0) / 1000.0, bytes_ * 8.0 / 1e6 / ((NowMs() - last_stats_ms_) / 1000.0), filler_note,
                       queued_frames_.exchange(0) / 2, busy_skips_.exchange(0), rate_skips_.exchange(0), want_kbps, adaptive ? " (adaptive)" : "", calib_note,
                       queue_ms, rate_rtt_us_ / 1000.0, rate_min_rtt_us_ / 1000.0);
         Log(b);
@@ -2032,6 +2070,8 @@ void StreamServer::EncoderThread(int e) {
       enc_sum_ = 0;
       enc_n_ = 0;
       bytes_ = 0;
+      for (double& s : split_ms_) s = 0;
+      split_n_ = 0;
     }
     // Last: ApplyPendingResize frees p.enc once the encoder is idle, and the statistics above read it.
     std::lock_guard<std::mutex> l(p.mu);

@@ -278,6 +278,7 @@ bool NvencEncoder::Encode(ID3D11Texture2D* frame, int64_t time_100ns, bool key_f
   }
   pp.completionEvent = done_event_;
   bool ok = f.nvEncEncodePicture(enc_, &pp) == NV_ENC_SUCCESS;
+  if (ok && done_event_ && on_queued) on_queued();
   if (ok && done_event_) ok = WaitForSingleObject(done_event_, 1000) == WAIT_OBJECT_0;
   if (ok) {
     NV_ENC_LOCK_BITSTREAM lb{};

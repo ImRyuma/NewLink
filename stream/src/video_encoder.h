@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -44,6 +45,9 @@ class VideoEncoder {
   // The sharp zone of the next frames, in fractions of the picture (x from the left, y from the top). An empty zone
   // (x1 <= x0) turns it off: the same quality everywhere.
   virtual void SetZone(float x0, float y0, float x1, float y1) {}
+  // Called by Encode (NVENC in asynchronous mode only) once the picture is queued and before waiting for it, so that
+  // timing the GPU's work on the picture does not delay the encoder. Must return before long.
+  std::function<void()> on_queued;
 };
 
 // The QP map of a sharp zone (SetZone: x0, y0, x1, y1 in fractions of the picture): zone_qp inside it, edge_qp from a
