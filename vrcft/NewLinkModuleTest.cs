@@ -1,5 +1,7 @@
 // Reads made-up packets the way NewLink's driver writes them (StreamServer::SendFace); run by build.ps1 -Test.
 using System;
+using VRCFaceTracking.Core.Params.Data;
+using VRCFaceTracking.Core.Params.Expressions;
 
 namespace NewLinkVRCFT
 {
@@ -29,6 +31,15 @@ namespace NewLinkVRCFT
             Check(e.EyeDirValid && e.HasEyes && !e.HasFace, "Meta eyes only");
             e = FaceReceiver.ReadExtras(new byte[896], 0);
             Check(e.Source == FaceExtras.SourcePico && e.HasEyes && e.HasFace, "PICO packet without NewLink's fields");
+
+            var eye = new UnifiedEyeData();
+            Mapping.NeutralPupils(eye);
+            for (int i = 0; i < 2; i++) Check(Math.Abs(eye.Combined().PupilDiameter_MM - 0.5f) < 1e-3f, "pupils half dilated");
+            var weights = new float[P.Count];
+            weights[M.TongueOut] = 0.8f;
+            var shapes = new UnifiedExpressionShape[(int)UnifiedExpressions.Max + 1];
+            MetaMapping.FaceShapes(weights, shapes);
+            Check(shapes[(int)UnifiedExpressions.TongueOut].Weight == 0.8f, "Meta tongue out");
 
             Console.WriteLine(failed == 0 ? "module test: all passed" : "module test: " + failed + " failed");
             return failed;

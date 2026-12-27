@@ -257,6 +257,7 @@ class StreamServer {
   bool body_logged_ = false, face_logged_ = false;
   int face_packets_ = 0;            // sent to VRCFaceTracking since the last report
   int64_t face_report_ns_ = 0;
+  float face_tongue_ = 0;           // furthest out since the last report
   uintptr_t face_socket_ = ~uintptr_t(0);              // UDP socket to VRCFaceTracking (INVALID_SOCKET: none yet)
   void SendFace(const uint8_t* d, size_t n);
   ControllerInput input_[2];

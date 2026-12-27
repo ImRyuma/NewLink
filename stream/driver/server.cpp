@@ -867,13 +867,17 @@ void StreamServer::SendFace(const uint8_t* d, size_t n) {
   const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
                           std::chrono::steady_clock::now().time_since_epoch()).count();
   if (!face_report_ns_) face_report_ns_ = now;
+  // Tongue out: PICO's TongueOut (51), Meta's TONGUE_OUT (68) or HTC's TONGUE_LONGSTEP1 (lip weight 26).
+  face_tongue_ = std::max(face_tongue_, f.weights[f.source == nlp::kFaceFb ? 68 : f.source == nlp::kFaceHtc ? nlp::kFaceHtcLipOffset + 26 : 51]);
   if (now - face_report_ns_ >= 10'000'000'000LL) {
     float top = 0;
     for (float v : f.weights) top = v > top ? v : top;
     // Jaw open: PICO's JawOpen (7), Meta's JAW_DROP (24) or HTC's JAW_OPEN (lip weight 3).
     const size_t jaw = f.source == nlp::kFaceFb ? 24 : f.source == nlp::kFaceHtc ? nlp::kFaceHtcLipOffset + 3 : 7;
     Log("face tracking: " + std::to_string(face_packets_) + " packets in 10 s, jaw open " +
-        std::to_string(f.weights[jaw]) + ", largest weight " + std::to_string(top));
+        std::to_string(f.weights[jaw]) + ", tongue out at most " + std::to_string(face_tongue_) + ", largest weight " +
+        std::to_string(top));
+    face_tongue_ = 0;
     face_packets_ = 0;
     face_report_ns_ = now;
   }
