@@ -51,6 +51,10 @@ enum Type : uint8_t {
   kAuthConfirm = 22, // PC -> headset: AuthConfirm; the headset then sends HeadsetInfo
   kAudioSettings = 23,  // both ways: AudioSettings, the headset volume and microphone shared by the PC app and the headset menu
   kKeyPress = 24,    // headset -> PC, desktop mode: KeyPress, a key of the on-screen keyboard (ignored by older PCs)
+  // Space warp (experimental): how many frames the headset makes itself after each picture. 0: none, 1: every other frame,
+  // 2: two out of three (only to a headset with nlc::kFeatSpaceWarpThird). A headset that does so gives its display's rate
+  // divided by this + 1 as HeadsetInfo.refresh_hz, and the PC renders and sends at that rate; any other ignores it.
+  kSpaceWarp = 33,   // PC -> headset: uint32, after StreamConfig and whenever the setting changes
 };
 
 // The PC's sound volume on the headset and whether the microphone goes to the PC: one setting shown both in the PC

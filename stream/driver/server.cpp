@@ -158,6 +158,7 @@ StreamServer::StreamServer(ServerSettings s, LogFn log) : s_(std::move(s)), log_
   rate_.set_enabled(s_.adaptive_bitrate);
   rate_kbps_ = rate_.kbps();
   frame_sync_ = s_.frame_sync;
+  space_warp_ = s_.space_warp;
   separate_ring_ = s_.separate_ring;
   WSADATA w;
   WSAStartup(MAKEWORD(2, 2), &w);
@@ -472,8 +473,8 @@ void StreamServer::WriteDriverLive(double secs) {
                 streaming() ? 1 : 0, c.presented / secs, c.encoded / secs, c.encoded ? c.enc_ms_sum / c.encoded : 0.0,
                 c.enc_ms_max, c.encoded ? c.bytes / 1024.0 / c.encoded : 0.0,
                 c.bytes * 8.0 * 2 / 1000.0 / secs,   // both eyes, from the left one's
-                target * 2, waited / 2, busy, net, queue_ms, rate_rtt_us_ / 1000.0, s_.eye_size, s_.EncodeSize(), s_.fps,
-                s_.hevc ? "hevc" : "h264", s_.fovea_gaze && s_.Warp().on && fovea_on_ ? 1 : 0, gpu.c_str(), encoder.c_str(),
+                target * 2, waited / 2, busy, net, queue_ms, rate_rtt_us_ / 1000.0, s_.eye_size, s_.EncodeSize(),
+                half_rate() ? s_.fps / 2 : s_.fps, s_.hevc ? "hevc" : "h264", s_.fovea_gaze && s_.Warp().on && fovea_on_ ? 1 : 0, gpu.c_str(), encoder.c_str(),
                 error.c_str());
   // Written aside and moved over it, so a reader never gets half a file.
   const std::string dir = stop.substr(0, stop.size() - std::strlen("stream-stopped"));
@@ -595,6 +596,12 @@ void StreamServer::ApplyLive(const std::string& text) {
   if (!fs.empty() && (fs != "0") != frame_sync_) {
     frame_sync_ = fs != "0";
     Log(std::string("live settings: frame sync ") + (frame_sync_ ? "on" : "off"));
+  }
+  const std::string sw = LiveValue(text, "spaceWarp");
+  if (!sw.empty() && (sw != "0") != space_warp_) {
+    space_warp_ = sw != "0";
+    Log(std::string("live settings: space warp ") + (space_warp_ ? "on" : "off"));
+    if (app_ready_) SendSpaceWarp();
   }
   // The most the stream may use (per eye; the adaptive bitrate starts again from it), applied by the encoders' next frame.
   const int kbps = std::atoi(LiveValue(text, "bitrateKbps").c_str());
@@ -982,7 +989,13 @@ void StreamServer::SendStreamConfig() {
   if (app_ && app_->Send(nlp::kStreamConfig, &c, sizeof c)) {
     need_key_ = true;
     app_ready_ = true;
+    SendSpaceWarp();
   }
+}
+
+void StreamServer::SendSpaceWarp() {
+  const uint32_t on = space_warp_ ? 1 : 0;
+  app_->Send(nlp::kSpaceWarp, &on, sizeof on);
 }
 
 void StreamServer::OnAppMessage(uint8_t type, const uint8_t* d, size_t n) {

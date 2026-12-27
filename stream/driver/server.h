@@ -63,6 +63,7 @@ struct ServerSettings {
   uint32_t super_resolution = 0;   // nlp::SuperResolution for PICO headsets (superResolution: ngsr, gsr, off)
   int saturation_pct = 0;    // saturated colour mode, NewLink headset app: HSV saturation factor in percent (0: 140)
   int fps = 90;
+  bool space_warp = false;   // spaceWarp: the headset makes every other frame, where it can; changed live
   int bitrate_kbps = 60000;  // per eye; with adaptive_bitrate, the most it goes to
   bool adaptive_bitrate = true;  // RateController follows the network, changed live
   bool hevc = true;
@@ -190,6 +191,8 @@ class StreamServer {
   bool frame_sync() const { return frame_sync_; }
   FramePacer& pacer() { return pacer_; }
   int64_t frame_period_ns() const { return frame_period_ns_.load(); }
+  // Space warp at work: the headset asks for half of its display's rate and makes the other frames (kSpaceWarp).
+  bool half_rate() const { return space_warp_ && frame_period_ns_ > 1'500'000'000LL / std::max(1, s_.fps); }
 
  private:
   // NewLink headset app: the NewLink app on the PC stops the stream when the user closes it with "close everything",
@@ -229,6 +232,8 @@ class StreamServer {
   std::atomic<bool> app_ready_{false};        // headset info received and stream configured
   FramePacer pacer_;
   std::atomic<int64_t> frame_period_ns_{11111111};
+  std::atomic<bool> space_warp_{false};
+  void SendSpaceWarp();
   int64_t last_app_stats_ms_ = 0;
   std::atomic<uint32_t> audio_seq_{0};
 

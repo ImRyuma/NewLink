@@ -364,7 +364,7 @@
   // Default values used by the reset buttons.
   const GAME_DEFAULTS = {
     "game.resolution": "sd", "game.bitrate.smooth": 20, "game.bitrate.sd": 60, "game.bitrate.hd": 100, "game.bitrate.ultra": 150,
-    "game.bitrate.uhd": 150, "game.bitrate.uhdplus": 150, "game.adaptiveBitrate": true, "game.frameSync": true, "game.codec": "hevc", "game.tenBit": true,
+    "game.bitrate.uhd": 150, "game.bitrate.uhdplus": 150, "game.adaptiveBitrate": true, "game.frameSync": true, "game.spaceWarp": false, "game.codec": "hevc", "game.tenBit": true,
     "game.sharpenRate": 0, "game.edgeCompression": false, "game.foveated": false, "game.saturation": 140,
     "game.foveaPreset": "balanced", "game.foveaSize": 30, "game.foveaQuality": 25,
     "game.colorMode": "default", "game.superResolutionMode": "ngsr",
@@ -537,6 +537,12 @@
         r.querySelector("input").checked = get("game.frameSync") !== false;   // on unless turned off
         return r;
       })(),
+      // Only for headsets that report it: a Snapdragon that measures motion.
+      caps && (caps.features || []).includes("spaceWarp") ? (() => {
+        const r = toggle("game.spaceWarp", t("app.streaming.spaceWarp"), t("app.streaming.spaceWarp.desc"));
+        r.querySelector(".title").appendChild(el("span", "badge", t("app.streaming.spaceWarp.badge")));
+        return r;
+      })() : null,
       row(t("app.streaming.codec"), t("app.streaming.codec.desc"), segmented("game.codec", codecs)),
       // HEVC only: Main10, on unless turned off (engine.js newlinkStreamSettings).
       get("game.codec") === "avc" ? null : (() => {
