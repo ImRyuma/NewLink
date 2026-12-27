@@ -2320,21 +2320,14 @@ void App::Frame() {
     xrLocateViews(session_, &vli, &vs, 2, &vc, views);
     ReapRetired(false);
     const bool desktop = Desktop();
-    if (!video_ready_) {
+    const bool video_ready = video_ready_;
+    if (!video_ready)
       for (int e = 0; e < 2; e++) ReleaseVideo(e);   // the PC is gone: no frozen picture
-    } else if (desktop) {
-      // One picture: the newest decoded one (the screen does not need a jitter buffer).
-      uint32_t after = video_[0].image ? video_[0].pose.frame + 1 : 0;
-      UpdateVideo(0, after, 0);
-    } else {
-      UpdateVideoPair();
-    }
     bool streaming = net_.connected() && video_[0].image && (desktop || video_[1].image);
     const bool show_desktop = streaming && desktop && desktop_sc_.handle;
     if (show_desktop && !desktop_placed_) {
       PlaceDesktop(head.pose);
     }
-    UpdatePrediction(fs);
     // The PC renders from the pose predicted for when its picture will be shown; the runtime reprojects what is
     // left of the prediction error.
     const XrTime target = fs.predictedDisplayTime + (streaming && !desktop ? horizon_ns_ : 0);
@@ -2377,6 +2370,16 @@ void App::Frame() {
       TestTracking(target);
     }
     SendStats();
+    // Last thing before drawing: a picture decoded while the tracking was read and sent is shown now, not one display
+    // frame later.
+    if (video_ready && desktop) {
+      // One picture: the newest decoded one (the screen does not need a jitter buffer).
+      uint32_t after = video_[0].image ? video_[0].pose.frame + 1 : 0;
+      UpdateVideo(0, after, 0);
+    } else if (video_ready) {
+      UpdateVideoPair();
+    }
+    UpdatePrediction(fs);
     // Once per frame: about 30 frames (a third of a second at 90 Hz) to reach a new sharpening strength.
     sharp_shown_ += (sharpen_ / 100.0f - sharp_shown_) * 0.1f;
 

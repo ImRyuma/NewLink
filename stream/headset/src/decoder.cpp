@@ -163,6 +163,11 @@ static uint32_t FrameOf(AImage* img) {
 // replaced by the next one when two arrive within one display frame (the decoder's surface does not wait), which
 // lost 10 to 15 pictures a second.
 void Decoder::OnImage(void* ctx, AImageReader* reader) {
+  thread_local bool raised = false;   // Android's own thread, at the default priority
+  if (!raised) {
+    raised = true;
+    RaiseThreadPriority("decoded pictures");
+  }
   auto* d = static_cast<Decoder*>(ctx);
   AImage* img = nullptr;
   while (AImageReader_acquireNextImage(reader, &img) == AMEDIA_OK && img) {
