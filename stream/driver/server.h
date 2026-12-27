@@ -37,6 +37,7 @@ inline uint32_t SuperResolutionOf(const std::string& v) {
 
 struct ServerSettings {
   bool frame_sync = true;    // lock the SteamVR vsync to the headset frames (off: steady PC clock)
+  uint32_t video_buffer = 1; // StreamConfig.video_buffer, changed live
   std::string headset_host;  // empty: headset_address(), else the headset's discovery broadcast
   // The headset's address as the NewLink PC app knows it (session.txt), "" when none; asked before each connection.
   std::function<std::string()> headset_address;

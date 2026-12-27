@@ -54,7 +54,7 @@ By hand:
 
 Settings, as `key=value` lines in `driver-settings.txt`, or in the `driver_newlink` section of `steamvr.vrsettings`
 (read when the file lacks a key; the app removes the stream settings older versions wrote there): `frameSync` (1 locks the SteamVR vsync to the headset's frames, 0 keeps a steady
-PC clock), `headsetHost` (empty: discovery), `eyeSize` (pixels per eye), `encodeSize` (encoded size per eye; below
+PC clock), `videoBuffer` (1, default, to 3: decoded pictures the headset may keep waiting; changed live), `headsetHost` (empty: discovery), `eyeSize` (pixels per eye), `encodeSize` (encoded size per eye; below
 `eyeSize`, the edges are compressed and expanded back by the headset; with `warpEdgePercent` 0, the whole picture is scaled
 down with Lanczos-3 and sharpened at that size, and the headset scales it back up, through PICO's NGSR on PICO headsets),
 `warpEdgePercent` (with edge compression, the

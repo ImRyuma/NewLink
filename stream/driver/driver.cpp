@@ -1070,6 +1070,7 @@ class Provider : public IServerTrackedDeviceProvider {
     Log("SteamVR is NewLink's: " + why + (g_settings.empty() ? " (no driver-settings.txt: settings from steamvr.vrsettings)" : ""));
     newlink::ServerSettings s;
     s.frame_sync = SettingInt("frameSync", 1) != 0;
+    s.video_buffer = uint32_t(std::clamp(SettingInt("videoBuffer", 1), 1, int(nlp::kMaxVideoBuffer)));
     s.headset_host = SettingString("headsetHost", "");
     // The PC app's session names the headset's address (its control channel connects out to it): the driver connects
     // out too, so no Windows Firewall rule is needed for vrserver.exe. Announcements stay the fallback.
