@@ -379,7 +379,8 @@ function newlinkStreamSettings(game = {}, widths = {}) {
     adaptiveBitrate: game.adaptiveBitrate === false ? 0 : 1,   // up to bitrateKbps, on unless turned off, applied at once
     // SteamVR's vsync follows the headset's frames while the game keeps up; on unless turned off, applied at once.
     frameSync: game.frameSync === false ? 0 : 1,
-    spaceWarp: game.spaceWarp ? 1 : 0,   // half of the frames made by the headset, experimental, applied at once
+    // Frames made by the headset, experimental, applied at once: half of them, or as many as the game needs ("auto").
+    spaceWarp: game.spaceWarp === "auto" ? "auto" : game.spaceWarp ? 1 : 0,
     foveaGaze: game.foveated ? 1 : 0,   // the sharp zone follows the eyes; live while the size stays
     codec: game.codec === "avc" ? "h264" : "hevc",
     // HEVC Main10: smoother gradients in dark scenes at the same cost; on unless turned off, 8-bit if the GPU refuses.
@@ -491,7 +492,8 @@ const LIVE_KEYS = ["game.colorMode", "game.saturation", "game.superResolutionMod
 // driver value waits for SteamVR to restart.
 const LIVE_DRIVER_KEYS = ["colorMode", "saturationPercent", "superResolution", "sharpenPercent", "headsetVolume", "micVolume",
   "micNoiseSuppression", "micEnabled", "micBoostCompensation", "audioSource", "handTracking", "handSmoothing", "handSeparateRing", "adaptiveBitrate",
-  "foveaGaze", "bitrateKbps", "encodeSize", "warpEdgePercent", "faceTracking", "bodyTrackers", "micDevice", "frameSync", "spaceWarp"];
+  "foveaGaze", "bitrateKbps", "encodeSize", "warpEdgePercent", "faceTracking", "bodyTrackers", "micDevice", "frameSync", "spaceWarp",
+  "spaceWarpThird"];
 
 /**
  * Hands the stream settings to the running NewLink driver: SteamVR rewrites its own settings file when it exits, so

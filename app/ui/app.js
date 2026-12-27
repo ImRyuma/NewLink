@@ -539,9 +539,12 @@
       })(),
       // Only for headsets that report it: a Snapdragon that measures motion.
       caps && (caps.features || []).includes("spaceWarp") ? (() => {
-        const r = toggle("game.spaceWarp", t("app.streaming.spaceWarp"), t("app.streaming.spaceWarp.desc"));
-        r.querySelector(".title").appendChild(el("span", "badge", t("app.streaming.spaceWarp.badge")));
-        return r;
+        const cur = get("game.spaceWarp");
+        return row(t("app.streaming.spaceWarp"), t("app.streaming.spaceWarp.desc"), segmented("game.spaceWarp", [
+          { v: false, label: t("app.streaming.spaceWarp.off") },
+          { v: true, label: t("app.streaming.spaceWarp.on") },
+          { v: "auto", label: t("app.streaming.spaceWarp.auto") },
+        ], null, cur === "auto" ? cur : !!cur), { badge: t("app.streaming.spaceWarp.badge") });
       })() : null,
       row(t("app.streaming.codec"), t("app.streaming.codec.desc"), segmented("game.codec", codecs)),
       // HEVC only: Main10, on unless turned off (engine.js newlinkStreamSettings).

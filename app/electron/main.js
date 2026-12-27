@@ -248,6 +248,9 @@ function driverValues() {
       // Headset microphone: "" lets the driver find a virtual audio cable, otherwise the device picked by hand.
       micDevice: e.micAuto === false ? (e.micDevice || "off") : "",
     });
+  // Whether the headset can make two frames out of three, for the automatic space warp: the driver does not hear it.
+  const caps = (service.appHeadset && service.appHeadset.capabilities) || ((profileFile && profileFile.headsets[activeProfile]) || {}).capabilities;
+  v.spaceWarpThird = caps && (caps.features || []).includes("spaceWarpThird") ? 1 : 0;
   // Over the Internet, the home connection's upload is the limit, not the Wi-Fi the bitrate was set for (per eye).
   if (overInternet()) v.bitrateKbps = Math.min(v.bitrateKbps, remoteMbps() * 500);
   return v;
@@ -569,6 +572,8 @@ function syncControl() {
       if (profiles.setCapabilities(profileFile, key, caps) || renamed) {
         try { saveSettings(); } catch (e) { sessionLog({ kind: "error", where: "saveSettings", message: String(e) }); }
       }
+      syncEngine({ settingsOnly: true });   // spaceWarpThird (driverValues)
+      writeStreamLive(engineLiveValues());
       sessionLog({ kind: "headset-capabilities", profile: key, model: caps.model, system: caps.system, runtime: caps.runtime,
         app: caps.appVersion, codecs: caps.codecs, features: caps.features, refreshRates: caps.refreshRates });
       sendToWindow("newlink:headset", headsetView());

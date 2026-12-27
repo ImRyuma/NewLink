@@ -188,6 +188,8 @@ module.exports = [
     assert.strictEqual(newlinkStreamSettings({ adaptiveBitrate: false }, RESOLUTIONS).adaptiveBitrate, 0, "adaptive bitrate turned off");
     assert.strictEqual(newlinkStreamSettings({ frameSync: false }, RESOLUTIONS).frameSync, 0, "frame sync turned off");
     assert.strictEqual(newlinkStreamSettings({ spaceWarp: true }, RESOLUTIONS).spaceWarp, 1, "space warp only when asked");
+    assert.strictEqual(newlinkStreamSettings({ spaceWarp: false }, RESOLUTIONS).spaceWarp, 0);
+    assert.strictEqual(newlinkStreamSettings({ spaceWarp: "auto" }, RESOLUTIONS).spaceWarp, "auto", "or left to the driver");
     assert.strictEqual(newlinkStreamSettings({ superResolutionMode: "gsr" }, RESOLUTIONS).superResolution, "gsr");
     assert.strictEqual(newlinkStreamSettings({ superResolutionMode: "off" }, RESOLUTIONS).superResolution, "off");
     assert.strictEqual(newlinkStreamSettings({ superResolutionMode: "weird" }, RESOLUTIONS).superResolution, "ngsr", "NGSR unless GSR or off");
@@ -247,6 +249,8 @@ module.exports = [
     assert.strictEqual(fs.readFileSync(file, "utf8"), "colorMode=hsv1_4\nsaturationPercent=165\nsuperResolution=ngsr\nsharpenPercent=70\nadaptiveBitrate=1\nfoveaGaze=0\nbitrateKbps=50000\nencodeSize=0\nframeSync=1\nspaceWarp=0\n");
     assert.ok(LIVE_KEYS.includes("game.bitrate") && LIVE_KEYS.includes("game.foveated") && !LIVE_KEYS.includes("game.resolution"), "presets apply live, the render resolution does not");
     assert.ok(LIVE_KEYS.includes("game.superResolutionMode") && LIVE_KEYS.includes("game.colorMode") && LIVE_KEYS.includes("audio.micVolume") && LIVE_KEYS.includes("game.adaptiveBitrate") && LIVE_KEYS.includes("game.frameSync"));
+    assert.ok(writeStreamLive({ spaceWarp: "auto", spaceWarpThird: 1 }, file));
+    assert.strictEqual(fs.readFileSync(file, "utf8"), "spaceWarp=auto\nspaceWarpThird=1\n");
     assert.ok(writeStreamLive({ faceTracking: 2, micDevice: "", bodyTrackers: "waist", refreshRate: 90 }, file));
     assert.strictEqual(fs.readFileSync(file, "utf8"), "faceTracking=2\nbodyTrackers=waist\nmicDevice=auto\n",
       "face mode, body points and microphone output live, refresh rate not");

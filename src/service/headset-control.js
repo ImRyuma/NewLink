@@ -39,6 +39,7 @@ const FEATURES = {
   foveationFb: 7, picoLayerSettings: 8, fbLayerSettings: 9, performanceSettings: 10, bdController: 11, touchPlus: 12,
   bodyTrackingBd: 13, faceTrackingPico: 14, localDimming: 15, colorSpaceFb: 16, spaceWarp: 30,
   edgeWarp: 32, colorModes: 33, audioOut: 34, microphone: 35, sharpen: 36, saturation: 37, superResolution: 38, audioSettings: 39,
+  spaceWarpThird: 41,
 };
 const CODECS = { h264: 1, hevc: 2, av1: 3 };   // nl_protocol.h, Codec
 
