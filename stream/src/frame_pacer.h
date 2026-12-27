@@ -5,7 +5,7 @@
 //   the earliest arrival phase over the last second is the best estimate of the headset's frame phase.
 // - Offset: how long after that phase the PC starts its frame. The headset reports its slack (time between a
 //   picture being ready and the frame that shows it); the offset moves until the 5th percentile of the slack is
-//   about kTargetSlackMs. Too much slack is wasted latency, none means pictures get replaced before being shown.
+//   about TargetSlackMs. Too much slack is wasted latency, none means pictures get replaced before being shown.
 //   The minimum is not used: one late frame per second (Wi-Fi, a slow game frame) would keep pulling the phase.
 #pragma once
 #include <algorithm>
@@ -26,7 +26,9 @@ namespace newlink {
 
 class FramePacer {
  public:
-  static constexpr double kTargetSlackMs = 2.0;
+  // Half a frame, 6 ms at most: an early or late picture then stays on the right side of its frame. 2 ms was less than
+  // the network's own variation, so pictures kept missing their frame.
+  static double TargetSlackMs(int64_t period_ns) { return std::min(6.0, double(period_ns) / 2e6); }
   static constexpr double kDeadBandMs = 0.75;
 
   static int64_t Now() {
@@ -40,8 +42,8 @@ class FramePacer {
 
   // Once per headset statistics message (once per second).
   void OnStats(double slack_p05_ms, uint32_t shown, int64_t period_ns) {
-    if (!shown || period_ns <= 0) return;
-    double err = slack_p05_ms - kTargetSlackMs;
+    if (!shown || period_ns <= 0 || !following_) return;
+    double err = slack_p05_ms - TargetSlackMs(period_ns);
     if (std::abs(err) < kDeadBandMs) return;
     std::lock_guard<std::mutex> l(mu_);
     double adj_ms = std::clamp(err * 0.3, -1.0, 1.0);
@@ -86,19 +88,20 @@ class FramePacer {
 #endif
   }
 
-  // Whether the game keeps up with the headset: SteamVR presented at least 95 % of the vsyncs over the last second
-  // (back to no under 85 %). The headset's phase is only worth following then. A game far below the refresh rate (a
-  // heavy VRChat world) misses its vsync anyway, and following the headset while it did made it slower still (19
+  // Whether the game keeps up with the headset: it gave a new picture (GamePictures) for at least 95 % of the vsyncs
+  // over the last second (back to no under 85 %). To call at each vsync: game_fps() comes from it. The headset's phase is
+  // only worth following then. A game far below the refresh rate (a heavy VRChat world) misses its vsync anyway, and following the headset while it did made it slower still (19
   // pictures per second instead of 26 on an RTX 4070 Laptop) and jerky; a steady clock does not.
-  bool GameKeepsUp(uint64_t presents, int64_t now_ns, int64_t period_ns) {
-    if (!window_ns_) { window_ns_ = now_ns; window_presents_ = presents; return keeps_up_; }
+  bool GameKeepsUp(uint64_t pictures, int64_t now_ns, int64_t period_ns) {
+    if (!window_ns_) { window_ns_ = now_ns; window_pictures_ = pictures; return keeps_up_; }
     const int64_t span = now_ns - window_ns_;
     if (span < 1000000000) return keeps_up_;
-    const double ratio = double(presents - window_presents_) * double(period_ns) / double(span);
+    const double ratio = double(pictures - window_pictures_) * double(period_ns) / double(span);
+    game_fps_ = double(pictures - window_pictures_) * 1e9 / double(span);
     if (ratio < 0.85) keeps_up_ = false;
     else if (ratio >= 0.95) keeps_up_ = true;
     window_ns_ = now_ns;
-    window_presents_ = presents;
+    window_pictures_ = pictures;
     return keeps_up_;
   }
 
@@ -107,6 +110,10 @@ class FramePacer {
     return offset_ns_;
   }
   bool locked() const { return locked_; }
+  // New pictures per second from the game itself, over the last second (0 before the first one). From any thread.
+  double game_fps() const { return game_fps_; }
+  // Whether the PC's frames follow Next. On a steady clock the slack drifts by itself: the offset must not chase it.
+  void SetFollowing(bool on) { following_ = on; }
 
  private:
   static constexpr size_t kN = 128;
@@ -133,11 +140,12 @@ class FramePacer {
   int64_t arrivals_[kN] = {};
   size_t count_ = 0;
   int64_t offset_ns_ = 0;
-  std::atomic<bool> locked_{false};
+  std::atomic<bool> locked_{false}, following_{true};
   bool ever_locked_ = false;
+  std::atomic<double> game_fps_{0};
   // GameKeepsUp (vsync thread only).
   int64_t window_ns_ = 0;
-  uint64_t window_presents_ = 0;
+  uint64_t window_pictures_ = 0;
   bool keeps_up_ = true;
 };
 

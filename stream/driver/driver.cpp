@@ -31,6 +31,7 @@
 
 #include "hand_pose.h"
 #include "server.h"
+#include "../src/frame_report.h"
 
 using Microsoft::WRL::ComPtr;
 using namespace vr;
@@ -630,7 +631,13 @@ class Hmd : public ITrackedDeviceServerDriver, public IVRDisplayComponent, publi
       layer_count_ = 0;
     }
     if (count == 0) return;
-    presents_++;
+    const TrackedPose head = s_->head();
+    const float at[7] = {pose.q[0], pose.q[1], pose.q[2], pose.q[3], pose.p[0], pose.p[1], pose.p[2]};
+    const float now[7] = {head.q[0], head.q[1], head.q[2], head.q[3], head.p[0], head.p[1], head.p[2]};
+    const bool new_picture = game_pictures_.IsNew(at, layers[0].tex[0], now);
+    if (new_picture) pictures_++;
+    new_picture_ = new_picture;
+    const newlink::Presented not_sent = s_->streaming() ? newlink::Presented::kLost : newlink::Presented::kNoHeadset;
     if (fov_ok) FollowRenderFov(fov);
     ID3D11Device* dev = s_->device();
     ComPtr<IDXGIKeyedMutex> km;
@@ -642,10 +649,48 @@ class Hmd : public ITrackedDeviceServerDriver, public IVRDisplayComponent, publi
       }
       if (sync_tex_) sync_tex_.As(&km);
     }
-    if (km && km->AcquireSync(0, 100) != S_OK) return;
+    if (km && km->AcquireSync(0, 100) != S_OK) { presented_ = not_sent; return; }
     if (forget_views_.exchange(false)) s_->ForgetViews();   // a closed application's textures are let go
-    s_->SubmitFrame(layers, count, pose);
+    const int64_t start = newlink::FramePacer::Now();
+    const bool sent = s_->SubmitFrame(layers, count, pose);
+    const bool held = newlink::FramePacer::Now() - start > s_->frame_period_ns() / 2;
+    presented_ = !sent ? not_sent : held ? newlink::Presented::kHeld : newlink::Presented::kShown;
     if (km) km->ReleaseSync(0);
+  }
+  // SteamVR counts each display frame without a new picture as dropped. Those a slow game missed were reprojected by
+  // the headset, and are told so (ReportFrame). m_nNumFramePresents is left alone: it is about this picture, and the
+  // one shown again is the previous.
+  void GetFrameTiming(DriverDirectMode_FrameTiming* t) override {
+    const uint32_t in = t->m_nReprojectionFlags;
+    t->m_nReprojectionFlags = in & ~VRCompositor_ThrottleMask;   // the VRCompositor_ReprojectionMotion_* requests
+    if (t->m_nSize < sizeof(*t)) return;
+    const newlink::Presented last = presented_;
+    const uint32_t dropped = t->m_nNumDroppedFrames;
+    const newlink::FrameReport r = newlink::ReportFrame(dropped, last, new_picture_, late_reasons_);
+    t->m_nNumDroppedFrames = r.dropped;
+    t->m_nReprojectionFlags |= r.reasons;
+    if (last != newlink::Presented::kNoHeadset) t->m_nReprojectionFlags |= VRCompositor_ReprojectionAsync;
+    // What SteamVR passes in is not documented: logged for the first frame and the first late one.
+    std::atomic<bool>& logged = dropped ? late_logged_ : timing_logged_;
+    if (logged.exchange(true)) return;
+    char b[200];
+    std::snprintf(b, sizeof b, "SteamVR frame timing%s: size %u, %u presents, %u mispresented, %u dropped, flags 0x%x; answered %u dropped, flags 0x%x",
+                  dropped ? " (late frame)" : "", t->m_nSize, t->m_nNumFramePresents, t->m_nNumMisPresented, dropped, in,
+                  t->m_nNumDroppedFrames, t->m_nReprojectionFlags);
+    Log(b);
+  }
+  // Why the game was late in the last few frames, for GetFrameTiming. Read here (RunFrame) and not there: SteamVR's
+  // compositor waits for that answer.
+  void ReadGameTimes() {
+    if (id_ == k_unTrackedDeviceIndexInvalid) return;
+    Compositor_FrameTiming t[3] = {};
+    t[0].m_nSize = sizeof t[0];
+    const uint32_t n = std::min<uint32_t>(VRServerDriverHost()->GetFrameTimings(t, 3), 3);
+    uint32_t reasons = 0;
+    for (uint32_t i = 0; i < n; i++)
+      reasons |= newlink::LateReason(t[i].m_flClientFrameIntervalMs, t[i].m_flPreSubmitGpuMs + t[i].m_flPostSubmitGpuMs,
+                                     double(s_->frame_period_ns()) / 1e6);
+    late_reasons_ = reasons;
   }
 
  private:
@@ -700,11 +745,13 @@ class Hmd : public ITrackedDeviceServerDriver, public IVRDisplayComponent, publi
       int64_t period = s_->frame_period_ns();
       // After a stall (PC asleep, debugger) the clock starts again from now instead of firing every missed vsync.
       if (newlink::FramePacer::Now() - next > 4 * period) next = newlink::FramePacer::Now();
-      const bool follow = s_->frame_sync() && s_->pacer().GameKeepsUp(presents_, newlink::FramePacer::Now(), period);
+      const bool keeps_up = s_->pacer().GameKeepsUp(pictures_, newlink::FramePacer::Now(), period);
+      const bool follow = s_->frame_sync() && keeps_up;
       if (follow != followed && s_->frame_sync())
         Log(follow ? "frame timing: the game keeps up again, following the headset's frames"
                    : "frame timing: the game is below the refresh rate, steady clock until it keeps up");
       followed = follow;
+      s_->pacer().SetFollowing(follow);
       next = follow ? s_->pacer().Next(next, period) : next + period;
       newlink::FramePacer::SleepUntil(next);
       VRServerDriverHost()->VsyncEvent(0);
@@ -716,7 +763,12 @@ class Hmd : public ITrackedDeviceServerDriver, public IVRDisplayComponent, publi
   int eye_, fps_;
   uint32_t id_ = k_unTrackedDeviceIndexInvalid;
   std::atomic<bool> running_{false};
-  std::atomic<uint64_t> presents_{0};   // Present calls with a frame, for FramePacer::GameKeepsUp
+  newlink::GamePictures game_pictures_;   // Present's thread
+  std::atomic<uint64_t> pictures_{0};     // new pictures of the game, for FramePacer::GameKeepsUp
+  // For GetFrameTiming: the last Present, and why the game was late (ReadGameTimes).
+  std::atomic<bool> new_picture_{true}, timing_logged_{false}, late_logged_{false};
+  std::atomic<newlink::Presented> presented_{newlink::Presented::kNoHeadset};
+  std::atomic<uint32_t> late_reasons_{0};
   std::thread vsync_;
   std::mutex mu_;
   std::atomic<bool> forget_views_{false};
@@ -1198,6 +1250,7 @@ class Provider : public IServerTrackedDeviceProvider {
   const char* const* GetInterfaceVersions() override { return k_InterfaceVersions; }
   void RunFrame() override {
     if (!active_) return;
+    if (hmd_) hmd_->ReadGameTimes();
     // The PC app asks SteamVR to close (engine.js requestSteamVRQuit): closed the way SteamVR's own Exit does, so it
     // saves its settings and its apps are told, instead of the process being killed. Checked about once a second.
     if (++quit_check_ >= 60) {
