@@ -1,5 +1,6 @@
-// Space warp (experimental): the PC renders and sends every other picture and the headset makes the missing ones. Motion is
-// measured between the last two pictures by the Snapdragon's GPU (GL_QCOM_motion_estimation). Then either
+// Space warp (experimental): the PC renders and sends one picture out of two (or three, `own` only) and the headset makes
+// the missing ones. Motion is measured between the last two pictures by the Snapdragon's GPU (GL_QCOM_motion_estimation).
+// Then either
 // - the runtime makes them (XR_FB_space_warp, Quest): it takes the motion and a depth, which a video does not have and is
 //   a constant here;
 // - or NewLink does (`own`, the other headsets): the last picture is drawn again on a grid whose points went on moving.

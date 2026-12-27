@@ -28,7 +28,7 @@ namespace {
 
 constexpr int kSize = 2208;
 constexpr float kDeg = 3.14159265f / 180;
-constexpr int64_t kFrame = 22'222'222;
+constexpr int64_t kDisplay = 11'111'111;
 const float kTan[4] = {-1.2f, 1.0f, 1.05f, -1.15f};
 
 // A room around the eye: plain and textured walls in turn, a plain sky, a floor with little contrast. `spin`: how far the
@@ -82,7 +82,7 @@ void main() {
 })";
 
 struct State { float spin = 0, walk = 0, yaw = 0, hand_x = -0.3f; bool hand = true, panel = false; };
-struct Move { const char* name; float spin, walk, yaw, hand; bool panel; int still_from; };   // per frame of the PC
+struct Move { const char* name; float spin, walk, yaw, hand; bool panel; int still_from; };   // per two display frames
 
 GLuint fbo, room;
 nlw::PictureView View(const State& s) {
@@ -167,6 +167,7 @@ int main(int argc, char** argv) {
                         {"stick, 45 deg/s", 1, 0, 0, 0, false, 0},
                         {"stick, 100 deg/s", 2.2f, 0, 0, 0, false, 0},
                         {"stick, 200 deg/s", 4.4f, 0, 0, 0, false, 0},
+                        {"stick, 300 deg/s", 6.6f, 0, 0, 0, false, 0},
                         {"stick 100 and a moving hand", 2.2f, 0, 0, 0.02f, false, 0},
                         {"stick 100, head 45", 2.2f, 0, 1, 0, false, 0},
                         {"stick 100 behind a menu", 2.2f, 0, 0, 0, true, 0},
@@ -176,16 +177,19 @@ int main(int argc, char** argv) {
                         {"snap turn, 45 deg", 45, 0, 0, 0, false, 0}};
   std::printf("%s\nerror of the made picture in pixels of %d: room mean / 95 %% / worst / ripple; hand mean; menu mean\n",
               glGetString(GL_RENDERER), kSize);
+  for (int every = 2; every <= 3; every++)   // display frames per picture: one or two made frames, the last one is checked
   for (const Move& m : moves) {
+    const float unit = every / 2.0f, ahead = nlw::Ahead(every - 1, every);
+    if (&m == moves) std::printf("-- a picture for %d display frames\n", every);
     SpaceWarp warp;
     warp.SetOwn(true);
     if (!warp.FindMotionEstimation()) { std::printf("no motion estimation\n"); return 1; }
     const int last = 6;
     for (int f = 0; f <= last; f++) {
-      const State s = Step(m, float(f));
+      const State s = Step(m, f * unit);
       glBindVertexArray(vao);
       Draw(picture, s);
-      warp.Update(XR_NULL_HANDLE, 0, picture, View(s), 1'000'000'000 + f * kFrame, kFrame);
+      warp.Update(XR_NULL_HANDLE, 0, picture, View(s), 1'000'000'000 + f * every * kDisplay, every * kDisplay);
     }
     const GLuint tex = warp.Moves(0);
     if (!tex) { std::printf("%-28s no motion\n", m.name); continue; }
@@ -195,25 +199,25 @@ int main(int argc, char** argv) {
     std::vector<float> got(kN * kN * 4);
     glReadPixels(0, 0, kN, kN, GL_RGBA, GL_FLOAT, got.data());
     if (GLenum e = glGetError()) { std::printf("OpenGL error 0x%x\n", e); return 1; }
-    const State now = Step(m, last), half = Step(m, last + 0.5f);
+    const State now = Step(m, last * unit), made = Step(m, (last + ahead) * unit);
     std::vector<float> room_err, ex(kN * kN, NAN), ey(kN * kN, NAN);
     double hand = 0, menu = 0;
     int hands = 0, menus = 0;
     for (int j = 2; j < kN - 2; j++)
       for (int i = 2; i < kN - 2; i++) {
         const float x = 2 * (i + 0.5f) / kN - 1, y = 2 * (j + 0.5f) / kN - 1;
-        const float gx = got[(j * kN + i) * 4] * 0.5f, gy = got[(j * kN + i) * 4 + 1] * 0.5f;
+        const float gx = got[(j * kN + i) * 4] * ahead, gy = got[(j * kN + i) * 4 + 1] * ahead;
         const float hd = std::hypot(x - now.hand_x, y + 0.35f);
         const bool in_menu = m.panel && std::fabs(x) < 0.37f && std::fabs(y) < 0.27f;
         float tx, ty;
         if (in_menu) { tx = ty = 0; }
         else if (hd < 0.16f) {   // it goes with the head: seen from where the head was, it moves
-          const nlw::Mat3 t = nlw::PreviousFromCurrent(View(half), View(now));
-          const float hx = x + half.hand_x - now.hand_x, z = t[2] * hx + t[5] * y + t[8];
+          const nlw::Mat3 t = nlw::PreviousFromCurrent(View(made), View(now));
+          const float hx = x + made.hand_x - now.hand_x, z = t[2] * hx + t[5] * y + t[8];
           tx = (t[0] * hx + t[3] * y + t[6]) / z - x;
           ty = (t[1] * hx + t[4] * y + t[7]) / z - y;
         }
-        else { Follow(now, half, x, y, &tx, &ty); tx -= x; ty -= y; }
+        else { Follow(now, made, x, y, &tx, &ty); tx -= x; ty -= y; }
         const float dx = (gx - tx) * kSize / 2, dy = (gy - ty) * kSize / 2, err = std::hypot(dx, dy);
         if (in_menu) { if (std::fabs(x) < 0.33f && std::fabs(y) < 0.23f) menu += err, menus++; continue; }
         if (hd < 0.13f) { hand += err; hands++; continue; }
@@ -246,7 +250,7 @@ int main(int argc, char** argv) {
     glFinish();
     timespec a, b;
     clock_gettime(CLOCK_MONOTONIC, &a);
-    warp.Update(XR_NULL_HANDLE, 0, picture, View(s), 1'000'000'000 + f * kFrame, kFrame);
+    warp.Update(XR_NULL_HANDLE, 0, picture, View(s), 1'000'000'000 + f * 2 * kDisplay, 2 * kDisplay);
     glFinish();
     clock_gettime(CLOCK_MONOTONIC, &b);
     if (f >= rounds / 2) ms += (b.tv_sec - a.tv_sec) * 1e3 + (b.tv_nsec - a.tv_nsec) / 1e6;

@@ -356,7 +356,7 @@ class App {
   void PollXrEvents();
   void Frame();
   void ApplyPendingConfig();
-  void UpdateVideoPair();
+  void UpdateVideoPair(XrTime display_time);
   bool UpdateVideo(int eye, uint32_t min_frame, uint32_t keep);
   void ReleaseVideo(int eye);
   void RetireVideo(int eye);     // ReleaseVideo once the GPU is done with the picture
@@ -510,14 +510,24 @@ class App {
   bool have_last_head_ = false;
   PFN_xrRequestDisplayRefreshRateFB xrRequestDisplayRefreshRateFB_ = nullptr;
   PFN_xrGetDisplayRefreshRateFB xrGetDisplayRefreshRateFB_ = nullptr;
-  // Space warp: the PC sends every other picture, the headset makes the ones between (kSpaceWarp, space_warp.h).
+  // Space warp: the PC sends one picture out of two or three, the headset makes the others (kSpaceWarp, space_warp.h).
   SpaceWarp space_warp_;
-  std::atomic<bool> space_warp_asked_{false};
-  bool SpaceWarpOn() const {
-    return space_warp_asked_ && video_ready_ && cfg_.mode == nlp::kModeVr && space_warp_.usable();
+  std::atomic<uint32_t> space_warp_asked_{0};
+  bool SpaceWarpReady() const { return video_ready_ && cfg_.mode == nlp::kModeVr && space_warp_.usable(); }
+  // Frames to make after each picture: what the PC asked for, or the nearest this headset can. XR_FB_space_warp only knows
+  // the previous frame and says nothing of a third; a 60 Hz display would leave 20 pictures per second, which the PC refuses.
+  int SpaceWarpSteps() const {
+    const uint32_t most = space_warp_.own() && display_hz_ > 61 ? 2 : 1;
+    return SpaceWarpReady() ? int(std::min(space_warp_asked_.load(), most)) : 0;
   }
-  uint32_t warp_shown_[2] = {};   // frame number of the picture each eye last gave to space_warp_
-  int warp_again_[2] = {};        // times it was shown again since
+  nlw::Pace warp_pace_;            // of NewLink's own warp
+  uint32_t warp_shown_[2] = {};    // frame number of the picture each eye last gave to space_warp_
+  XrTime warp_shown_at_[2] = {};   // display time it was first shown at
+  int64_t warp_pose_ns_ = 0;       // pose_time of the left eye's, 0: none
+  // Display frames since then: by the clock, as the app may miss some.
+  int WarpShownFor(int eye, XrTime now) const {
+    return int(std::clamp<int64_t>(std::llround(double(now - warp_shown_at_[eye]) * display_hz_ / 1e9), 0, 1000));
+  }
   uint32_t warp_frames_ = 0, warp_repeats_ = 0, loops_ = 0;   // statistics, per second
   void SetColorSpace();
   int64_t swapchain_format_ = 0;
@@ -858,7 +868,7 @@ bool App::InitXr() {
          warp_props.recommendedMotionVectorImageRectWidth, warp_props.recommendedMotionVectorImageRectHeight,
          motion ? "yes" : "no");
   }
-  if (space_warp_.usable()) caps_.features |= nlc::kFeatSpaceWarp;
+  if (space_warp_.usable()) caps_.features |= nlc::kFeatSpaceWarp | (space_warp_.own() ? nlc::kFeatSpaceWarpThird : 0);
   XrGraphicsBindingOpenGLESAndroidKHR gb{XR_TYPE_GRAPHICS_BINDING_OPENGL_ES_ANDROID_KHR};
   gb.display = display_;
   gb.config = egl_config_;
@@ -1198,7 +1208,7 @@ void App::ReapRetired(bool wait) {
 // right eye the previous one for a display frame, which looks like tearing when the whole picture moves (turning
 // with the stick: reprojection follows the head, not the game's turn). Both eyes therefore switch together, to a
 // frame both have decoded.
-void App::UpdateVideoPair() {
+void App::UpdateVideoPair(XrTime display_time) {
   const bool shown = video_[0].image && video_[1].image;
   if (!pair_eyes_) {
     // Previous behaviour: each eye on its own, never going back behind the frame the other one shows.
@@ -1224,6 +1234,10 @@ void App::UpdateVideoPair() {
     }
     // A decoder that lost a picture for good (decode error) leaves frames only one eye has: once one queue is full,
     // the older pictures there are of no use and the next common frame follows; nothing else to do now.
+    return;
+  }
+  if (shown && video_[0].pose.frame == warp_shown_[0] && warp_pace_.Hold(WarpShownFor(0, display_time), both_.size() > 1)) {
+    empty_++;
     return;
   }
   // Like AcquireNext's jitter buffer: at most `keep` common frames left waiting behind the one shown.
@@ -1406,9 +1420,9 @@ void App::OnMessage(uint8_t type, const uint8_t* data, size_t size) {
       break;
     case nlp::kSpaceWarp:
       if (size >= sizeof(uint32_t)) {
-        uint32_t on = 0;
-        std::memcpy(&on, data, sizeof on);
-        space_warp_asked_ = on != 0;
+        uint32_t steps = 0;
+        std::memcpy(&steps, data, sizeof steps);
+        space_warp_asked_ = steps;
       }
       break;
     case nlp::kVideo: {
@@ -1476,7 +1490,7 @@ void App::SendInfoIfChanged(const XrView* views, const XrFrameState& fs) {
   info.version = nlp::kVersion;
   info.recommended_width = rec_width_;
   info.recommended_height = rec_height_;
-  if (display_hz_ > 0) refresh_hz_ = std::round(display_hz_) / (SpaceWarpOn() ? 2 : 1);
+  if (display_hz_ > 0) refresh_hz_ = std::round(display_hz_) / float(SpaceWarpSteps() + 1);
   info.refresh_hz = refresh_hz_;
   for (int e = 0; e < 2; e++) {
     info.fov[e][0] = views[e].fov.angleLeft;
@@ -2119,7 +2133,7 @@ void App::StartStream() {
                  resend_info_ = true;
                } else {
                  video_ready_ = false;
-                 space_warp_asked_ = false;   // the next PC may not know it
+                 space_warp_asked_ = 0;   // the next PC may not know it
                  want_audio_ = 0;  // the microphone stops at the next audio update (within a second)
                }
              });
@@ -2344,12 +2358,17 @@ void App::Frame() {
   if (!XR_SUCCEEDED(xrWaitFrame(session_, nullptr, &fs))) return;
   if (fs.predictedDisplayPeriod > 0) display_hz_ = 1e9f / float(fs.predictedDisplayPeriod);
   loops_++;
-  const bool space_warp = SpaceWarpOn();
+  if (!SpaceWarpReady()) warp_pace_ = {};
+  const int warp_steps = SpaceWarpSteps();
+  const bool space_warp = space_warp_.own() ? SpaceWarpReady() && warp_pace_.Ask(warp_steps, fs.predictedDisplayTime) : warp_steps > 0;
   if (space_warp && !space_warp_.own()) {   // the runtime may give the period of the app's frames, not the display's
     float hz = 0;
     if (XR_SUCCEEDED(xrGetDisplayRefreshRateFB_(session_, &hz)) && hz > 0) display_hz_ = hz;
   }
-  if (!space_warp) space_warp_.Forget();
+  if (!space_warp) {
+    space_warp_.Forget();
+    warp_pose_ns_ = 0;
+  }
   bool warp_repeat = false;   // this frame shows the same picture as the one before
   xrBeginFrame(session_, nullptr);
 
@@ -2387,7 +2406,15 @@ void App::Frame() {
       uint32_t after = video_[0].image ? video_[0].pose.frame + 1 : 0;
       UpdateVideo(0, after, 0);
     } else {
-      UpdateVideoPair();
+      UpdateVideoPair(fs.predictedDisplayTime);
+      if (space_warp && space_warp_.own() && video_[0].image && video_[1].image && video_[0].pose.frame != warp_shown_[0]) {
+        const int64_t pose_ns = video_[0].pose.pose_time;
+        const float apart = pose_ns > 0 && warp_pose_ns_ > 0 ? float(double(pose_ns - warp_pose_ns_) * display_hz_ / 1e9) : 0;
+        const int before = warp_pace_.every();
+        warp_pace_.Shown(apart, WarpShownFor(0, fs.predictedDisplayTime), fs.predictedDisplayTime);
+        warp_pose_ns_ = pose_ns;
+        if (warp_pace_.every() != before) LOGI("space warp: a picture for %d display frame(s)", warp_pace_.every());
+      }
     }
     bool streaming = net_.connected() && video_[0].image && (desktop || video_[1].image);
     const bool show_desktop = streaming && desktop && desktop_sc_.handle;
@@ -2452,12 +2479,9 @@ void App::Frame() {
       XrPosef head_pose = head.pose;
       const bool vr_video = video_[e].image && !desktop;
       GLuint moves = 0;   // NewLink's own space warp: this picture was already shown, its grid moves on
-      if (space_warp && vr_video && space_warp_.own()) {
-        warp_again_[e] = video_[e].pose.frame == warp_shown_[e] ? warp_again_[e] + 1 : 0;
-        if (warp_again_[e]) {
-          space_warp_.Measure(e);
-          moves = space_warp_.Moves(e);
-        }
+      if (space_warp && vr_video && space_warp_.own() && video_[e].pose.frame == warp_shown_[e]) {
+        space_warp_.Measure(e);
+        moves = space_warp_.Moves(e);
       }
       glBindFramebuffer(GL_FRAMEBUFFER, sc.fbos[idx]);
       // Without a game's picture, NewLink's own world at the size the runtime recommends, in a corner of an image as
@@ -2502,7 +2526,8 @@ void App::Frame() {
         glUniform1f(glGetUniformLocation(prog, "saturation"),
                     cfg_.saturation ? float(std::min(300u, cfg_.saturation)) / 100.0f : 1.4f);
         glUniform1i(glGetUniformLocation(prog, "moves"), 1);   // never the video's unit: another kind of sampler
-        glUniform1f(glGetUniformLocation(prog, "ahead"), moves ? nlw::Ahead(warp_again_[e]) : 0.0f);
+        glUniform1f(glGetUniformLocation(prog, "ahead"),
+                    moves ? nlw::Ahead(WarpShownFor(e, fs.predictedDisplayTime), warp_pace_.every()) : 0.0f);
         if (moves) {
           glActiveTexture(GL_TEXTURE1);
           glBindTexture(GL_TEXTURE_2D, moves);
@@ -2529,10 +2554,12 @@ void App::Frame() {
           warp_repeat = true;
         } else {
           warp_shown_[e] = p.frame;
+          warp_shown_at_[e] = fs.predictedDisplayTime;
           const XrQuaternionf& q = eye_pose.orientation;
           const nlw::PictureView view{{q.x, q.y, q.z, q.w}, {std::tan(layer_fov.angleLeft), std::tan(layer_fov.angleRight),
                                                             std::tan(layer_fov.angleUp), std::tan(layer_fov.angleDown)}};
-          space_warp_.Update(session_, e, sc.images[idx].image, view, p.pose_time, int64_t(2e9f / display_hz_));
+          space_warp_.Update(session_, e, sc.images[idx].image, view, p.pose_time,
+                             int64_t((space_warp_.own() ? warp_pace_.every() : 2) * 1e9 / display_hz_));
         }
       }
       glBindFramebuffer(GL_FRAMEBUFFER, 0);

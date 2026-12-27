@@ -1,7 +1,10 @@
 // Space warp: where a point of the current picture was in the previous one, once the head's turn between the two is
 // taken into account. No OpenGL or OpenXR here, so that stream/tools/space_warp_test.cpp can check it on the PC.
 #pragma once
+#include <algorithm>
 #include <array>
+#include <cmath>
+#include <cstdint>
 
 namespace nlw {
 
@@ -48,8 +51,60 @@ inline float MotionScale(long long picture_ns, long long frame_ns) {
   return picture_ns > frame_ns && frame_ns > 0 ? float(double(frame_ns) / double(picture_ns)) : 1.0f;
 }
 
-// The pictures NewLink makes itself: how much of one frame's motion to add when a picture is shown again for the
-// `repeats`-th time in a row (the PC sends one for two display frames). Never further than the next picture's place.
-inline float Ahead(int repeats) { return repeats <= 0 ? 0.0f : repeats == 1 ? 0.5f : 1.0f; }
+// The pictures NewLink makes itself: how much of one frame's motion to add when a picture has been shown for `shown_for`
+// display frames and the PC sends one for `every` of them. Never further than the next picture's place: when that one is
+// late, the picture stays there.
+inline float Ahead(int shown_for, int every) {
+  return every <= 0 ? 0.0f : std::clamp(float(shown_for) / float(every), 0.0f, 1.0f);
+}
+
+// NewLink's own warp: how many frames to make after each picture (0: none) and when to go to the next picture, while the
+// PC changes its rate and pictures come a little early or late. Times in display frames.
+class Pace {
+ public:
+  // Every display frame: what the PC asked for. True while there may be frames to make, a little longer than asked: the PC
+  // takes a moment to send at its new rate.
+  bool Ask(int steps, int64_t now_ns) {
+    if (steps != asked_) {
+      asked_ = steps;
+      asked_ns_ = now_ns;
+    }
+    return asked_ || steps_;
+  }
+  // Display frames from a picture to the next.
+  int every() const { return steps_ + 1; }
+
+  // The next picture is there, the current one has been shown for `shown_for`. True: it came early, keep the current one
+  // for one more frame instead of playing two too fast. Not for a picture that makes up for a late one, nor when they all
+  // come early (this would only add delay) or `more` wait behind it.
+  bool Hold(int shown_for, bool more) {
+    if (!steps_ || steps_ != asked_ || more || held_ || run_ >= kRun || shown_for + late_ >= every()) return false;
+    return held_ = true;
+  }
+
+  // A new picture is shown: `apart` from the last one by their poses (0: not known), which was shown for `shown_for`.
+  void Shown(float apart, int shown_for, int64_t now_ns) {
+    late_ = std::clamp(shown_for + late_ - every(), 0, steps_);
+    run_ = held_ || late_ ? run_ + 1 : 0;
+    held_ = false;
+    if (late_ && run_ >= kRun) late_ = run_ = 0;   // no longer late: the new normal
+    // The number of frames follows the pictures, between the old one and the one asked for: motion measured between two
+    // pictures is only right for that spacing.
+    int steps = steps_;
+    if (now_ns - asked_ns_ > kSettleNs) steps = asked_;
+    else if (apart > 0) steps = std::clamp(int(std::lround(std::min(apart, 100.0f))) - 1, std::min(steps_, asked_), std::max(steps_, asked_));
+    if (steps != steps_) late_ = run_ = 0;
+    steps_ = steps;
+  }
+
+ private:
+  static constexpr int kRun = 4;                       // pictures in a row, all early or all late
+  static constexpr int64_t kSettleNs = 500'000'000;   // the PC's rate has changed by then, or its game is slow
+  int asked_ = 0, steps_ = 0;
+  int64_t asked_ns_ = 0;
+  int late_ = 0;        // how late the picture shown was
+  int run_ = 0;
+  bool held_ = false;   // the next picture has already waited
+};
 
 }  // namespace nlw
