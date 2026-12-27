@@ -610,6 +610,8 @@ class App {
   std::atomic<uint32_t> frames_received_{0};
   uint32_t frames_shown_ = 0, last_decoded_ = 0, last_decoded_left_ = 0;
   double slack_sum_ = 0, slack_min_ = 1e9;
+  int64_t eye_in_gap_ns_ = 0, eye_out_gap_ns_ = 0, pick_ns_ = 0;   // sums over the last second (SendStats)
+  uint32_t eye_gaps_ = 0, picks_ = 0;
   std::vector<float> slacks_;
   int slack_n_ = 0;
   uint64_t last_decode_ns_ = 0, last_bytes_ = 0;
@@ -1215,6 +1217,11 @@ bool App::UpdateVideo(int eye, uint32_t min_frame, uint32_t keep) {
   v.image = img;
   v.egl_image = ei;
   v.pose = pose;
+  if (eye == 1 && pose.ready_ns && video_[0].pose.ready_ns && video_[0].pose.frame == pose.frame) {
+    eye_in_gap_ns_ += std::abs(pose.queued_ns - video_[0].pose.queued_ns);
+    eye_out_gap_ns_ += std::abs(pose.ready_ns - video_[0].pose.ready_ns);
+    eye_gaps_++;
+  }
   glBindTexture(GL_TEXTURE_EXTERNAL_OES, v.texture);
   glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
   glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
@@ -2218,6 +2225,11 @@ void App::SendStats() {
            decoders_[0].pose_missing.exchange(0) + decoders_[1].pose_missing.exchange(0),
            std::max(decoders_[0].max_au.exchange(0), decoders_[1].max_au.exchange(0)) / 1000, key_asked_.exchange(0),
            eye_wait_);
+    if (eye_gaps_ && picks_)
+      LOGI("eyes: %.1f ms apart when received, %.1f ms when decoded; picture picked %.1f ms into the display frame",
+           eye_in_gap_ns_ / 1e6 / eye_gaps_, eye_out_gap_ns_ / 1e6 / eye_gaps_, pick_ns_ / 1e6 / picks_);
+    eye_in_gap_ns_ = eye_out_gap_ns_ = pick_ns_ = 0;
+    eye_gaps_ = picks_ = 0;
     LOGI("tracking: %u frames position not tracked, %u orientation not tracked, largest head move between frames %.1f mm, "
          "%.2f deg, latency %.1f ms, predicted %.1f ms ahead, picture vs head when shown up to %.1f mm %.2f deg",
          head_untracked_, head_rot_untracked_, head_jump_mm_, head_turn_deg_, latency_ns_ / 1e6, horizon_ns_ / 1e6,
@@ -2290,6 +2302,7 @@ void App::Frame() {
   }
   XrFrameState fs{XR_TYPE_FRAME_STATE};
   if (!XR_SUCCEEDED(xrWaitFrame(session_, nullptr, &fs))) return;
+  const int64_t frame_start_ns = NowNs();
   if (fs.predictedDisplayPeriod > 0) display_hz_ = 1e9f / float(fs.predictedDisplayPeriod);
   xrBeginFrame(session_, nullptr);
 
@@ -2377,6 +2390,8 @@ void App::Frame() {
       uint32_t after = video_[0].image ? video_[0].pose.frame + 1 : 0;
       UpdateVideo(0, after, 0);
     } else if (video_ready) {
+      pick_ns_ += NowNs() - frame_start_ns;
+      picks_++;
       UpdateVideoPair();
     }
     UpdatePrediction(fs);
