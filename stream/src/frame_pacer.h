@@ -89,8 +89,8 @@ class FramePacer {
   }
 
   // Whether the game keeps up with the headset: it gave a new picture (GamePictures) for at least 95 % of the vsyncs
-  // over the last second (back to no under 85 %). To call at each vsync: game_fps() comes from it. The headset's phase is only worth following then. A game far below the refresh rate (a
-  // heavy VRChat world) misses its vsync anyway, and following the headset while it did made it slower still (19
+  // over the last second (back to no under 85 %). To call at each vsync: game_fps() comes from it. The headset's phase is
+  // only worth following then. A game far below the refresh rate (a heavy VRChat world) misses its vsync anyway, and following the headset while it did made it slower still (19
   // pictures per second instead of 26 on an RTX 4070 Laptop) and jerky; a steady clock does not.
   bool GameKeepsUp(uint64_t pictures, int64_t now_ns, int64_t period_ns) {
     if (!window_ns_) { window_ns_ = now_ns; window_pictures_ = pictures; return keeps_up_; }

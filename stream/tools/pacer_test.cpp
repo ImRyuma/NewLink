@@ -79,9 +79,9 @@ int main() {
   Check(std::abs(CountPictures(30, false) - 30) <= 1, "the same with the headset lying still");
   Check(CountPictures(0, true) == 1, "a game that stopped: no new picture");
 
-  Check(LateReason(24, 1, 13, 11.1) == kReasonGpu, "13 ms of GPU work at 90 Hz: the GPU");
-  Check(LateReason(24, 1, 7, 11.1) == kReasonCpu, "a 24 ms cycle with 7 ms of GPU work: the CPU");
-  Check(LateReason(22, 14, 7, 11.1) == 0, "a cycle long because of the wait for poses: not the game");
+  Check(LateReason(24, 13, 11.1) == kReasonGpu, "13 ms of GPU work at 90 Hz: the GPU");
+  Check(LateReason(24, 7, 11.1) == kReasonCpu, "a 24 ms cycle with 7 ms of GPU work: the CPU");
+  Check(LateReason(5, 6, 11.1) == 0, "a game with time to spare: no reason");
   Check(Is(ReportFrame(2, Presented::kShown, true, kReasonCpu), 0, kReasonCpu), "slow game: reprojected, not dropped");
   Check(Is(ReportFrame(0, Presented::kShown, true, kReasonCpu), 0, 0), "a picture on time: neither");
   Check(Is(ReportFrame(0, Presented::kShown, false, kReasonCpu), 0, kReasonCpu), "the same picture again (menu open): reprojected");

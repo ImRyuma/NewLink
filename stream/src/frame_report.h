@@ -34,10 +34,11 @@ class GamePictures {
 };
 
 // Why the game missed a frame, from SteamVR's own times of it, 0 when they do not show it: its GPU work was longer than
-// a frame, or else its cycle was, without the time it spent waiting for SteamVR's poses.
-inline uint32_t LateReason(double cycle_ms, double pose_wait_ms, double gpu_ms, double period_ms) {
+// a frame, or else its cycle was (m_flClientFrameIntervalMs, which leaves out the wait for SteamVR's poses: about 5 ms in
+// a game at 90 fps with time to spare).
+inline uint32_t LateReason(double cycle_ms, double gpu_ms, double period_ms) {
   if (gpu_ms > period_ms) return kReasonGpu;
-  return cycle_ms - (pose_wait_ms > 0 ? pose_wait_ms : 0) > period_ms ? kReasonCpu : 0;
+  return cycle_ms > period_ms ? kReasonCpu : 0;
 }
 
 // What became of the last Present. kHeld: NewLink itself kept SteamVR for long in it.

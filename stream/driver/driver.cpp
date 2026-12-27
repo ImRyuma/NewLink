@@ -688,8 +688,8 @@ class Hmd : public ITrackedDeviceServerDriver, public IVRDisplayComponent, publi
     const uint32_t n = std::min<uint32_t>(VRServerDriverHost()->GetFrameTimings(t, 3), 3);
     uint32_t reasons = 0;
     for (uint32_t i = 0; i < n; i++)
-      reasons |= newlink::LateReason(t[i].m_flClientFrameIntervalMs, t[i].m_flNewPosesReadyMs - t[i].m_flWaitGetPosesCalledMs,
-                                     t[i].m_flPreSubmitGpuMs + t[i].m_flPostSubmitGpuMs, double(s_->frame_period_ns()) / 1e6);
+      reasons |= newlink::LateReason(t[i].m_flClientFrameIntervalMs, t[i].m_flPreSubmitGpuMs + t[i].m_flPostSubmitGpuMs,
+                                     double(s_->frame_period_ns()) / 1e6);
     late_reasons_ = reasons;
   }
 
