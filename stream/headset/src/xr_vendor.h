@@ -54,6 +54,7 @@ struct XrSupport {
   bool refresh_rate = false;          // XR_FB_display_refresh_rate
   bool local_dimming = false;         // XR_META_local_dimming: Quest Pro's mini-LED backlight zones
   bool color_space = false;           // XR_FB_color_space
+  bool space_warp = false;            // XR_FB_space_warp: the runtime makes every other frame (space_warp.h)
 };
 
 // Reads the runtime's extension list: fills the support flags and appends the extensions to enable.

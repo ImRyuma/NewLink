@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "../src/audio.h"
+#include "../src/auto_warp.h"
 #include "../src/encoder_mf.h"
 #include "../src/video_encoder.h"
 #include "../src/frame_pacer.h"
@@ -33,6 +34,12 @@ namespace newlink {
 // headset's default (NGSR).
 inline uint32_t SuperResolutionOf(const std::string& v) {
   return v == "off" ? nlp::kSrOff : v == "gsr" ? nlp::kSrGsr : v == "ngsr" ? nlp::kSrNgsr : nlp::kSrDefault;
+}
+
+// The PC app's spaceWarp setting: "0", "1", or "auto" (AutoWarp decides).
+enum class SpaceWarpMode { kOff, kHalf, kAuto };
+inline SpaceWarpMode SpaceWarpModeOf(const std::string& v) {
+  return v == "auto" ? SpaceWarpMode::kAuto : v == "0" || v.empty() ? SpaceWarpMode::kOff : SpaceWarpMode::kHalf;
 }
 
 struct ServerSettings {
@@ -63,6 +70,8 @@ struct ServerSettings {
   uint32_t super_resolution = 0;   // nlp::SuperResolution for PICO headsets (superResolution: ngsr, gsr, off)
   int saturation_pct = 0;    // saturated colour mode, NewLink headset app: HSV saturation factor in percent (0: 140)
   int fps = 90;
+  SpaceWarpMode space_warp = SpaceWarpMode::kOff;   // the headset makes frames itself, where it can; changed live
+  bool space_warp_third = false;   // spaceWarpThird: it can make two out of three (nlc::kFeatSpaceWarpThird); changed live
   int bitrate_kbps = 60000;  // per eye; with adaptive_bitrate, the most it goes to
   bool adaptive_bitrate = true;  // RateController follows the network, changed live
   bool hevc = true;
@@ -190,6 +199,14 @@ class StreamServer {
   bool frame_sync() const { return frame_sync_; }
   FramePacer& pacer() { return pacer_; }
   int64_t frame_period_ns() const { return frame_period_ns_.load(); }
+  // Space warp at work: how many frames the headset makes after each picture (kSpaceWarp), from the rate it asks for.
+  int made_frames() const {
+    const int64_t display = display_period_ns_;
+    return display ? int(std::clamp<int64_t>((frame_period_ns_ + display / 2) / display - 1, 0, warp_asked_)) : 0;
+  }
+  bool auto_space_warp() const { return space_warp_ == SpaceWarpMode::kAuto; }
+  // Automatic space warp: SteamVR's latest frame timings, several times per second (Provider::RunFrame).
+  void FollowGame(const std::vector<GameFrame>& frames);
 
  private:
   // NewLink headset app: the NewLink app on the PC stops the stream when the user closes it with "close everything",
@@ -229,6 +246,14 @@ class StreamServer {
   std::atomic<bool> app_ready_{false};        // headset info received and stream configured
   FramePacer pacer_;
   std::atomic<int64_t> frame_period_ns_{11111111};
+  std::atomic<int64_t> display_period_ns_{0};   // the display's own, without space warp; 0: no headset yet
+  std::atomic<SpaceWarpMode> space_warp_{SpaceWarpMode::kOff};
+  std::atomic<bool> space_warp_third_{false};
+  std::atomic<int> warp_asked_{0};   // the frames asked of the headset
+  std::mutex warp_mu_;               // auto_warp_, and changes of the mode
+  AutoWarp auto_warp_;
+  std::atomic<bool> warp_restart_{false};   // the headset went away: automatic starts again from none
+  void SendSpaceWarp();
   int64_t last_app_stats_ms_ = 0;
   std::atomic<uint32_t> audio_seq_{0};
 

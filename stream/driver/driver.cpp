@@ -698,6 +698,13 @@ class Hmd : public ITrackedDeviceServerDriver, public IVRDisplayComponent, publi
     bool followed = true;
     while (running_) {
       int64_t period = s_->frame_period_ns();
+      const int made = s_->made_frames();
+      const float hz = made ? 1e9f / float(period) : float(fps_);
+      if (std::fabs(hz - told_hz_) > 0.5f) {   // SteamVR and games time their frames and predictions on it
+        told_hz_ = hz;
+        VRProperties()->SetFloatProperty(VRProperties()->TrackedDeviceToPropertyContainer(id_), Prop_DisplayFrequency_Float, hz);
+        Log("space warp " + std::string(made ? "on" : "off") + ": SteamVR at " + std::to_string(int(hz + 0.5f)) + " Hz");
+      }
       // After a stall (PC asleep, debugger) the clock starts again from now instead of firing every missed vsync.
       if (newlink::FramePacer::Now() - next > 4 * period) next = newlink::FramePacer::Now();
       const bool follow = s_->frame_sync() && s_->pacer().GameKeepsUp(presents_, newlink::FramePacer::Now(), period);
@@ -705,7 +712,7 @@ class Hmd : public ITrackedDeviceServerDriver, public IVRDisplayComponent, publi
         Log(follow ? "frame timing: the game keeps up again, following the headset's frames"
                    : "frame timing: the game is below the refresh rate, steady clock until it keeps up");
       followed = follow;
-      next = follow ? s_->pacer().Next(next, period) : next + period;
+      next = follow ? s_->pacer().Next(next, period, made) : next + period;
       newlink::FramePacer::SleepUntil(next);
       VRServerDriverHost()->VsyncEvent(0);
     }
@@ -716,6 +723,7 @@ class Hmd : public ITrackedDeviceServerDriver, public IVRDisplayComponent, publi
   int eye_, fps_;
   uint32_t id_ = k_unTrackedDeviceIndexInvalid;
   std::atomic<bool> running_{false};
+  float told_hz_ = float(fps_);         // vsync thread: the rate last told to SteamVR
   std::atomic<uint64_t> presents_{0};   // Present calls with a frame, for FramePacer::GameKeepsUp
   std::thread vsync_;
   std::mutex mu_;
@@ -1069,6 +1077,8 @@ class Provider : public IServerTrackedDeviceProvider {
     Log("SteamVR is NewLink's: " + why + (g_settings.empty() ? " (no driver-settings.txt: settings from steamvr.vrsettings)" : ""));
     newlink::ServerSettings s;
     s.frame_sync = SettingInt("frameSync", 1) != 0;
+    s.space_warp = newlink::SpaceWarpModeOf(SettingString("spaceWarp", "0"));
+    s.space_warp_third = SettingInt("spaceWarpThird", 0) != 0;
     s.headset_host = SettingString("headsetHost", "");
     // The PC app's session names the headset's address (its control channel connects out to it): the driver connects
     // out too, so no Windows Firewall rule is needed for vrserver.exe. Announcements stay the fallback.
@@ -1225,6 +1235,15 @@ class Provider : public IServerTrackedDeviceProvider {
       body_gen_ = server_->body_generation();
       SetBodyPoints(server_->body_trackers());
     }
+    if (server_ && server_->auto_space_warp() && newlink::FramePacer::Now() - game_look_ns_ >= 200'000'000) {
+      game_look_ns_ = newlink::FramePacer::Now();
+      std::vector<Compositor_FrameTiming> t(128);
+      t[0].m_nSize = sizeof t[0];
+      t.resize(std::min<size_t>(t.size(), VRServerDriverHost()->GetFrameTimings(t.data(), uint32_t(t.size()))));
+      std::vector<newlink::GameFrame> frames;
+      for (const auto& f : t) frames.push_back({f.m_nFrameIndex, f.m_flClientFrameIntervalMs, f.m_flTotalRenderGpuMs});
+      server_->FollowGame(frames);
+    }
     VREvent_t e;
     while (VRServerDriverHost()->PollNextEvent(&e, sizeof e)) {
       if (e.eventType == VREvent_Input_HapticVibration) {
@@ -1342,6 +1361,7 @@ class Provider : public IServerTrackedDeviceProvider {
   std::atomic<int> family_{kPico};   // its family: those controllers are connected
   std::unique_ptr<StreamServer> server_;
   std::unique_ptr<Hmd> hmd_;
+  int64_t game_look_ns_ = 0;   // when RunFrame last read the frame timings
   int quit_check_ = 0;   // RunFrame calls since the quit request file was last checked
   std::mutex ctrl_mu_;
   // Each family's left and right controllers added so far, and the hands (hand tracking). Only ever grows: SteamVR

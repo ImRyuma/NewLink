@@ -38,7 +38,7 @@ class FramePacer {
     arrivals_[count_++ % kN] = Now();
   }
 
-  // Once per headset statistics message (once per second).
+  // Once per headset statistics message (once per second). period_ns: of the headset's display.
   void OnStats(double slack_p05_ms, uint32_t shown, int64_t period_ns) {
     if (!shown || period_ns <= 0) return;
     double err = slack_p05_ms - kTargetSlackMs;
@@ -49,8 +49,11 @@ class FramePacer {
   }
 
   // Time of the next PC frame after the one at prev_ns: one period later, nudged towards the headset's phase.
-  int64_t Next(int64_t prev_ns, int64_t period_ns) {
+  // `made`: display frames the headset makes itself after each picture (space warp). It still sends Tracking at each
+  // display frame, so the phase is the display's: by the PC's longer period there would be several to jump between.
+  int64_t Next(int64_t prev_ns, int64_t period_ns, int made = 0) {
     int64_t next = prev_ns + period_ns;
+    period_ns /= made + 1;
     int64_t phase;
     if (!Phase(period_ns, &phase)) {
       locked_ = false;

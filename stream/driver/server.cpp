@@ -158,6 +158,9 @@ StreamServer::StreamServer(ServerSettings s, LogFn log) : s_(std::move(s)), log_
   rate_.set_enabled(s_.adaptive_bitrate);
   rate_kbps_ = rate_.kbps();
   frame_sync_ = s_.frame_sync;
+  space_warp_ = s_.space_warp;
+  space_warp_third_ = s_.space_warp_third;
+  warp_asked_ = s_.space_warp == SpaceWarpMode::kHalf ? 1 : 0;
   separate_ring_ = s_.separate_ring;
   WSADATA w;
   WSAStartup(MAKEWORD(2, 2), &w);
@@ -359,6 +362,10 @@ void StreamServer::Start() {
     if (up) return;
     app_ready_ = false;
     headset_audio_settings_ = false;
+    // Back to the display's rate: the next headset app starts without space warp.
+    if (const int64_t display = display_period_ns_.exchange(0)) frame_period_ns_ = display;
+    if (auto_space_warp()) warp_asked_ = 0;
+    warp_restart_ = true;
     // No button or stick stays held, and the controllers stop tracking, once the headset is gone.
     std::lock_guard<std::mutex> l(track_mu_);
     for (int s = 0; s < 2; s++) { ctrl_[s] = {}; input_[s] = {}; }
@@ -472,8 +479,8 @@ void StreamServer::WriteDriverLive(double secs) {
                 streaming() ? 1 : 0, c.presented / secs, c.encoded / secs, c.encoded ? c.enc_ms_sum / c.encoded : 0.0,
                 c.enc_ms_max, c.encoded ? c.bytes / 1024.0 / c.encoded : 0.0,
                 c.bytes * 8.0 * 2 / 1000.0 / secs,   // both eyes, from the left one's
-                target * 2, waited / 2, busy, net, queue_ms, rate_rtt_us_ / 1000.0, s_.eye_size, s_.EncodeSize(), s_.fps,
-                s_.hevc ? "hevc" : "h264", s_.fovea_gaze && s_.Warp().on && fovea_on_ ? 1 : 0, gpu.c_str(), encoder.c_str(),
+                target * 2, waited / 2, busy, net, queue_ms, rate_rtt_us_ / 1000.0, s_.eye_size, s_.EncodeSize(),
+                s_.fps / (made_frames() + 1), s_.hevc ? "hevc" : "h264", s_.fovea_gaze && s_.Warp().on && fovea_on_ ? 1 : 0, gpu.c_str(), encoder.c_str(),
                 error.c_str());
   // Written aside and moved over it, so a reader never gets half a file.
   const std::string dir = stop.substr(0, stop.size() - std::strlen("stream-stopped"));
@@ -595,6 +602,18 @@ void StreamServer::ApplyLive(const std::string& text) {
   if (!fs.empty() && (fs != "0") != frame_sync_) {
     frame_sync_ = fs != "0";
     Log(std::string("live settings: frame sync ") + (frame_sync_ ? "on" : "off"));
+  }
+  const std::string sw = LiveValue(text, "spaceWarp");
+  const std::string st = LiveValue(text, "spaceWarpThird");
+  if (!st.empty()) space_warp_third_ = st != "0";
+  if (!sw.empty() && SpaceWarpModeOf(sw) != space_warp_) {
+    std::lock_guard<std::mutex> l(warp_mu_);
+    const SpaceWarpMode mode = SpaceWarpModeOf(sw);
+    space_warp_ = mode;
+    auto_warp_ = AutoWarp{};
+    warp_asked_ = mode == SpaceWarpMode::kHalf ? 1 : 0;
+    Log(std::string("live settings: space warp ") + (mode == SpaceWarpMode::kAuto ? "automatic" : mode == SpaceWarpMode::kHalf ? "on" : "off"));
+    if (app_ready_) SendSpaceWarp();
   }
   // The most the stream may use (per eye; the adaptive bitrate starts again from it), applied by the encoders' next frame.
   const int kbps = std::atoi(LiveValue(text, "bitrateKbps").c_str());
@@ -982,7 +1001,33 @@ void StreamServer::SendStreamConfig() {
   if (app_ && app_->Send(nlp::kStreamConfig, &c, sizeof c)) {
     need_key_ = true;
     app_ready_ = true;
+    SendSpaceWarp();
   }
+}
+
+void StreamServer::SendSpaceWarp() {
+  const uint32_t made = uint32_t(warp_asked_);
+  app_->Send(nlp::kSpaceWarp, &made, sizeof made);
+}
+
+void StreamServer::FollowGame(const std::vector<GameFrame>& frames) {
+  std::lock_guard<std::mutex> l(warp_mu_);
+  if (!auto_space_warp()) return;
+  if (warp_restart_.exchange(false)) {
+    auto_warp_ = AutoWarp{};
+    warp_asked_ = 0;
+    if (streaming()) SendSpaceWarp();
+  }
+  if (!streaming()) return;
+  for (const GameFrame& f : frames) auto_warp_.OnFrame(f);
+  const int made = made_frames(), before = warp_asked_;
+  const int want = auto_warp_.Update(SteadyMs(), frame_period_ns_ / 1e6, made, space_warp_third_);
+  if (want == before) return;
+  warp_asked_ = want;
+  Log("space warp automatic: " + std::string(made < before ? "the headset did not follow, " : want > before ? "the game does not hold the rate, "
+                                             : "the game has room again or closed, ") +
+      std::to_string(want) + " made frame(s) per picture asked (" + std::to_string(before) + " before)");
+  SendSpaceWarp();
 }
 
 void StreamServer::OnAppMessage(uint8_t type, const uint8_t* d, size_t n) {
@@ -1012,7 +1057,12 @@ void StreamServer::OnAppMessage(uint8_t type, const uint8_t* d, size_t n) {
         vive_ = lower.find("vive") != std::string::npos;   // "VIVE Focus 3", "VIVE XR Series", "VIVE Focus Vision"
       }
       headset_gen_++;
-      if (i.refresh_hz > 20 && i.refresh_hz < 1000) frame_period_ns_ = int64_t(1e9 / i.refresh_hz);
+      if (i.refresh_hz > 20 && i.refresh_hz < 1000) {
+        const int64_t period = int64_t(1e9 / i.refresh_hz);
+        // With space warp asked, the shortest period heard is the display's.
+        if (!warp_asked_ || !display_period_ns_ || period < display_period_ns_) display_period_ns_ = period;
+        frame_period_ns_ = period;
+      }
       int hs = 0;
       if (i.flags & nlp::kInfoSharpenOnPc) {
         const int chosen = (i.flags >> nlp::kInfoSharpenShift) & 0xFF;
@@ -1093,7 +1143,7 @@ void StreamServer::OnAppMessage(uint8_t type, const uint8_t* d, size_t n) {
       if (n < sizeof(nlp::Stats)) return;
       nlp::Stats s;
       std::memcpy(&s, d, sizeof s);
-      pacer_.OnStats(s.slack_p05_ms, s.frames_shown, frame_period_ns_);
+      pacer_.OnStats(s.slack_p05_ms, s.frames_shown, frame_period_ns_ / (made_frames() + 1));
       if (NowMs() - last_app_stats_ms_ >= 10000) {
         last_app_stats_ms_ = NowMs();
         char b[260];
