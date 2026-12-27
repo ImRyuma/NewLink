@@ -311,10 +311,26 @@ void Control::ShowList() {
   if (client_ >= 0) shutdown(client_, SHUT_RDWR);
 }
 
+// The end of Android's log for this app (it can read no other's): NewLink's lines and any error.
+static std::string OwnLog() {
+  constexpr size_t kKept = 256 << 10;
+  std::string s;
+  FILE* p = popen("logcat -d -v time NewLink:V '*:E' 2>/dev/null", "r");
+  if (!p) return s;
+  char b[4096];
+  for (size_t n; (n = fread(b, 1, sizeof b, p)) > 0;) {
+    s.append(b, n);
+    if (s.size() > 2 * kKept) s.erase(0, s.size() - kKept);
+  }
+  pclose(p);
+  if (s.size() > kKept) s.erase(0, s.size() - kKept);
+  return s;
+}
+
 bool Control::SendLocked(uint8_t type, const void* data, size_t size) {
   if (client_ < 0) return false;
-  uint8_t m[5 + 512];
-  if (size > 512) return false;
+  uint8_t m[5 + nlc::kMaxPayload];
+  if (size > nlc::kMaxPayload) return false;
   m[0] = type;
   uint32_t n = uint32_t(size);
   std::memcpy(m + 1, &n, 4);
@@ -520,6 +536,15 @@ void Control::Serve(int c) {
     if (n > nlc::kMaxPayload) break;
     buf.resize(n);
     if (n && !RecvAll(c, buf.data(), n)) break;
+    if (head[0] == nlc::kLogRequest && authed_) {
+      const std::string log = OwnLog();   // read without the lock, which the display takes
+      for (size_t at = 0;; at += nlc::kMaxPayload) {
+        const size_t len = at < log.size() ? std::min<size_t>(log.size() - at, nlc::kMaxPayload) : 0;
+        std::lock_guard<std::mutex> g(mu_);
+        if (!SendLocked(nlc::kLogData, log.data() + std::min(at, log.size()), len) || !len) break;
+      }
+      continue;
+    }
     std::lock_guard<std::mutex> g(mu_);
     if (head[0] >= nlc::kAuth && head[0] <= nlc::kPairResult) {
       if (!OnSecurity(head[0], buf.data(), n)) break;

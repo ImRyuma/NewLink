@@ -60,6 +60,8 @@ enum Type : uint8_t {
   kLibrarySettings = 18, // both ways: LibrarySettings; PC -> headset with the list, headset -> PC when changed
   kRemote = 19,       // PC -> headset, once paired and whenever it changes: Remote
   kLinkMode = 20,     // both ways, uint32 Link: headset -> PC once paired and whenever it changes, PC -> headset to change it
+  kLogRequest = 24,   // PC -> headset, no payload: asks for the app's own log, for a support report
+  kLogData = 25,      // headset -> PC: a piece of it, in order; no bytes: that was all
 };
 
 // How the headset reaches the PC; as kLinkMode, the only way allowed (kLinkAuto: a cable first, then the network the

@@ -702,7 +702,7 @@ async function superviseService() {
   service.loggerRunning = loggerProcessIn(p);
   if (loggerWas !== service.loggerRunning) sendToWindow("newlink:logger", loggerState());
   // SteamVR closed: the logger's last session and counts changed (once it wrote them).
-  if (vrWas && !service.steamvrRunning) setTimeout(() => sendToWindow("newlink:logger", loggerState()), 5000);
+  if (vrWas && !service.steamvrRunning) setTimeout(() => { sendToWindow("newlink:logger", loggerState()); keepSessionLogs(); }, 5000);
   if (service.enginePending && !service.steamvrRunning) syncEngine();
   syncControl();
   syncRemote();
@@ -776,10 +776,15 @@ async function diagnosticFacts() {
   try { driverLive = JSON.parse(fs.readFileSync(path.join(process.env.LOCALAPPDATA || "", "NewLink", "driver-live.json"), "utf8")); } catch (_) { /* none yet */ }
   let streamSettings = null;
   try { streamSettings = parseKeyValues(fs.readFileSync(driverSettingsFile(), "utf8")); } catch (_) { /* never applied */ }
+  let streamLive = null, runtimeLive = null;
+  try { streamLive = parseKeyValues(fs.readFileSync(path.join(process.env.LOCALAPPDATA || "", "NewLink", "stream-live.txt"), "utf8")); } catch (_) { /* never streamed */ }
+  try { runtimeLive = JSON.parse(fs.readFileSync(path.join(process.env.LOCALAPPDATA || "", "NewLink", "runtime-live.json"), "utf8")); } catch (_) { /* NLXR never ran */ }
+  const running = await processes();
   // The headset's capabilities: live from the NewLink headset app, else the last ones its profile kept.
   const caps = (h && h.capabilities) || ((profileFile && profileFile.headsets[activeProfile]) || {}).capabilities || null;
   return diagnostics.collect({
-    run, processes: await processes(),
+    run, processes: running, streamLive, runtimeLive,
+    faceTracking: Object.assign(vrcft.status({ root: ROOT, appData: app.getPath("appData") }), { running: running.has("vrcfacetracking.exe") }),
     steamvr: { installed: !!vrStartup(), running: !!service.steamvrRunning, driver: readDriverState(),
       driverActive: service.steamvrRunning ? readDriverActive() : null },
     driverLive,
@@ -823,6 +828,23 @@ function steamvrLog() {
     const dir = (vp.log || [])[0];
     return dir ? path.join(dir, "vrserver.txt") : null;
   } catch (_) { return null; }
+}
+
+/**
+ * Keeps NewLink's last SteamVR session and the headset app's log for a later report: SteamVR overwrites its logs after
+ * two starts, and Android's log is short.
+ */
+const KEPT_SESSION = path.join(app.getPath("userData"), "logs", "last-steamvr-session.log");
+const KEPT_HEADSET = path.join(app.getPath("userData"), "logs", "last-headset.log");
+async function keepSessionLogs() {
+  try {
+    const file = steamvrLog();
+    const own = file ? diagnostics.lastSession(diagnostics.tail(file, 4 << 20)) : "";
+    fs.mkdirSync(path.dirname(KEPT_SESSION), { recursive: true });
+    if (own) fs.writeFileSync(KEPT_SESSION, own);
+    const headset = control ? await control.headsetLog() : "";
+    if (headset) fs.writeFileSync(KEPT_HEADSET, headset);
+  } catch (e) { sessionLog({ kind: "error", where: "keepSessionLogs", message: String(e && e.message) }); }
 }
 
 /** Closes SteamVR as its own window would (forced after 10 s), which ends the stream. */
@@ -1024,12 +1046,17 @@ function registerIpc(win) {
     return { facts, findings: diagnostics.checks(facts) };   // the window hides the ones the user chose to ignore
   });
   ipcMain.handle("newlink:diagnostics-report", async () => {
-    const facts = await diagnosticFacts();
+    const [facts, more, live] = await Promise.all([diagnosticFacts(), diagnostics.collectMore(run),
+      control ? control.headsetLog() : ""]);
+    Object.assign(facts, more);
     const findings = diagnostics.checks(facts, []);
     const en = readJson(path.join(ROOT, "locales", "en.json")) || {};
     const vrserver = steamvrLog();
     const logs = diagnostics.reportLogs({
       session: diagnostics.tail(SESSION_LOG, 256 << 10),
+      kept: diagnostics.tail(KEPT_SESSION, 4 << 20),
+      headset: live || diagnostics.tail(KEPT_HEADSET, 256 << 10),
+      runtime: diagnostics.tail(path.join(process.env.LOCALAPPDATA || "", "NewLink", "openxr-runtime.log")),
       vrserver: vrserver ? diagnostics.tail(vrserver, 4 << 20) : "",
       previous: vrserver ? diagnostics.tail(path.join(path.dirname(vrserver), "vrserver.previous.txt"), 2 << 20) : "",
     });
