@@ -1908,7 +1908,7 @@ void StreamServer::EncoderThread(int e) {
     }
     // What NewLink wants (the adaptive bitrate, or the bitrate set), divided by what the encoder is known to overshoot.
     const int want_kbps = rate_kbps_ > 0 ? rate_kbps_.load() : s_.bitrate_kbps;
-    const float share = budget_.share();
+    const float share = budget_.share(want_kbps);
     const int give_kbps = p.calib.EncoderKbps(int(want_kbps * share));
     if (give_kbps != p.enc_kbps) {
       if (!p.enc->SetBitrate(give_kbps) && !bitrate_refused_.exchange(true))

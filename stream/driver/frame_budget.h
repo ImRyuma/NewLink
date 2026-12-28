@@ -15,6 +15,9 @@ class FrameBudget {
   static constexpr float kStep = 0.1f;          // tried once per second while the headset decodes in time
   static constexpr float kEasyMs = 10.0f;       // average decode time under which larger pictures are tried
   static constexpr float kLongMs = 13.0f;       // and over which they get smaller; about 8 ms at the plain size
+  // shortcut: a PICO 4 Pro often fell far behind over 210 Mb/s for both eyes, whatever the picture size. Larger pictures
+  // stay under this per eye; measure other headsets before raising it.
+  static constexpr float kMostKbps = 95000.0f;
   static constexpr int64_t kHoldNs = 10'000'000'000;   // after that, before trying again
 
   // At each picture handed to the encoders (one thread). `fps`: the rate the encoders share the bitrate over.
@@ -41,8 +44,11 @@ class FrameBudget {
 
   void Reset() { most_ = 1.0f; hold_until_ns_ = 0; }   // another headset
 
-  // What to multiply the encoders' bitrate by, in steps of 5 %: each change reconfigures them.
-  float share() const { return std::max(1.0f, float(int(std::min<float>(want_, most_) * 20.0f + 0.01f)) / 20.0f); }
+  // What to multiply the encoders' bitrate (`kbps`, per eye) by, in steps of 5 %: each change reconfigures them.
+  float share(int kbps) const {
+    const float want = want_, fits = want * kMostKbps / float(std::max(1, kbps));
+    return std::max(1.0f, float(int(std::min({want, float(most_), fits}) * 20.0f + 0.01f)) / 20.0f);
+  }
 
  private:
   static constexpr int kGaps = 8;   // pictures averaged: under 0.2 s, so that a game back at full rate is followed at once
