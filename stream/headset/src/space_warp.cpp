@@ -378,7 +378,8 @@ bool SpaceWarp::Init(XrSession session) {
     const int w = luma_w_ / (c ? kCoarse : 1), h = luma_h_ / (c ? kCoarse : 1);
     aligned_[c] = Texture(GL_R8, w, h);
     vectors_[c] = Texture(GL_RGBA16F, w / block_x_, h / block_y_);
-    chosen_[c] = Texture(GL_RGBA16F, w / block_x_, h / block_y_);
+    if (c) chosen_ = Texture(GL_RGBA16F, w / block_x_, h / block_y_);
+    else for (Eye& e : eye_) e.chosen = Texture(GL_RGBA16F, w / block_x_, h / block_y_);
     flow_[c] = Texture(GL_RGBA16F, c ? 1 : luma_w_ / kCoarse / block_x_, c ? 1 : luma_h_ / kCoarse / block_y_);
   }
   trust_ = Texture(GL_RGBA16F, kFitBlocks, kFitBlocks);
@@ -469,6 +470,8 @@ void SpaceWarp::Update(XrSession session, int eye, GLuint picture, const nlw::Pi
   DrawTo(e.small[e.now], luma_w_ / kCoarse, luma_h_ / kCoarse);
 
   e.pending = e.pictures == 2;
+  if (!e.pending) e.known = false;
+  if (eye == 0) turn_eye_ ^= 1;
   if (e.pending) {
     e.before = nlw::PreviousFromCurrent(view, last);
     e.scale = nlw::MotionScale(gap, frame_ns);
@@ -483,6 +486,9 @@ void SpaceWarp::Restore() {
   glBindFramebuffer(GL_FRAMEBUFFER, 0);
 }
 
+// The runtime wants both eyes' motion with each picture. Measuring both took 14.7 ms on a PICO 4 Pro (tools/
+// space_warp_gpu_test, a Quest Pro's kind of GPU), of the 16.7 there are at 120 Hz: they take turns, for 9.8. The other eye keeps the game's motion of the picture before; the head's turn is always this one's.
+// shortcut: a stick turn reaches one eye a picture late, measure both if the seam shows and the GPU can take it.
 void SpaceWarp::Measure(int eye) {
   Eye& e = eye_[eye];
   if (!usable() || !e.pending) return;
@@ -495,12 +501,15 @@ void SpaceWarp::Measure(int eye) {
     glUniformMatrix3fv(glGetUniformLocation(program, "before"), 1, GL_FALSE, e.before.data());
     glUniform4fv(glGetUniformLocation(program, "tan4"), 1, t);
   };
+  const bool measure = own_ || !e.known || eye == turn_eye_;
+  e.known = true;
+  if (measure) e.chosen_scale = e.scale;
   glClearColor(0, 0, 0, 0);
   for (GLuint none : {turn_[0], flow_[1]}) {
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, none, 0);
     glClear(GL_COLOR_BUFFER_BIT);
   }
-  for (int c = 1; c >= 0; c--) {   // the small pictures, then the others with the flow found taken out
+  for (int c = 1; measure && c >= 0; c--) {   // the small pictures, then the others with the flow found taken out
     const int w = luma_w_ / (c ? kCoarse : 1), h = luma_h_ / (c ? kCoarse : 1), bw = w / block_x_, bh = h / block_y_;
     const GLuint now = c ? e.small[e.now] : e.luma[e.now], last = c ? e.small[e.now ^ 1] : e.luma[e.now ^ 1];
     const GLuint so_far = turn_[c ? 0 : 1], found = turn_[c ? 1 : 2];
@@ -538,10 +547,10 @@ void SpaceWarp::Measure(int eye) {
     glUniform2fv(glGetUniformLocation(choose_program_, "px"), 1, px);
     glUniform1i(glGetUniformLocation(choose_program_, "first"), c);
     glUniform2f(glGetUniformLocation(choose_program_, "block"), 1.0f / float(bw), 1.0f / float(bh));
-    DrawTo(chosen_[c], bw, bh);
+    DrawTo(c ? chosen_ : e.chosen, bw, bh);
     if (!c) break;
     glUseProgram(fill_program_);
-    Use(fill_program_, 0, "chosen", chosen_[c]);
+    Use(fill_program_, 0, "chosen", chosen_);
     Use(fill_program_, 1, "turn", found);
     set(fill_program_);
     DrawTo(flow_[0], bw, bh);
@@ -553,9 +562,9 @@ void SpaceWarp::Measure(int eye) {
     return Restore();
   }
   glUseProgram(motion_program_);
-  Use(motion_program_, 0, "chosen", chosen_[0]);
+  Use(motion_program_, 0, "chosen", e.chosen);
   glUniformMatrix3fv(glGetUniformLocation(motion_program_, "before"), 1, GL_FALSE, e.before.data());
-  glUniform1f(glGetUniformLocation(motion_program_, "scale"), e.scale);
+  glUniform1f(glGetUniformLocation(motion_program_, "scale"), e.chosen_scale);
   glUniform1i(glGetUniformLocation(motion_program_, "own"), own_);
   if (!own_) {
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, e.depth.images[di].image, 0);

@@ -53,6 +53,9 @@ class SpaceWarp {
     nlw::Mat3 before{};     // nlw::PreviousFromCurrent of the last two pictures
     float scale = 1;        // nlw::MotionScale of them
     bool pending = false;   // not measured yet
+    GLuint chosen = 0;      // the game's own motion, a vector per block, as last measured
+    float chosen_scale = 1; // nlw::MotionScale of the pictures it was measured on
+    bool known = false;     // measured since the pictures follow each other
     GLuint moves = 0;       // own
     int64_t pose_ns = 0;
     XrCompositionLayerSpaceWarpInfoFB info{XR_TYPE_COMPOSITION_LAYER_SPACE_WARP_INFO_FB};
@@ -67,11 +70,13 @@ class SpaceWarp {
   int luma_w_ = 0, luma_h_ = 0, block_x_ = 0, block_y_ = 0;
   bool own_ = false, ready_ = false, failed_ = false, checked_ = false;
   GLuint fbo_ = 0, vao_ = 0, sampler_ = 0;
-  GLuint aligned_[2] = {}, vectors_[2] = {}, chosen_[2] = {};   // of the pictures compared: full size, small
+  GLuint aligned_[2] = {}, vectors_[2] = {};   // of the pictures compared: full size, small
+  GLuint chosen_ = 0;     // of the small ones
   GLuint trust_ = 0;
   GLuint flow_[2] = {};   // what is taken out before comparing them (none for the small ones)
   GLuint turn_[3] = {};   // the game's turn of the whole picture: none, from the small pictures, refined
   GLuint luma_program_ = 0, align_program_ = 0, trust_program_ = 0, fit_program_ = 0, choose_program_ = 0, fill_program_ = 0;
   GLuint motion_program_ = 0;
   Eye eye_[2];
+  int turn_eye_ = 0;      // the runtime's warp: the eye measured with this picture
 };

@@ -14,15 +14,30 @@
 
 #include "../headset/src/space_warp.cpp"
 
-// Only the runtime's warp uses these.
-#define STUB(name, ...) extern "C" XRAPI_ATTR XrResult XRAPI_CALL name(__VA_ARGS__) { return XR_ERROR_FUNCTION_UNSUPPORTED; }
-STUB(xrAcquireSwapchainImage, XrSwapchain, const XrSwapchainImageAcquireInfo*, uint32_t*)
-STUB(xrWaitSwapchainImage, XrSwapchain, const XrSwapchainImageWaitInfo*)
-STUB(xrReleaseSwapchainImage, XrSwapchain, const XrSwapchainImageReleaseInfo*)
-STUB(xrCreateSwapchain, XrSession, const XrSwapchainCreateInfo*, XrSwapchain*)
-STUB(xrDestroySwapchain, XrSwapchain)
-STUB(xrEnumerateSwapchainImages, XrSwapchain, uint32_t, uint32_t*, XrSwapchainImageBaseHeader*)
-STUB(xrEnumerateSwapchainFormats, XrSession, uint32_t, uint32_t*, int64_t*)
+// A runtime of one image per swapchain, for the warp that hands its vectors to it.
+#define FAKE(name, ...) extern "C" XRAPI_ATTR XrResult XRAPI_CALL name(__VA_ARGS__)
+FAKE(xrAcquireSwapchainImage, XrSwapchain, const XrSwapchainImageAcquireInfo*, uint32_t* index) { *index = 0; return XR_SUCCESS; }
+FAKE(xrWaitSwapchainImage, XrSwapchain, const XrSwapchainImageWaitInfo*) { return XR_SUCCESS; }
+FAKE(xrReleaseSwapchainImage, XrSwapchain, const XrSwapchainImageReleaseInfo*) { return XR_SUCCESS; }
+FAKE(xrCreateSwapchain, XrSession, const XrSwapchainCreateInfo* ci, XrSwapchain* sc) {
+  GLuint t = 0;
+  glGenTextures(1, &t);
+  glBindTexture(GL_TEXTURE_2D, t);
+  glTexStorage2D(GL_TEXTURE_2D, 1, GLenum(ci->format), GLsizei(ci->width), GLsizei(ci->height));
+  *sc = reinterpret_cast<XrSwapchain>(uintptr_t(t));
+  return XR_SUCCESS;
+}
+FAKE(xrDestroySwapchain, XrSwapchain) { return XR_SUCCESS; }
+FAKE(xrEnumerateSwapchainImages, XrSwapchain sc, uint32_t room, uint32_t* n, XrSwapchainImageBaseHeader* images) {
+  *n = 1;
+  if (room) reinterpret_cast<XrSwapchainImageOpenGLESKHR*>(images)->image = uint32_t(reinterpret_cast<uintptr_t>(sc));
+  return XR_SUCCESS;
+}
+FAKE(xrEnumerateSwapchainFormats, XrSession, uint32_t room, uint32_t* n, int64_t* formats) {
+  *n = 2;
+  if (room) { formats[0] = GL_RGBA16F; formats[1] = GL_DEPTH_COMPONENT24; }
+  return XR_SUCCESS;
+}
 
 namespace {
 
@@ -252,4 +267,40 @@ int main(int argc, char** argv) {
     if (f >= rounds / 2) ms += (b.tv_sec - a.tv_sec) * 1e3 + (b.tv_nsec - a.tv_nsec) / 1e6;
   }
   std::printf("one eye: %.2f ms (GPU at its clocks of the moment)\n", ms / (rounds - rounds / 2));
+  // The runtime's: both eyes with each picture. The same picture in both, so their vectors should be the same.
+  SpaceWarp given;
+  given.SetSize(368, 400);
+  given.SetOwn(false);
+  given.FindMotionEstimation();
+  ms = 0;
+  double apart = 0;
+  for (int f = 0; f < rounds; f++) {
+    const State s = Step(moves[7], float(f));
+    glBindVertexArray(vao);
+    Draw(picture, s);
+    glFinish();
+    timespec a, b;
+    clock_gettime(CLOCK_MONOTONIC, &a);
+    for (int e = 0; e < 2; e++) given.Update(XR_NULL_HANDLE, e, picture, View(s), 1'000'000'000 + f * kFrame, kFrame);
+    glFinish();
+    clock_gettime(CLOCK_MONOTONIC, &b);
+    if (f < rounds / 2) continue;
+    ms += (b.tv_sec - a.tv_sec) * 1e3 + (b.tv_nsec - a.tv_nsec) / 1e6;
+    if (f < rounds - 2) continue;
+    std::vector<float> v[2];
+    for (int e = 0; e < 2; e++) {
+      const XrCompositionLayerSpaceWarpInfoFB* info = given.Info(e, false);
+      if (!info) { std::printf("runtime's warp: refused\n"); return 1; }
+      v[e].resize(368 * 400 * 4);
+      glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+      glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                             GLuint(reinterpret_cast<uintptr_t>(info->motionVectorSubImage.swapchain)), 0);
+      glReadPixels(0, 0, 368, 400, GL_RGBA, GL_FLOAT, v[e].data());
+    }
+    std::vector<float> d;
+    for (size_t i = 0; i < v[0].size(); i += 4) d.push_back(std::hypot(v[0][i] - v[1][i], v[0][i + 1] - v[1][i + 1]) * kSize / 2);
+    std::sort(d.begin(), d.end());
+    apart = std::max(apart, double(d[d.size() * 95 / 100]));
+  }
+  std::printf("runtime's warp, both eyes: %.2f ms; their vectors differ by %.2f px at most in 95 %% of the picture\n", ms / (rounds - rounds / 2), apart);
 }
