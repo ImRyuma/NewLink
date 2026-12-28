@@ -52,6 +52,9 @@ enum Type : uint8_t {
   kAudioSettings = 23,  // both ways: AudioSettings, the headset volume and microphone shared by the PC app and the headset menu
   kKeyPress = 24,    // headset -> PC, desktop mode: KeyPress, a key of the on-screen keyboard (ignored by older PCs)
   kBattery = 25,     // headset -> PC, once per second: Battery (ignored by older PCs)
+  // Space warp (experimental): 1 asks the headset to make every other frame itself. A headset that does so gives half of
+  // its display's rate as HeadsetInfo.refresh_hz, and the PC renders and sends at that rate; any other ignores it.
+  kSpaceWarp = 33,   // PC -> headset: uint32, after StreamConfig and whenever the setting changes
 };
 
 // The PC's sound volume on the headset and whether the microphone goes to the PC: one setting shown both in the PC
