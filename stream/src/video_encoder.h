@@ -60,8 +60,10 @@ inline void BuildZoneQpMap(const EncoderConfig& c, const float zone[4], int bloc
       int q = 0;
       if (on) {
         const float u = (bx + 0.5f) * block / float(c.width), v = (by + 0.5f) * block / float(c.height);
-        const float dx = std::max({zone[0] - u, u - zone[2], 0.0f}), dy = std::max({zone[1] - v, v - zone[3], 0.0f});
-        const float t = std::min(1.0f, std::max(dx, dy) / 0.25f);
+        // The ellipse inside the zone's box: a square of better quality showed its edges.
+        const float hx = (zone[2] - zone[0]) / 2, hy = (zone[3] - zone[1]) / 2;
+        const float out = std::hypot((u - zone[0]) / hx - 1, (v - zone[1]) / hy - 1) - 1;
+        const float t = std::clamp(out * std::min(hx, hy) / 0.25f, 0.0f, 1.0f);
         q = int(std::lround(c.zone_qp + (c.edge_qp - c.zone_qp) * t));
       }
       map[size_t(by) * size_t(map_w) + size_t(bx)] = int8_t(std::clamp(q, -51, 51));

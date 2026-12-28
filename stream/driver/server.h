@@ -373,13 +373,13 @@ class StreamServer {
     uint8_t fovea_xy[2] = {128, 128};   // its position (nl_protocol.h, kVideoFovea)
   } eye_[2];
   bool InitWarp(std::string* err);
-  void DrawWarp(EyePipe& p, float cx, float cy);   // centre zone at (cx, cy), 0.5 without foveated encoding
+  void DrawWarp(EyePipe& p, float cx, float cy, bool round);   // centre zone at (cx, cy), 0.5 without foveated encoding
   Microsoft::WRL::ComPtr<ID3D11Buffer> fovea_cb_;   // the warp's centre zone, per draw
   bool InitSharpen(std::string* err);
   // Sharpens src (w x h) into dst. Edge compression: the full-size picture, centre of the sharp zone at (cx, cy),
   // edges kept within their neighbours. Otherwise the picture as encoded, edges overshooting a little (overshoot).
   void DrawSharpen(ID3D11ShaderResourceView* src, ID3D11RenderTargetView* dst, int w, int h, float cx, float cy,
-                   float overshoot);
+                   float overshoot, bool round = false);
   // Without edge compression, a picture encoded below the rendered size: Lanczos-3, across then down.
   bool InitScale(std::string* err);
   void ScaleSharpen(EyePipe& p);
@@ -391,6 +391,7 @@ class StreamServer {
   // strength when the headset asks for it (kInfoSharpenOnPc, PICO's super resolution), or what its menu chose.
   int SharpenPct() const { return s_.sharpen_pct > 0 ? s_.sharpen_pct : headset_sharpen_pct_.load(); }
   bool PcSharpen() const { return SharpenPct() > 0; }
+  std::atomic<bool> headset_round_{false};   // from HeadsetInfo (kInfoRoundWarp)
   std::atomic<int> headset_sharpen_pct_{0};   // from HeadsetInfo: 0 when the headset sharpens the video itself
   Microsoft::WRL::ComPtr<ID3D11PixelShader> sharpen_ps_;
   Microsoft::WRL::ComPtr<ID3D11Buffer> sharpen_cb_;

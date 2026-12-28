@@ -7,6 +7,7 @@
 #include <initializer_list>
 
 #include "../src/nl_protocol.h"
+#include "../src/oval_warp.h"
 
 using nlp::EdgeWarp;
 
@@ -21,6 +22,56 @@ static float Mirrored(const EdgeWarp& w, float x) {
   const float u = std::fabs(x - 0.5f), t = u > w.h ? u - w.h : 0.0f;
   const float g = w.k * (u < w.h ? u : w.h) + w.k * t + w.q * t * t;
   return 0.5f + (x < 0.5f ? -1.0f : 1.0f) * g / w.r;
+}
+
+// The oval shape (oval_warp.h), the very text of both shaders: back and forth, sides on sides, no fold, a round zone.
+static void Oval(float r, float e) {
+  const EdgeWarp w = EdgeWarp::Make(std::fmax(0.1f, EdgeWarp::CenterForOneToOne(e, r)), e, r);
+  float back = 0, sides = 0, least = 1e9f, grid = 0, jump = 0, lu = 0, lv = 0, bu = 0, bv = 0;
+  for (float c0 : {0.5f, 0.0f, 0.35f, 1.0f})
+    for (float c1 : {0.5f, 0.2f, 0.7f}) {
+      const float cx = w.ClampCenter(c0), cy = w.ClampCenter(c1);
+      auto to = [&](float u, float v, float* x, float* y) {
+        const float s = nlp::oval::OvalScale(u - cx, v - cy, cx, cy, w.h, w.k, w.edge, r, false);
+        *x = cx + (u - cx) * s;
+        *y = cy + (v - cy) * s;
+      };
+      const int n = 256;
+      for (int j = 0; j <= n; j++)
+        for (int i = 0; i <= n; i++) {
+          const float u = float(i) / n, v = float(j) / n;
+          float x, y, x1, y1, x2, y2;
+          to(u, v, &x, &y);
+          const float s = nlp::oval::OvalScale(x - cx, y - cy, cx, cy, w.h, w.k, w.edge, r, true);
+          const float miss = std::fmax(std::fabs(cx + (x - cx) * s - u), std::fabs(cy + (y - cy) * s - v));
+          if (miss > back) { back = miss; bu = u; bv = v; }
+          // A border point lands on the encoded border, and nothing lands outside.
+          const float in = std::fmin(std::fmin(x, 1 - x), std::fmin(y, 1 - y));
+          if (i == 0 || j == 0 || i == n || j == n) sides = std::fmax(sides, std::fabs(in));
+          else least = std::fmin(least, in > 0 ? 1.0f : -1.0f);
+          if (i == n || j == n) continue;
+          const float du = 1e-3f;
+          to(u + du, v, &x1, &y1);
+          to(u, v + du, &x2, &y2);
+          const float j2 = ((x1 - x) * (y2 - y) - (x2 - x) * (y1 - y)) / (du * du) * r * r;
+          if (j2 < least) { least = j2; lu = u; lv = v; }
+          // The headset interpolates over a 64 x 64 grid (kWarpGrid): how far off, in 1472 px encoded pixels.
+          if (i % 4 == 2 && j % 4 == 2 && std::hypot(u - 0.5f, v - 0.5f) < 0.5f) {
+            const float g = 1 / 128.0f;
+            to(u - g, v + g, &x1, &y1);
+            to(u + g, v - g, &x2, &y2);
+            const float off = std::hypot((x1 + x2) / 2 - x, (y1 + y2) / 2 - y) * 1472;
+            if (cx == 0.5f && cy == 0.5f) grid = std::fmax(grid, off);
+            jump = std::fmax(jump, off);
+          }
+        }
+    }
+  std::printf("      oval r %.3f e %.2f: zone %.2f, back off by %.1e at %.2f %.2f, sides off by %.1e, least density %.3f at %.2f %.2f, grid off by %.2f px (%.2f off centre)\n",
+              r, e, w.h * 2, back, bu, bv, sides, least, lu, lv, grid, jump);
+  Check(back < 2e-4f, "oval: encoded and back gives the same point");
+  Check(sides < 1e-4f, "oval: the picture's sides stay on the sides");
+  Check(least > 0, "oval: never folds");
+  Check(nlp::oval::OvalScale(w.h * 0.6f, w.h * 0.7f, 0.5f, 0.5f, w.h, w.k, w.edge, r, false) == w.k / r, "oval: the zone keeps the centre's density");
 }
 
 int main() {
@@ -62,6 +113,8 @@ int main() {
   Check(one_to_one, "the centre zone stays 1:1 where it moves");
   Check(density, "the border density stays as set on both sides");
   Check(std::fabs(nlp::FoveaCoord(255) - 1) < 1e-6f && nlp::FoveaCoord(0) == 0, "the centre byte covers 0..1");
+  for (float ratio : {1472 / 2208.0f, 1856 / 2208.0f, 0.5f})
+    for (float border : {0.1f, 0.25f, 0.7f}) Oval(ratio, border);
   std::printf(failures ? "%d failed\n" : "all passed\n", failures);
   return failures ? 1 : 0;
 }

@@ -122,6 +122,7 @@ enum HeadsetInfoFlags : uint16_t {
   // The headset's runtime enhances the video itself (PICO's super resolution) but drops that when the app's own GPU
   // work grows: the PC sharpens before encoding instead of the headset's shader. Older headsets send 0.
   kInfoSharpenOnPc = 1u << 0,
+  kInfoRoundWarp = 1u << 1,   // undoes the round edge compression (kVideoRound)
   // With kInfoSharpenOnPc, bits 8..15: the strength the headset's menu asks for, 1 + percent (0: not chosen, full).
   kInfoSharpenShift = 8,
 };
@@ -314,6 +315,8 @@ struct EdgeWarp {
 // (reserved & 0xFF, reserved >> 8) / 255 of the full picture (x from the left, y from the top) instead of the
 // middle. Only sent to a headset that sends Gaze messages.
 constexpr uint8_t kVideoFovea = 1u << 1;
+// Bit 2: this frame's edge compression has the round shape (oval_warp.h), only for a headset that says kInfoRoundWarp.
+constexpr uint8_t kVideoRound = 1u << 2;
 inline float FoveaCoord(uint8_t b) { return float(b) / 255.0f; }
 
 struct AudioHeader {

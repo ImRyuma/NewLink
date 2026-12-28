@@ -1,4 +1,5 @@
 #include "server.h"
+#include "../src/oval_warp.h"
 
 #include "../desktop/headset_feedback.h"
 #include "../src/encoder_d3d12.h"
@@ -1098,6 +1099,7 @@ void StreamServer::OnAppMessage(uint8_t type, const uint8_t* d, size_t n) {
       }
       headset_gen_++;
       if (i.refresh_hz > 20 && i.refresh_hz < 1000) frame_period_ns_ = int64_t(1e9 / i.refresh_hz);
+      headset_round_ = (i.flags & nlp::kInfoRoundWarp) != 0;
       int hs = 0;
       if (i.flags & nlp::kInfoSharpenOnPc) {
         const int chosen = (i.flags >> nlp::kInfoSharpenShift) & 0xFF;
@@ -1476,7 +1478,7 @@ static const char kComposeHlsl[] =
 // inverse mapping puts it. Trilinear sampling from the mip chain keeps the compressed borders from aliasing.
 static const char kWarpHlsl[] =
     "cbuffer W : register(b0) { float h; float a; float k; float q; float r; float e; float2 pad; };\n"
-    "cbuffer F : register(b1) { float2 fc; float2 fpad; };\n"
+    "cbuffer F : register(b1) { float2 fc; float oval; float fpad; };\n"
     "Texture2D t : register(t0);\n"
     "SamplerState s : register(s0);\n"
     "struct V { float4 pos : SV_Position; float2 uv : TEXCOORD0; };\n"
@@ -1498,7 +1500,12 @@ static const char kWarpHlsl[] =
     "  if (g > kh) { float g2 = g - kh; d = h + 2 * g2 / (k + sqrt(max(k * k + 4 * qs * g2, 0))); }\n"
     "  return c + sg * d;\n"
     "}\n"
-    "float4 ps(V i) : SV_Target { return float4(t.Sample(s, float2(unwarp(i.uv.x, fc.x), unwarp(i.uv.y, fc.y))).rgb, 1); }\n";
+    "float4 ps(V i) : SV_Target {\n"
+    "  float2 at, d = i.uv - fc;\n"
+    "  if (oval > 0.5) at = fc + d * OvalScale(d.x, d.y, fc.x, fc.y, h, k, e, r, true);\n"
+    "  else at = float2(unwarp(i.uv.x, fc.x), unwarp(i.uv.y, fc.y));\n"
+    "  return float4(t.Sample(s, at).rgb, 1);\n"
+    "}\n";
 
 // Sharpening before encoding, on the brightness of the encoded (sRGB) values: an unsharp mask (the pixel minus a 3 x 3
 // Gaussian blur, times w) whose change goes to the three channels alike, so colours keep their hue. Fine texture and
@@ -1513,7 +1520,7 @@ static const char kWarpHlsl[] =
 // about 3/4 of the uniform picture's detail even in its sharp centre).
 constexpr float kSharpenOvershoot = 0.15f;
 static const char kSharpenHlsl[] = R"(
-cbuffer S : register(b0) { float w; float2 c; float h; float over; float3 pad; };
+cbuffer S : register(b0) { float w; float2 c; float h; float over; float oval; float2 pad; };
 Texture2D t : register(t0);
 static const float3 kY = float3(0.299, 0.587, 0.114);
 float3 at(int2 p) { uint W, H; t.GetDimensions(W, H); return t.Load(int3(clamp(p, int2(0, 0), int2(W - 1, H - 1)), 0)).rgb; }
@@ -1521,8 +1528,9 @@ float4 ps(float4 pos : SV_Position) : SV_Target {
   int2 p = int2(pos.xy);
   uint W, H;
   t.GetDimensions(W, H);
-  float2 z = abs(pos.xy / float2(W, H) - c) - h;
-  float fade = 1 - smoothstep(0, 0.05, max(z.x, z.y));
+  float2 z = abs(pos.xy / float2(W, H) - c);
+  // The round shape's density falls slowly, and so does the sharpening: ending it over 0.05 drew the zone's outline.
+  float fade = oval > 0.5 ? 1 - smoothstep(0, 0.35, length(z) - h) : 1 - smoothstep(0, 0.05, max(z.x, z.y) - h);
   float3 col = at(p);
   float yc = dot(col, kY), blur = 4 * yc, mn = yc, mx = yc;
   for (int j = -1; j <= 1; j++)
@@ -1562,9 +1570,9 @@ bool StreamServer::InitSharpen(std::string* err) {
 
 // Call with gpu_mu_ held.
 void StreamServer::DrawSharpen(ID3D11ShaderResourceView* src, ID3D11RenderTargetView* dst, int w, int h, float cx,
-                               float cy, float overshoot) {
+                               float cy, float overshoot, bool round) {
   const nlp::EdgeWarp warp = s_.Warp();
-  const float c[8] = {1.7f * std::min(100, SharpenPct()) / 100.0f, cx, cy, warp.on ? warp.h : 2.0f, overshoot, 0, 0, 0};
+  const float c[8] = {1.7f * std::min(100, SharpenPct()) / 100.0f, cx, cy, warp.on ? warp.h : 2.0f, overshoot, round ? 1.0f : 0.0f, 0, 0};
   ctx_->UpdateSubresource(sharpen_cb_.Get(), 0, nullptr, c, 0, 0);
   DrawPass(sharpen_ps_.Get(), sharpen_cb_.Get(), src, dst, w, h);
 }
@@ -1654,8 +1662,9 @@ void StreamServer::ScaleSharpen(EyePipe& p) {
 
 bool StreamServer::InitWarp(std::string* err) {
   ComPtr<ID3DBlob> vsb, psb, eb;
-  if (FAILED(D3DCompile(kWarpHlsl, sizeof(kWarpHlsl) - 1, "warp", nullptr, nullptr, "vs", "vs_5_0", 0, 0, &vsb, &eb)) ||
-      FAILED(D3DCompile(kWarpHlsl, sizeof(kWarpHlsl) - 1, "warp", nullptr, nullptr, "ps", "ps_5_0", 0, 0, &psb, &eb))) {
+  const std::string src = std::string(nlp::oval::kSource) + kWarpHlsl;
+  if (FAILED(D3DCompile(src.data(), src.size(), "warp", nullptr, nullptr, "vs", "vs_5_0", 0, 0, &vsb, &eb)) ||
+      FAILED(D3DCompile(src.data(), src.size(), "warp", nullptr, nullptr, "ps", "ps_5_0", 0, 0, &psb, &eb))) {
     *err = eb ? std::string(static_cast<const char*>(eb->GetBufferPointer()), eb->GetBufferSize()) : "D3DCompile(warp) failed";
     return false;
   }
@@ -1681,7 +1690,7 @@ bool StreamServer::InitWarp(std::string* err) {
 }
 
 // Call with gpu_mu_ held.
-void StreamServer::DrawWarp(EyePipe& p, float cx, float cy) {
+void StreamServer::DrawWarp(EyePipe& p, float cx, float cy, bool round) {
   ID3D11ShaderResourceView* src = PcSharpen() ? p.sharp_srv.Get() : p.copy_srv.Get();   // sharpened first, if so
   ctx_->GenerateMips(src);
   D3D11_TEXTURE2D_DESC d;
@@ -1698,7 +1707,8 @@ void StreamServer::DrawWarp(EyePipe& p, float cx, float cy) {
   ctx_->PSSetShader(warp_ps_.Get(), nullptr, 0);
   // The centre zone, exactly as the headset will read it from the video header, both aligned on whole pixels.
   const nlp::EdgeWarp w = s_.Warp();
-  const float fc[4] = {w.Align(cx, s_.eye_size), w.Align(cy, s_.eye_size), 0, 0};
+  const float fc[4] = {round ? nlp::oval::Align(cx, w.k, w.r, s_.eye_size) : w.Align(cx, s_.eye_size),
+                       round ? nlp::oval::Align(cy, w.k, w.r, s_.eye_size) : w.Align(cy, s_.eye_size), round ? 1.0f : 0.0f, 0};
   ctx_->UpdateSubresource(fovea_cb_.Get(), 0, nullptr, fc, 0, 0);
   const float wc[8] = {w.h, w.a, w.k, w.q, w.r, w.edge, 0, 0};
   ctx_->UpdateSubresource(warp_cb_.Get(), 0, nullptr, wc, 0, 0);
@@ -2042,16 +2052,18 @@ void StreamServer::EncoderThread(int e) {
     }
     auto t0 = std::chrono::steady_clock::now();
     ID3D11Texture2D* nv12 = nullptr;
+    bool round = false;   // the shape of this frame's edge compression, told in its header
     {
       std::lock_guard<std::mutex> g(gpu_mu_);
       if (s_.Warp().on) {
+        round = headset_round_;
         // Edge compression: sharpened at full size (into `sharp`), then squeezed.
         if (PcSharpen()) {
           const float fx = fovea ? nlp::FoveaCoord(fovea_xy[0]) : 0.5f, fy = fovea ? nlp::FoveaCoord(fovea_xy[1]) : 0.5f;
-          DrawSharpen(p.copy_srv.Get(), p.sharp_rtv.Get(), s_.eye_size, s_.eye_size, fx, fy, kSharpenOvershoot);
+          DrawSharpen(p.copy_srv.Get(), p.sharp_rtv.Get(), s_.eye_size, s_.eye_size, fx, fy, kSharpenOvershoot, round);
         }
-        if (fovea) DrawWarp(p, nlp::FoveaCoord(fovea_xy[0]), nlp::FoveaCoord(fovea_xy[1]));
-        else DrawWarp(p, 0.5f, 0.5f);
+        if (fovea) DrawWarp(p, nlp::FoveaCoord(fovea_xy[0]), nlp::FoveaCoord(fovea_xy[1]), round);
+        else DrawWarp(p, 0.5f, 0.5f, round);
         nv12 = p.conv.Convert(p.warped.Get());
       } else if (p.scaled) {
         ScaleSharpen(p);
@@ -2075,9 +2087,11 @@ void StreamServer::EncoderThread(int e) {
       // the middle of the picture.
       const nlp::EdgeWarp w = s_.Warp();
       if (w.on) {
+        const float at[2] = {fovea ? nlp::FoveaCoord(fovea_xy[0]) : 0.5f, fovea ? nlp::FoveaCoord(fovea_xy[1]) : 0.5f}, half = w.h * w.k / w.r;
         const float cx = w.Align(fovea ? nlp::FoveaCoord(fovea_xy[0]) : 0.5f, s_.eye_size);
         const float cy = w.Align(fovea ? nlp::FoveaCoord(fovea_xy[1]) : 0.5f, s_.eye_size);
-        p.enc->SetZone(w.Forward(cx - w.h, cx), w.Forward(cy - w.h, cy), w.Forward(cx + w.h, cx), w.Forward(cy + w.h, cy));
+        if (round) p.enc->SetZone(at[0] - half, at[1] - half, at[0] + half, at[1] + half);   // the centre stays where it is
+        else p.enc->SetZone(w.Forward(cx - w.h, cx), w.Forward(cy - w.h, cy), w.Forward(cx + w.h, cx), w.Forward(cy + w.h, cy));
       } else {
         p.enc->SetZone(0.3f, 0.3f, 0.7f, 0.7f);
       }
@@ -2119,7 +2133,7 @@ void StreamServer::EncoderThread(int e) {
     if (ok) {
       nlp::VideoHeader vh{};
       vh.eye = uint8_t(e);
-      vh.flags = uint8_t((key ? 1 : 0) | (fovea ? nlp::kVideoFovea : 0));
+      vh.flags = uint8_t((key ? 1 : 0) | (fovea ? nlp::kVideoFovea : 0) | (round ? nlp::kVideoRound : 0));
       if (fovea) vh.reserved = uint16_t(fovea_xy[0] | (fovea_xy[1] << 8));
       vh.frame = frame;
       vh.pose[0] = pose.q[0]; vh.pose[1] = pose.q[1]; vh.pose[2] = pose.q[2]; vh.pose[3] = pose.q[3];
