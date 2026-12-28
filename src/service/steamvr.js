@@ -95,6 +95,19 @@ function steamThinksSteamVRRuns(run, steamUp) {
   return v !== null && Number(v) !== 0;
 }
 
+/**
+ * Waits up to `ms` for Steam to notice that SteamVR closed; whether it still believes SteamVR runs.
+ * o.stuck, o.sleep: for tests.
+ */
+async function steamStaysStuck(ms, o = {}) {
+  const stuck = o.stuck || steamThinksSteamVRRuns, sleep = o.sleep || ((t) => new Promise((r) => setTimeout(r, t)));
+  for (let t = 0; t < ms; t += 500) {
+    if (!stuck()) return false;
+    await sleep(500);
+  }
+  return stuck();
+}
+
 // SteamVR companion apps (overlays and tools that live alongside SteamVR): Steam reports them as the running app,
 // sometimes long after SteamVR closed (OVR Toolkit's settings window keeps it set), but restarting Steam loses nothing
 // of a game. OVR Toolkit, OVR Advanced Settings, XSOverlay, fpsVR, Desktop+, VRCFaceTracking (SteamVR starts it and it
@@ -144,6 +157,6 @@ async function shutdownSteam(o) {
 }
 
 module.exports = {
-  startSteamVR, startSteamVRUnattended, waitForSteamVR, vrStartup, steamThinksSteamVRRuns, steamRunning, steamGameRunning,
+  startSteamVR, startSteamVRUnattended, waitForSteamVR, vrStartup, steamThinksSteamVRRuns, steamStaysStuck, steamRunning, steamGameRunning,
   processRunning, shutdownSteam, regValue, STEAM_LINK,
 };
