@@ -176,8 +176,8 @@ module.exports = [
     assert.deepStrictEqual(newlinkStreamSettings(game, RESOLUTIONS),
       { eyeSize: 2208, encodeSize: 0, bitrateKbps: 75000, adaptiveBitrate: 1, frameSync: 1, spaceWarp: 0, videoBuffer: 1, foveaGaze: 0, codec: "hevc", tenBit: 1, colorMode: "hsv1_4", sharpenPercent: 65, saturationPercent: 140, superResolution: "ngsr" },
       "super resolution keeps the full picture and sharpens it in the headset");
-    assert.strictEqual(newlinkStreamSettings(Object.assign({}, game, { edgeCompression: true }), RESOLUTIONS).encodeSize, 1632);
-    assert.strictEqual(newlinkStreamSettings(Object.assign({}, game, { edgeCompression: true, resolution: "ultra" }), RESOLUTIONS).encodeSize, 1920,
+    assert.strictEqual(newlinkStreamSettings(Object.assign({}, game, { edgeCompression: true }), RESOLUTIONS).encodeSize, 1888, "the recommended edges");
+    assert.strictEqual(newlinkStreamSettings(Object.assign({}, game, { edgeCompression: true, edgePreset: "light", resolution: "ultra" }), RESOLUTIONS).encodeSize, 2000,
       "larger renders encode the same share");
     assert.strictEqual(newlinkStreamSettings(Object.assign({}, game, { edgeCompression: true, resolution: "uhd" }), RESOLUTIONS).encodeSize, 2208,
       "at most what the headset decodes");
@@ -195,25 +195,25 @@ module.exports = [
     const fov = newlinkStreamSettings(Object.assign({}, game, { foveated: true }), RESOLUTIONS);
     assert.deepStrictEqual([fov.encodeSize, fov.foveaGaze], [1904, 1], "the foveated encoder compresses like the edges, and follows the eyes");
     assert.strictEqual(fov.warpEdgePercent, 60, "the border quality goes to the driver (at least 60 % following the eyes), which sizes the zone 1:1");
-    const light = newlinkStreamSettings(Object.assign({}, game, { edgeCompression: true, foveaPreset: "light", foveaSize: 60 }), RESOLUTIONS);
-    assert.deepStrictEqual([light.encodeSize, light.warpEdgePercent], [1472, 15], "a preset ignores the sliders");
+    const light = newlinkStreamSettings(Object.assign({}, game, { edgeCompression: true, foveaPreset: "sharp", edgePreset: "light", edgeSize: 80 }), RESOLUTIONS);
+    assert.deepStrictEqual([light.encodeSize, light.warpEdgePercent], [1696, 15], "a preset ignores the sliders, and the foveated encoder's settings");
     const lightGaze = newlinkStreamSettings(Object.assign({}, game, { foveated: true, foveaPreset: "light" }), RESOLUTIONS);
     assert.deepStrictEqual([lightGaze.encodeSize, lightGaze.warpEdgePercent], [1856, 60], "following the eyes, the borders keep 60 %");
     const lowGaze = newlinkStreamSettings(Object.assign({}, game, { foveated: true, foveaPreset: "custom", foveaSize: 30, foveaQuality: 10 }), RESOLUTIONS);
     assert.strictEqual(lowGaze.warpEdgePercent, 60, "a custom border quality below 60 % is raised while following the eyes");
-    const sharp = newlinkStreamSettings(Object.assign({}, game, { edgeCompression: true, foveaPreset: "sharp" }), RESOLUTIONS);
-    assert.deepStrictEqual([sharp.encodeSize, sharp.warpEdgePercent], [1888, 45], "the sharpest preset encodes more");
-    assert.strictEqual(newlinkStreamSettings(Object.assign({}, game, { edgeCompression: true, foveaPreset: "nope" }), RESOLUTIONS).encodeSize, 1632,
-      "an unknown preset is the balanced one");
+    const sharp = newlinkStreamSettings(Object.assign({}, game, { edgeCompression: true, edgePreset: "sharp" }), RESOLUTIONS);
+    assert.deepStrictEqual([sharp.encodeSize, sharp.warpEdgePercent], [2048, 25], "the sharpest preset encodes more");
+    assert.strictEqual(newlinkStreamSettings(Object.assign({}, game, { edgeCompression: true, edgePreset: "nope" }), RESOLUTIONS).encodeSize, 1888,
+      "an unknown preset is the recommended one");
     assert.strictEqual(fov.warpCurve, undefined, "only the linear fall: no curve setting");
-    const big = newlinkStreamSettings(Object.assign({}, game, { edgeCompression: true, foveaPreset: "custom", foveaSize: 50, foveaQuality: 50 }), RESOLUTIONS);
-    assert.deepStrictEqual([big.encodeSize, big.warpEdgePercent], [1936, 50], "a larger zone and more quality outside encode more pixels");
-    const small = newlinkStreamSettings(Object.assign({}, game, { edgeCompression: true, foveaPreset: "custom", foveaSize: 15, foveaQuality: 10 }), RESOLUTIONS);
-    assert.deepStrictEqual([small.encodeSize, small.warpEdgePercent], [1376, 10], "a small zone and little quality outside encode fewer");
-    const odd = newlinkStreamSettings(Object.assign({}, game, { edgeCompression: true, resolution: "ultra", foveaPreset: "custom", foveaSize: 500, foveaQuality: "x" }), RESOLUTIONS);
-    assert.deepStrictEqual([odd.encodeSize, odd.warpEdgePercent], [2112, 25], "out-of-range sliders are clamped (a 50 % zone)");
-    const half = newlinkStreamSettings(Object.assign({}, game, { edgeCompression: true, foveaPreset: "custom", foveaSize: 17.5, foveaQuality: 25 }), RESOLUTIONS);
-    assert.strictEqual(half.encodeSize, 1536, "the zone keeps its half percent (35 % shown)");
+    const big = newlinkStreamSettings(Object.assign({}, game, { edgeCompression: true, edgePreset: "custom", edgeSize: 70, edgeQuality: 50 }), RESOLUTIONS);
+    assert.deepStrictEqual([big.encodeSize, big.warpEdgePercent], [2048, 50], "a larger zone and more quality outside encode more pixels");
+    const small = newlinkStreamSettings(Object.assign({}, game, { edgeCompression: true, edgePreset: "custom", edgeSize: 15, edgeQuality: 10 }), RESOLUTIONS);
+    assert.deepStrictEqual([small.encodeSize, small.warpEdgePercent], [1472, 10], "a small zone (25 % at least) and little quality outside encode fewer");
+    const odd = newlinkStreamSettings(Object.assign({}, game, { edgeCompression: true, resolution: "ultra", edgePreset: "custom", edgeSize: 500, edgeQuality: "x" }), RESOLUTIONS);
+    assert.deepStrictEqual([odd.encodeSize, odd.warpEdgePercent], [2208, 25], "out-of-range sliders are clamped");
+    const half = newlinkStreamSettings(Object.assign({}, game, { foveated: true, foveaPreset: "custom", foveaSize: 17.5, foveaQuality: 60 }), RESOLUTIONS);
+    assert.strictEqual(half.encodeSize, 1856, "the zone keeps its half percent (35 % shown)");
     assert.strictEqual(plain.warpEdgePercent, undefined, "no border quality without compression");
     assert.strictEqual(newlinkStreamSettings({ codec: "av1" }, RESOLUTIONS).codec, "hevc", "an older AV1 choice falls back to HEVC");
     assert.strictEqual(newlinkStreamSettings({ codec: "hevc", tenBit: false }, RESOLUTIONS).tenBit, 0, "10-bit can be turned off");

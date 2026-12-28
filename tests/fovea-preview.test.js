@@ -10,8 +10,11 @@ module.exports = [
     assert.strictEqual(w.k, 1, "the zone is kept 1:1");
     assert.ok(Math.abs(w.center - 0.3) < 0.01, "the balanced preset's 30 % zone, got " + w.center);
     for (const c of [0.3, 0.5, 0.7])
-      for (let v = 0.01; v < 1; v += 0.07) assert.ok(Math.abs(fp.forward(w, fp.inverse(w, v, c), c) - v) < 1e-9);
-    assert.ok(Math.abs(fp.density(w, 0, 0.5) - 0.25) < 1e-9, "the border at the chosen quality");
+      for (let x = 0.01; x < 1; x += 0.07)
+        for (let y = 0.01; y < 1; y += 0.07) {
+          const dx = x - c, dy = y - 0.5, s = fp.scale(w, dx, dy, c, 0.5, false);
+          assert.ok(Math.abs(s * fp.scale(w, dx * s, dy * s, c, 0.5, true) - 1) < 1e-3, `there and back at ${x} ${y}, zone at ${c}`);
+        }
     assert.strictEqual(fp.warp(2208, 2208, 25), null, "no compression when the whole picture is sent");
   }],
   ["the simulated picture keeps the zone sharp and blurs the borders", () => {

@@ -108,6 +108,9 @@
             "game.foveaPreset": "custom",
             "game.foveaSize": 40,
             "game.foveaQuality": 45,
+            "game.edgePreset": "custom",
+            "game.edgeSize": 40,
+            "game.edgeQuality": 45,
             "game.sharpenRate": 60
           },
           "byModel": {
@@ -129,6 +132,9 @@
             "game.foveaPreset": "custom",
             "game.foveaSize": 25,
             "game.foveaQuality": 35,
+            "game.edgePreset": "custom",
+            "game.edgeSize": 25,
+            "game.edgeQuality": 35,
             "game.sharpenRate": 60
           },
           "byModel": {
@@ -178,6 +184,9 @@
             "game.foveaPreset": "custom",
             "game.foveaSize": 40,
             "game.foveaQuality": 45,
+            "game.edgePreset": "custom",
+            "game.edgeSize": 40,
+            "game.edgeQuality": 45,
             "game.sharpenRate": 60
           },
           "byModel": {
@@ -200,6 +209,9 @@
             "game.foveaPreset": "custom",
             "game.foveaSize": 25,
             "game.foveaQuality": 10,
+            "game.edgePreset": "custom",
+            "game.edgeSize": 25,
+            "game.edgeQuality": 10,
             "game.sharpenRate": 60
           },
           "byModel": {
