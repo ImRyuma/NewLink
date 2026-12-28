@@ -700,6 +700,7 @@
           r.querySelector("input").checked = get("game.handSeparateRing") !== false;   // on unless turned off
           return r;
         })() : null,
+        toggle("game.controllerSkeleton", t("app.tracking.controllers.fingers"), t("app.tracking.controllers.fingers.desc")),
       ]),
     ].filter(Boolean));
     const note = el("p", "note", t("app.tracking.newlink.note"));

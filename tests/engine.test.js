@@ -254,15 +254,17 @@ module.exports = [
     assert.ok(LIVE_KEYS.includes("lab.faceTrackingMode") && LIVE_KEYS.includes("engine.micDevice") && LIVE_KEYS.includes("lab.bodyTracking"));
   }],
   ["turns the tracking tab into the NewLink driver's face and body settings", () => {
-    const { newlinkTrackingSettings } = require("../src/service/engine.js");
-    assert.deepStrictEqual(newlinkTrackingSettings({}), { handTracking: 0, handSmoothing: 30, handSeparateRing: 1, faceTracking: 0, faceProtocol: 1, bodyTrackers: "" });
+    const { newlinkTrackingSettings, LIVE_DRIVER_KEYS } = require("../src/service/engine.js");
+    assert.deepStrictEqual(newlinkTrackingSettings({}), { handTracking: 0, handSmoothing: 30, handSeparateRing: 1, controllerSkeleton: 0, faceTracking: 0, faceProtocol: 1, bodyTrackers: "" });
     assert.deepStrictEqual(newlinkTrackingSettings({
       lab: { faceTrackingMode: 4, faceTrackingTransferProtocol: 2, bodyTracking: true },
       bodyPoints: { ankles: true, waist: true, knees: false },
-    }), { handTracking: 0, handSmoothing: 30, handSeparateRing: 1, faceTracking: 4, faceProtocol: 1, bodyTrackers: "waist,ankles" });
+    }), { handTracking: 0, handSmoothing: 30, handSeparateRing: 1, controllerSkeleton: 0, faceTracking: 4, faceProtocol: 1, bodyTrackers: "waist,ankles" });
     assert.strictEqual(newlinkTrackingSettings({ lab: { faceTrackingMode: 2 } }).faceTracking, 2, "eyes only");
     assert.strictEqual(newlinkTrackingSettings({ lab: { faceTrackingMode: 3 } }).faceTracking, 0, "unknown mode");
     assert.strictEqual(newlinkTrackingSettings({ game: { handTracking: true } }).handTracking, 1, "hand tracking on");
+    assert.strictEqual(newlinkTrackingSettings({ game: { controllerSkeleton: true } }).controllerSkeleton, 1);
+    assert.ok(!LIVE_DRIVER_KEYS.includes("controllerSkeleton"), "the page asks to restart SteamVR");
     assert.strictEqual(newlinkTrackingSettings({ game: { handSmoothing: 140 } }).handSmoothing, 100, "smoothing capped");
     assert.strictEqual(newlinkTrackingSettings({ lab: { faceTrackingTransferProtocol: 0, bodyTracking: false },
       bodyPoints: { waist: true } }).bodyTrackers, "", "body tracking off: no trackers");
