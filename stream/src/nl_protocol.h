@@ -57,6 +57,7 @@ enum Type : uint8_t {
   // Space warp (experimental): 1 asks the headset to make every other frame itself. A headset that does so gives half of
   // its display's rate as HeadsetInfo.refresh_hz, and the PC renders and sends at that rate; any other ignores it.
   kSpaceWarp = 33,   // PC -> headset: uint32, after StreamConfig and whenever the setting changes
+  kPerformance = 34, // PC -> headset, once per second: Performance, for the headset's overlay (ignored by older headsets)
   kFingers = 28,     // headset -> PC: Hands, once per headset frame while StreamConfig.tracking has kTrackCapsense and a
                      // Quest controller is held; each hand's joints are in its controller's grip space, not Tracking's
   kFingerRange = 29, // PC -> headset: uint32 FingerRange, after StreamConfig and whenever it changes
@@ -446,6 +447,14 @@ struct Haptics {
 struct Battery {                // 0 the headset, 1 the left controller, 2 the right one
   int8_t percent[3];            // 0..100, -1: unknown
   int8_t charging[3];           // 0 or 1, -1: unknown
+};
+
+struct Performance {
+  float game_fps;               // pictures the game gave during the last second
+  float encode_ms;              // average
+  float network_ms;             // one way, with what waits to be sent
+  float target_mbps;            // both eyes, as adapted to the network
+  char encoder[32];             // ASCII, zero-terminated
 };
 
 struct Ping { uint64_t pc_time_ns; };

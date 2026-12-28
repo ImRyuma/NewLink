@@ -474,6 +474,12 @@ void StreamServer::WriteDriverLive(double secs) {
     queue_ms = rate_.standing_ms();
   }
   const int target = rate_kbps_.load() > 0 ? rate_kbps_.load() : s_.bitrate_kbps;   // per eye
+  if (app_ready_ && app_) {
+    nlp::Performance p{float(c.presented / secs), c.encoded ? float(c.enc_ms_sum / c.encoded) : 0.0f,
+                       rate_rtt_us_ / 2000.0f + queue_ms, target * 2 / 1000.0f, {}};
+    std::snprintf(p.encoder, sizeof p.encoder, "%s", encoder.c_str());
+    app_->Send(nlp::kPerformance, &p, sizeof p);
+  }
   char b[1536];
   std::snprintf(b, sizeof b,
                 "{\"streaming\":%d,\"presented_fps\":%.1f,\"encoded_fps\":%.1f,\"encode_ms_avg\":%.2f,\"encode_ms_max\":%.2f,"

@@ -38,6 +38,7 @@ foreach ($t in $Targets) {
     "keyboard_test" { $srcs = @("`"$(Join-Path $here 'tools/keyboard_test.cpp')`""); $libs = "user32.lib"; $extra = "/utf-8" }
     "motion_test" { $srcs = @("`"$(Join-Path $here 'tools/motion_test.cpp')`""); $libs = ""; $extra = "/I`"$(Join-Path $repo 'third_party/openxr/include')`"" }
     "update_test" { $srcs = @("`"$(Join-Path $here 'tools/update_test.cpp')`""); $libs = "" }
+    "performance_test" { $srcs = @("`"$(Join-Path $here 'tools/performance_test.cpp')`""); $libs = "" }
     "space_warp_test" { $srcs = @("`"$(Join-Path $here 'tools/space_warp_test.cpp')`""); $libs = "" }
     "chroma_key_test" { $srcs = @("`"$(Join-Path $here 'tools/chroma_key_test.cpp')`""); $libs = "" }
     "warp_test" { $srcs = @("`"$(Join-Path $here 'tools/warp_test.cpp')`""); $libs = "" }

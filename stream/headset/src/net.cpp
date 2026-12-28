@@ -144,7 +144,9 @@ void Net::ServeLoop() {
       std::memcpy(&n, head + 1, 4);
       if (n > nlp::kMaxPayload) break;
       buf.resize(n);
+      const auto from = std::chrono::steady_clock::now();
       if (n && !RecvAll(c, buf.data(), n)) break;
+      receive_ns = std::chrono::nanoseconds(std::chrono::steady_clock::now() - from).count();
       bytes_received += n + 5;
       on_message_(head[0], buf.data(), n);
     }
