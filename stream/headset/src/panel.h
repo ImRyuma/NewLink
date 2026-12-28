@@ -45,7 +45,7 @@ struct PanelAction {
   enum Kind { kNone, kChoose, kShowList, kLaunchSteamVr, kLaunchLibrary, kResume, kLaunchDesktop,
               kQuitDesktop, kBackHome, kSelectScreen, kSharpen, kColor, kVolume, kMic,
               kDimming, kLaunchGame, kQuitGame, kLibrarySettings, kLibraryBack, kRenderSize, kLibBitrate,
-              kLibAudio, kLibraryPage, kBigScreen, kScreenSize, kRecenter, kUsbSharing, kLinkMode, kCallAddress,
+              kLibAudio, kLibraryPage, kBigScreen, kScreenSize, kRecenter, kUsbSharing, kLinkMode, kCallAddress, kUpdate,
               kAddressPage, kAddressKey /* the panel's own: the keypad that enters a PC's address */,
               kLinkPage /* the panel's own: opens or closes the connection screen */,
               kKeyboard /* the panel's own: shows or hides the keyboard */, kKey } kind = kNone;

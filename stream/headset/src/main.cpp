@@ -1819,6 +1819,7 @@ bool App::UpdatePanel(nlp::Tracking& t, const XrSpaceLocation& head, bool stream
     click = true;
   }
   PanelAction a = panel_.Update(m, u, v, click);
+  FollowUpdate(env_, app_->activity->clazz, m.ctl, a.kind == PanelAction::kUpdate);
   // SteamVR closed on the PC (which keeps saying it runs while NewLink restarts it): back to the home by itself, after
   // 2 s in case it was only a moment. One closed before this view opened does not count.
   if (!a.kind && !streaming && !net_.connected() && m.ctl.steamvr_closed_ns > opened_ns_ &&

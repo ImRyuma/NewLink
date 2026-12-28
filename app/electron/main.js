@@ -66,6 +66,9 @@ let analysisRunning = false;
 const { HeadsetControl, loadPcId } = require(path.join(ROOT, "src", "service", "headset-control.js"));
 const { RemoteLink, sharedAddress, REMOTE_PORT } = require(path.join(ROOT, "src", "service", "remote-link.js"));
 const firewall = require(path.join(ROOT, "src", "service", "firewall.js"));
+const { loadApk, updateFor } = require(path.join(ROOT, "src", "service", "headset-update.js"));
+let headsetApk;   // the headset app shipped with this one, read when a headset first connects; null without it
+const shippedApk = () => (headsetApk === undefined ? (headsetApk = loadApk(path.join(ROOT, "headset"))) : headsetApk);
 const { Hotspot, PREFIX: HOTSPOT_PREFIX } = require(path.join(ROOT, "src", "service", "hotspot.js"));
 const { pickDisabledCable, CableOnDemand } = require(path.join(ROOT, "src", "service", "audio-cable.js"));
 const { PairingStore } = require(path.join(ROOT, "src", "service", "headset-pairing.js"));
@@ -531,6 +534,7 @@ function syncControl() {
       // "SteamVR runs" for the headset means a SteamVR whose NewLink driver took the headset.
       // Still said during a restart asked here, so that the headset waits for it instead of going back to its home.
       flags: () => ((service.steamvrRunning ? readDriverActive() !== false : Date.now() < steamvrBackBy) ? 1 : 0) | (gamePid ? 4 : 0),
+      apk: shippedApk,
       launchGame: launchLibraryGame,
       quitGame: quitLibraryGame,
       librarySettings: setLibraryRender,
@@ -814,6 +818,7 @@ function headsetView() {
     // Profile in use, and what its headset reported (live from the NewLink headset app, else the last report kept).
     profile: activeProfile,
     appConnected: !!h,
+    appUpdate: h && h.capabilities ? updateFor(shippedApk(), h.capabilities) : null,   // {installed, available, byHand}
     capabilities: (h && h.capabilities) || ((profileFile && profileFile.headsets[activeProfile]) || {}).capabilities || null,
   };
 }

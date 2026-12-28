@@ -18,6 +18,16 @@ $out = Join-Path $repo "build\stream\headset"
 $obj = Join-Path $repo "build\obj\headset"
 New-Item -ItemType Directory -Force $out, $obj | Out-Null
 
+# The app's version, which the PC app compares with the headset's (written next to the APK below).
+[xml]$manifest = Get-Content (Join-Path $here "AndroidManifest.xml") -Raw -Encoding UTF8
+$ns = "http://schemas.android.com/apk/res/android"
+$versionCode = [int]$manifest.manifest.GetAttribute("versionCode", $ns)
+$versionName = $manifest.manifest.GetAttribute("versionName", $ns)
+$shared = Get-Content (Join-Path $here "src\shared.h") -Raw
+if ($shared -notmatch "kAppVersionCode = $versionCode;" -or $shared -notmatch "kAppVersionName = `"$([regex]::Escape($versionName))`"") {
+  throw "src\shared.h and AndroidManifest.xml have different versions: the PC would offer the same update forever"
+}
+
 $ndk = Get-ChildItem (Join-Path $Sdk "ndk") -Directory | Sort-Object Name | Select-Object -Last 1
 $bt = Get-ChildItem (Join-Path $Sdk "build-tools") -Directory | Sort-Object Name | Select-Object -Last 1
 $jar = Get-ChildItem (Join-Path $Sdk "platforms") -Directory | Sort-Object Name | Select-Object -Last 1 |
@@ -95,7 +105,7 @@ if ($LASTEXITCODE -ne 0) { throw "aapt2 compile failed" }
 $unsigned = Join-Path $obj "unsigned.apk"
 & (Join-Path $bt.FullName "aapt2.exe") link -o $unsigned --manifest (Join-Path $here "AndroidManifest.xml") -I $jar $resZip
 if ($LASTEXITCODE -ne 0) { throw "aapt2 link failed" }
-# Java: only StreamActivity, an empty NativeActivity subclass naming the immersive activity (javac, then d8 to dex).
+# Java (javac, then d8 to dex).
 $classes = Join-Path $obj "classes"
 if (Test-Path $classes) { Remove-Item $classes -Recurse -Force }
 New-Item -ItemType Directory -Force $classes | Out-Null
@@ -140,6 +150,8 @@ if ($Release) {
   & (Join-Path $bt.FullName "apksigner.bat") sign --ks $ks --ks-pass pass:newlink-dev --out $apk $aligned
   if ($LASTEXITCODE -ne 0) { throw "apksigner failed" }
 }
+@{ versionCode = $versionCode; versionName = $versionName; sha256 = (Get-FileHash $apk -Algorithm SHA256).Hash } | ConvertTo-Json |
+  Set-Content (Join-Path $out "NewLink.json") -Encoding ascii
 Write-Host "built $apk"
 
 if ($Install) {

@@ -137,6 +137,20 @@ void RequestPermissions(JNIEnv* env, jobject activity, std::initializer_list<con
   env->DeleteLocalRef(cls);
 }
 
+void FollowUpdate(JNIEnv* env, jobject activity, const Control::Snapshot& s, bool asked) {
+  Control& c = SharedControl();
+  if (asked) {
+    if (links::MayInstall(env, activity)) c.StartUpdate();
+    else c.SetUpdateState(kUpdateNotAllowed);   // Android's setting for it was opened
+  } else if (s.update == kUpdateReady) {
+    c.SetUpdateState(kUpdateInstalling);
+    links::InstallUpdate(env, activity, c.UpdatePath());
+  } else if (s.update == kUpdateInstalling) {
+    const int state = links::InstallState();
+    if (state != kUpdateInstalling) c.SetUpdateState(state);
+  }
+}
+
 bool StartMicToPc(Microphone& mic, Net& net, uint32_t* seq, const std::atomic<bool>* muted, bool voice) {
   return mic.Start([&net, seq, muted](const int16_t* pcm, size_t frames) {
     std::vector<uint8_t> m(sizeof(nlp::AudioHeader) + frames * 2);
@@ -724,6 +738,7 @@ void WindowApp::Frame() {
   PanelAction a = panel_ok_ ? panel_.Update(m, pu, pv, click_) : PanelAction{};
   if (click_ && !panel_.keyboard()) LOGI("window: click at %.2f, %.2f -> action %d", pu, pv, int(a.kind));
   click_ = false;
+  FollowUpdate(env_, app_->activity->clazz, ctl, a.kind == PanelAction::kUpdate);
   switch (a.kind) {
     case PanelAction::kChoose: SharedControl().Choose(a.pc); break;
     case PanelAction::kShowList: SharedControl().ShowList(); break;

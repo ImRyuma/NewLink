@@ -35,6 +35,7 @@ foreach ($t in $Targets) {
     "auth_test" { $srcs = @("`"$(Join-Path $here 'tools/auth_test.cpp')`"", "`"$(Join-Path $here 'src/newlink_link.cpp')`""); $libs = "ws2_32.lib" }
     "keyboard_test" { $srcs = @("`"$(Join-Path $here 'tools/keyboard_test.cpp')`""); $libs = "user32.lib"; $extra = "/utf-8" }
     "motion_test" { $srcs = @("`"$(Join-Path $here 'tools/motion_test.cpp')`""); $libs = ""; $extra = "/I`"$(Join-Path $repo 'third_party/openxr/include')`"" }
+    "update_test" { $srcs = @("`"$(Join-Path $here 'tools/update_test.cpp')`""); $libs = "" }
     "warp_test" { $srcs = @("`"$(Join-Path $here 'tools/warp_test.cpp')`""); $libs = "" }
     "tcp_probe" { $srcs = @("`"$(Join-Path $here 'tools/tcp_probe.cpp')`""); $libs = "ws2_32.lib" }
     "enc_rate_test" { $srcs = @("`"$(Join-Path $here 'tools/enc_rate_test.cpp')`"", "`"$(Join-Path $here 'src/encoder_mf.cpp')`""); $libs = "d3d11.lib dxgi.lib mfplat.lib mfuuid.lib mf.lib ole32.lib oleaut32.lib" }
