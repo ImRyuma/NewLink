@@ -613,6 +613,15 @@ void StreamServer::ApplyLive(const std::string& text) {
     Log(std::string("live settings: space warp ") + (space_warp_ ? "on" : "off"));
     if (app_ready_) SendSpaceWarp();
   }
+  const std::string vb = LiveValue(text, "videoBuffer");
+  if (!vb.empty()) {
+    const uint32_t frames = uint32_t(std::clamp(std::atoi(vb.c_str()), 1, int(nlp::kMaxVideoBuffer)));
+    if (frames != s_.video_buffer) {
+      s_.video_buffer = frames;
+      Log("live settings: video buffer " + std::to_string(frames));
+      config = true;
+    }
+  }
   // The most the stream may use (per eye; the adaptive bitrate starts again from it), applied by the encoders' next frame.
   const int kbps = std::atoi(LiveValue(text, "bitrateKbps").c_str());
   if (kbps > 0 && kbps != s_.bitrate_kbps) {
@@ -1028,6 +1037,7 @@ void StreamServer::SendStreamConfig() {
   if (PcSharpen()) c.sharpen = 1;
   if (s_.saturation_pct > 0) c.saturation = uint32_t(std::min(300, s_.saturation_pct));
   c.super_resolution = s_.super_resolution;
+  c.video_buffer = s_.video_buffer;
   c.fps = float(s_.fps);
   c.bitrate_kbps = uint32_t(s_.bitrate_kbps);
   {
@@ -1168,7 +1178,7 @@ void StreamServer::OnAppMessage(uint8_t type, const uint8_t* d, size_t n) {
       if (n < sizeof(nlp::Stats)) return;
       nlp::Stats s;
       std::memcpy(&s, d, sizeof s);
-      pacer_.OnStats(s.slack_p05_ms, s.frames_shown, frame_period_ns_);
+      pacer_.OnStats(s.slack_p05_ms, s.frames_shown, frame_period_ns_, s_.video_buffer);
       if (NowMs() - last_app_stats_ms_ >= 10000) {
         last_app_stats_ms_ = NowMs();
         char b[260];

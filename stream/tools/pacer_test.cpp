@@ -30,10 +30,10 @@ static bool Run(FramePacer& p, uint64_t& presents, int64_t& now, double fps, dou
 }
 
 // A headset whose slack is `slack0` at offset 0 and shrinks as the PC starts later, over two minutes of statistics.
-static double SettledSlack(FramePacer& p, int64_t period_ns, double slack0) {
+static double SettledSlack(FramePacer& p, int64_t period_ns, double slack0, uint32_t buffer = 1) {
   const double start = p.offset_ns() / 1e6;
   auto slack = [&] { return slack0 - (p.offset_ns() / 1e6 - start); };
-  for (int i = 0; i < 120; i++) p.OnStats(slack(), 90, period_ns);
+  for (int i = 0; i < 120; i++) p.OnStats(slack(), 90, period_ns, buffer);
   return slack();
 }
 
@@ -49,6 +49,10 @@ int main() {
   FramePacer s90, s120, still;
   Check(std::fabs(SettledSlack(s90, kPeriod, 9) - 5.55) < 0.8, "90 Hz: the slack settles near half a frame");
   Check(std::fabs(SettledSlack(s120, 1000000000 / 120, 7) - 4.17) < 0.8, "120 Hz: the same");
+  FramePacer full, two, one;
+  Check(std::fabs(SettledSlack(full, kPeriod, 30, 3) - (5.55 + 22.22)) < 0.8, "a buffer of 3: the two pictures waiting are kept");
+  Check(std::fabs(SettledSlack(two, kPeriod, 16, 2) - (5.55 + 11.11)) < 0.8, "a buffer of 2: one is kept");
+  Check(std::fabs(SettledSlack(one, kPeriod, 16) - 5.55) < 0.8, "a buffer of 1: the same slack is taken back");
   still.SetFollowing(false);
   SettledSlack(still, kPeriod, 9);
   Check(still.offset_ns() == 0, "steady clock: the offset stays where it is");

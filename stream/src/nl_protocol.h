@@ -145,6 +145,8 @@ enum AudioFlags : uint32_t {
   kMicNoNoiseSuppression = 1u << 2,  // lighter microphone processing: the headset still cancels the echo
 };
 
+constexpr uint32_t kMaxVideoBuffer = 3;
+
 struct StreamConfig {
   uint32_t codec;
   uint32_t width;               // per eye
@@ -164,6 +166,7 @@ struct StreamConfig {
   uint32_t mode;                // StreamMode
   uint32_t tracking;            // TrackingFlags the PC wants (Face, Body messages); 0 from older PCs
   uint32_t super_resolution;    // SuperResolution: PICO's compositor super resolution; 0 from older PCs (headset's default)
+  uint32_t video_buffer;        // decoded pictures the headset lets wait for their turn, 1..kMaxVideoBuffer; 0 from older PCs (1)
 };
 
 // PICO's compositor super resolution of the video (XR_PICO_layer_settings), chosen in the PC app's video tab.
