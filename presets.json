@@ -62,6 +62,19 @@
       }
     }
   ],
+  "_olderGpu_comment": "Put first, as the recommended one, when the PC's graphics cards are all of the GTX or Radeon RX 400/500/Vega generation (src/presets/sets.js). GTX 1080 Ti with a VIVE XR Elite (tester, 2026-12-25; its runtime recommends 1600 px): 1920 px kept 90 fps in SteamVR, 2208 px at 200 Mb/s showed 75 to 87 of 90 frames on a link that held 40 to 120 Mb/s. 1728 px is 61 % of the pixels of 2208 px, to render and to encode, and looked good on a Quest Pro.",
+  "olderGpu": {
+    "id": "older-gpu",
+    "name": "Smooth (recommended for your graphics card)",
+    "description": "Rendered at 1728 px and sent at full size, 100 Mb/s. The lightest for the graphics card: steadier in games, a little less sharp.",
+    "settings": {
+      "game.resolution": "smooth",
+      "game.bitrate.smooth": 100,
+      "game.foveated": false,
+      "game.edgeCompression": false,
+      "game.sharpenRate": 60
+    }
+  },
   "_sets_comment": "Per-model sets replace the default presets for the models they list (src/presets/sets.js). Quest 2 and Quest Pro (XR2 Gen 1, about 1800 px panels and a narrower field of view than the PICO 4 Pro, so the same width gives about 15 % more pixels per degree): 1920 px renders, 1728 px sent at full size looked good on a Quest Pro (tester, 2026-12-05). Quest 3 and 3S (XR2 Gen 2): the PICO's 2208 px on a Quest 3, 1920 px on a Quest 3S whose panel is the Quest 2's. No PICO NGSR on Quest: the compositor's quality super-sampling and sharpening plus the app's own sharpening stand in for it. Only the Quest Pro tracks the eyes, so the others compress the edges around a fixed sharp zone (like ALVR's foveated encoding).",
   "sets": [
     {
