@@ -2415,6 +2415,8 @@ void App::SendStats() {
   slack_n_ = 0;
   s.decode_ms = s.frames_decoded ? float(double(dns - last_decode_ns_) / 1e6 / s.frames_decoded) : 0;
   s.network_kbps = float(double(bytes - last_bytes_) * 8 / 1000 / secs);
+  s.loop_hz = float(loops_ / secs);
+  loops_ = 0;
   last_decoded_ = dec;
   last_decode_ns_ = dns;
   last_bytes_ = bytes;
@@ -2469,7 +2471,7 @@ void App::SendStats() {
            eye_wait_);
     if (warp_frames_)
       LOGI("space warp: %u frames %s (%u of the same picture) in %.1f s, display %.0f Hz, app loop %.0f Hz",
-           warp_frames_, space_warp_.own() ? "made by NewLink" : "sent to the runtime", warp_repeats_, secs, display_hz_, loops_ / secs);
+           warp_frames_, space_warp_.own() ? "made by NewLink" : "sent to the runtime", warp_repeats_, secs, display_hz_, s.loop_hz);
     if (eye_gaps_ && picks_)
       LOGI("eyes: %.1f ms apart when received, %.1f ms when decoded; picture picked %.1f ms into the display frame",
            eye_in_gap_ns_ / 1e6 / eye_gaps_, eye_out_gap_ns_ / 1e6 / eye_gaps_, pick_ns_ / 1e6 / picks_);
@@ -2484,7 +2486,7 @@ void App::SendStats() {
     head_jump_mm_ = 0;
     empty_ = 0;
     eye_wait_ = 0;
-    warp_frames_ = warp_repeats_ = loops_ = 0;
+    warp_frames_ = warp_repeats_ = 0;
     if (audio_state_ & nlp::kAudioToHeadset)
       LOGI("audio: buffered %d ms, underruns %u, dropped %u frames, peak %d of 32767%s, microphone %s",
            audio_out_.buffered_ms(), audio_out_.underruns.exchange(0), audio_out_.dropped_frames.exchange(0),

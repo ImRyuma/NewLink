@@ -109,9 +109,7 @@ void OnMessage(uint8_t type, const uint8_t* d, size_t n) {
       }
       break;
     case nlp::kStats:
-      if (n >= sizeof(nlp::Stats)) {
-        nlp::Stats s;
-        std::memcpy(&s, d, sizeof s);
+      if (nlp::Stats s; nlp::ReadStats(d, n, &s)) {
         if (g_sync) g_pacer.OnStats(s.slack_p05_ms, s.frames_shown, g_period_ns);
         std::printf("headset: received %u, shown %u, replaced %u, decode %.2f ms, slack min %.2f avg %.2f ms, RTT %.1f ms%s\n",
                     s.frames_received, s.frames_shown, s.frames_replaced, s.decode_ms, s.slack_min_ms, s.slack_avg_ms,

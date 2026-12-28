@@ -319,13 +319,11 @@ void RuntimeStream::OnMessage(uint8_t type, const uint8_t* data, size_t size) {
         arrivals_[arrival_++ % arrivals_.size()] = {t.time, at};
       }
       break;
-    case nlp::kStats:
-      if (size >= sizeof(nlp::Stats)) {
-        nlp::Stats s;
-        std::memcpy(&s, data, sizeof s);
-        OnStats(s);
-      }
+    case nlp::kStats: {
+      nlp::Stats s;
+      if (nlp::ReadStats(data, size, &s)) OnStats(s);
       break;
+    }
     case nlp::kHands:
       if (size >= sizeof(nlp::Hands)) {
         nlp::Hands h;
