@@ -868,16 +868,22 @@ void StreamServer::SendFace(const uint8_t* d, size_t n) {
                           std::chrono::steady_clock::now().time_since_epoch()).count();
   if (!face_report_ns_) face_report_ns_ = now;
   // Tongue out: PICO's TongueOut (51), Meta's TONGUE_OUT (68) or HTC's TONGUE_LONGSTEP1 (lip weight 26).
-  face_tongue_ = std::max(face_tongue_, f.weights[f.source == nlp::kFaceFb ? 68 : f.source == nlp::kFaceHtc ? nlp::kFaceHtcLipOffset + 26 : 51]);
+  const float tongue = f.weights[f.source == nlp::kFaceFb ? 68 : f.source == nlp::kFaceHtc ? nlp::kFaceHtcLipOffset + 26 : 51];
+  face_tongue_ = std::max(face_tongue_, tongue);
+  // Avatars look sad with the tongue out: from the headset, or the avatar's own? PICO's MouthFrown_L / _R (27, 40), Meta's
+  // LIP_CORNER_DEPRESSOR_L / _R (30, 31), HTC's MOUTH_SAD_RIGHT / _LEFT (lip weights 14, 15).
+  const size_t down = f.source == nlp::kFaceFb ? 30 : f.source == nlp::kFaceHtc ? nlp::kFaceHtcLipOffset + 14 : 27;
+  if (tongue > 0.5f) face_corners_ = std::max({face_corners_, f.weights[down], f.weights[down + (f.source == nlp::kFacePico ? 13 : 1)]});
   if (now - face_report_ns_ >= 10'000'000'000LL) {
     float top = 0;
     for (float v : f.weights) top = v > top ? v : top;
     // Jaw open: PICO's JawOpen (7), Meta's JAW_DROP (24) or HTC's JAW_OPEN (lip weight 3).
     const size_t jaw = f.source == nlp::kFaceFb ? 24 : f.source == nlp::kFaceHtc ? nlp::kFaceHtcLipOffset + 3 : 7;
     Log("face tracking: " + std::to_string(face_packets_) + " packets in 10 s, jaw open " +
-        std::to_string(f.weights[jaw]) + ", tongue out at most " + std::to_string(face_tongue_) + ", largest weight " +
+        std::to_string(f.weights[jaw]) + ", tongue out at most " + std::to_string(face_tongue_) +
+        (face_tongue_ > 0.5f ? ", mouth corners down with it at most " + std::to_string(face_corners_) : std::string()) + ", largest weight " +
         std::to_string(top));
-    face_tongue_ = 0;
+    face_tongue_ = face_corners_ = 0;
     face_packets_ = 0;
     face_report_ns_ = now;
   }
