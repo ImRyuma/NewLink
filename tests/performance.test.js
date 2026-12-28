@@ -95,6 +95,15 @@ module.exports = [
       return p;
     };
     await assert.rejects(perf.run({ exe, file: path.join(dir, "p.json"), spawnFn }), /cannot write/);
+    const noEncoder = (_exe, a) => {
+      const p = new EventEmitter();
+      p.stdout = new EventEmitter();
+      p.stderr = new EventEmitter();
+      fs.writeFileSync(a[a.indexOf("--out") + 1], JSON.stringify({ runs: [{ size: 1408, fps: 72, ok: false, error: "no encoder" }] }));
+      setImmediate(() => p.emit("close", 0));
+      return p;
+    };
+    await assert.rejects(perf.run({ exe, file: path.join(dir, "p.json"), spawnFn: noEncoder }), /no encoder/);
     assert.strictEqual(perf.load(path.join(dir, "p.json")), null);
     fs.rmSync(dir, { recursive: true, force: true });
   }],

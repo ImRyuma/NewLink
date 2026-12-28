@@ -2,7 +2,7 @@
 // Works in Node (require) and in the browser (window.NewLinkPerformance).
 //
 // The analyzer encodes both eyes at the real frame rate for each tested size and refresh rate, without a headset. A
-// size and rate pass when the encoder kept up (at most 1 % of frames skipped, its slowest 1 % within the frame time).
+// size and rate pass when the encoder kept up (at most 3 % of frames skipped, its slowest 1 % within the frame time).
 // A game also uses the GPU while it streams, so a setting is only recommended with room to spare: the slowest 1 % of
 // frames within COMFORT of the frame time (measured 2026-12-02 on an RTX 4070 laptop: 2096 px at 90 Hz passed alone
 // at 84 % and stuttered in game, 1792 px at 76 % streamed smoothly).
