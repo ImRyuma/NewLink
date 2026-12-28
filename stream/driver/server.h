@@ -86,7 +86,7 @@ struct ServerSettings {
   std::string encoder_api = "auto";
   // Encoders with a QP map (NVENC, D3D12, HEVC only): quantizer offset of the sharp zone (encoderZoneQp) and of the
   // picture's borders (encoderEdgeQp). Negative: more detail. Both 0: the same quality everywhere.
-  int zone_qp = -4, edge_qp = 6;
+  int zone_qp = -3, edge_qp = 3;
   int nvenc_preset = 1;   // EncoderConfig::nvenc_preset (setting encoderPreset)
   std::string audio_device;  // PC sound for the headset (AudioCapture): "" automatic, "off" none, else output names
                              // separated by '|'
