@@ -701,6 +701,8 @@ class App {
   std::atomic<uint32_t> frames_received_{0};
   uint32_t frames_shown_ = 0, last_decoded_ = 0, last_decoded_left_ = 0;
   double slack_sum_ = 0, slack_min_ = 1e9;
+  int64_t eye_in_gap_ns_ = 0, eye_out_gap_ns_ = 0, pick_ns_ = 0;   // sums over the last second (SendStats)
+  uint32_t eye_gaps_ = 0, picks_ = 0;
   std::vector<float> slacks_;
   int slack_n_ = 0;
   uint64_t last_decode_ns_ = 0, last_bytes_ = 0;
@@ -1369,6 +1371,11 @@ bool App::UpdateVideo(int eye, uint32_t min_frame, uint32_t keep) {
   v.image = img;
   v.egl_image = ei;
   v.pose = pose;
+  if (eye == 1 && pose.ready_ns && video_[0].pose.ready_ns && video_[0].pose.frame == pose.frame) {
+    eye_in_gap_ns_ += std::abs(pose.queued_ns - video_[0].pose.queued_ns);
+    eye_out_gap_ns_ += std::abs(pose.ready_ns - video_[0].pose.ready_ns);
+    eye_gaps_++;
+  }
   glBindTexture(GL_TEXTURE_EXTERNAL_OES, v.texture);
   glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
   glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
@@ -2451,6 +2458,11 @@ void App::SendStats() {
     if (warp_frames_)
       LOGI("space warp: %u frames %s (%u of the same picture) in %.1f s, display %.0f Hz, app loop %.0f Hz",
            warp_frames_, space_warp_.own() ? "made by NewLink" : "sent to the runtime", warp_repeats_, secs, display_hz_, loops_ / secs);
+    if (eye_gaps_ && picks_)
+      LOGI("eyes: %.1f ms apart when received, %.1f ms when decoded; picture picked %.1f ms into the display frame",
+           eye_in_gap_ns_ / 1e6 / eye_gaps_, eye_out_gap_ns_ / 1e6 / eye_gaps_, pick_ns_ / 1e6 / picks_);
+    eye_in_gap_ns_ = eye_out_gap_ns_ = pick_ns_ = 0;
+    eye_gaps_ = picks_ = 0;
     LOGI("tracking: %u frames position not tracked, %u orientation not tracked, largest head move between frames %.1f mm, "
          "%.2f deg, latency %.1f ms, predicted %.1f ms ahead, picture vs head when shown up to %.1f mm %.2f deg",
          head_untracked_, head_rot_untracked_, head_jump_mm_, head_turn_deg_, latency_ns_ / 1e6, horizon_ns_ / 1e6,
@@ -2544,6 +2556,7 @@ void App::Frame() {
   }
   XrFrameState fs{XR_TYPE_FRAME_STATE};
   if (!XR_SUCCEEDED(xrWaitFrame(session_, nullptr, &fs))) return;
+  const int64_t frame_start_ns = NowNs();
   if (fs.predictedDisplayPeriod > 0) display_hz_ = 1e9f / float(fs.predictedDisplayPeriod);
   loops_++;
   const bool space_warp = SpaceWarpOn();
@@ -2582,15 +2595,9 @@ void App::Frame() {
     xrLocateViews(session_, &vli, &vs, 2, &vc, views);
     ReapRetired(false);
     const bool desktop = Desktop();
-    if (!video_ready_) {
+    const bool video_ready = video_ready_;
+    if (!video_ready)
       for (int e = 0; e < 2; e++) ReleaseVideo(e);   // the PC is gone: no frozen picture
-    } else if (desktop) {
-      // One picture: the newest decoded one (the screen does not need a jitter buffer).
-      uint32_t after = video_[0].image ? video_[0].pose.frame + 1 : 0;
-      if (UpdateVideo(0, after, 0)) CountSlack(video_[0].pose.ready_ns);
-    } else {
-      UpdateVideoPair();
-    }
     bool streaming = net_.connected() && video_[0].image && (desktop || video_[1].image);
     const bool show_desktop = streaming && desktop && desktop_sc_.handle;
     // The floor-level space may stay where it was (Quest's does): what was put in front of the user is put there again.
@@ -2601,7 +2608,6 @@ void App::Frame() {
     if (show_desktop && !desktop_placed_) {
       PlaceDesktop(head.pose);
     }
-    UpdatePrediction(fs);
     // The PC renders from the pose predicted for when its picture will be shown; the runtime reprojects what is
     // left of the prediction error.
     const XrTime target = fs.predictedDisplayTime + (streaming && !desktop ? horizon_ns_ : 0);
@@ -2660,6 +2666,18 @@ void App::Frame() {
       TestTracking(target);
     }
     SendStats();
+    // Last thing before drawing: a picture decoded while the tracking was read and sent is shown now, not one display
+    // frame later.
+    if (video_ready && desktop) {
+      // One picture: the newest decoded one (the screen does not need a jitter buffer).
+      uint32_t after = video_[0].image ? video_[0].pose.frame + 1 : 0;
+      if (UpdateVideo(0, after, 0)) CountSlack(video_[0].pose.ready_ns);
+    } else if (video_ready) {
+      pick_ns_ += NowNs() - frame_start_ns;
+      picks_++;
+      UpdateVideoPair();
+    }
+    UpdatePrediction(fs);
     // Once per frame: about 30 frames (a third of a second at 90 Hz) to reach a new sharpening strength.
     sharp_shown_ += (sharpen_ / 100.0f - sharp_shown_) * 0.1f;
 

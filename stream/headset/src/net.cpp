@@ -215,7 +215,7 @@ bool Net::Authenticate(int c, const char* ip) {
 static bool Replaceable(uint8_t type) {
   switch (type) {
     case nlp::kTracking: case nlp::kGaze: case nlp::kFace: case nlp::kBody: case nlp::kHands: case nlp::kMicrophone:
-    case nlp::kStats: return true;
+    case nlp::kStats: case nlp::kBattery: case nlp::kFingers: return true;
     default: return false;
   }
 }
