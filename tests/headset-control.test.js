@@ -390,6 +390,21 @@ module.exports = [
     assert.strictEqual(o.length, 88);
     assert.strictEqual(o.subarray(56).toString("hex"), "b5b4c5f7e5b1e1a2cad2cc47415415fc62f795113e526d1a72ba65ab99c1dc51");
   }],
+  ["the headset sends its log when asked; an older app or no headset gives an empty one", async () => {
+    const pcId = Buffer.alloc(16, 9), h = fakeHeadset();
+    await h.ready;
+    const c = new hc.HeadsetControl({ pcId, pairing: paired(pcId), name: "TEST-PC", port: h.port(), addresses: () => ["127.0.0.1"], intervalMs: 50 });
+    try {
+      assert.strictEqual(await c.headsetLog(), "");
+      c.start();
+      await until(() => h.got.authed && c.peer && c.peer.ready);
+      assert.strictEqual(await c.headsetLog(50), "", "no answer");
+      const asked = c.headsetLog();
+      await until(() => h.got.messages.filter((m) => m.type === hc.T.logRequest).length === 2);
+      for (const part of ["first ", "last", ""]) h.send(hc.T.logData, Buffer.from(part));
+      assert.strictEqual(await asked, "first last");
+    } finally { c.stop(); h.close(); }
+  }],
   ["encodes the Library as nl_control.h LibraryHeader + LibraryEntry, names cut on a character boundary", () => {
     const b = hc.encodeLibrary(["Phasmophobia", "é".repeat(40)]);
     assert.strictEqual(b.length, 4 + 2 * 64);

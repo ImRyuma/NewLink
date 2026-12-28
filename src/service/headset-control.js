@@ -28,7 +28,8 @@ const MAX_PAYLOAD = 4096;
 const T = { keepAlive: 0, hello: 1, status: 2, launch: 3, launchResult: 4, capabilities: 5, telemetry: 6,
   auth: 7, authReply: 8, authConfirm: 9, pairStart: 10, pairChallenge: 11, pairConfirm: 12, pairResult: 13,
   libraryList: 14, launchGame: 15, quitGame: 16, libraryCover: 17, librarySettings: 18, remote: 19, linkMode: 20,
-  updateOffer: 21, updateRequest: 22, updateData: 23 };
+  updateOffer: 21, updateRequest: 22, updateData: 23,
+  logRequest: 24, logData: 25 };
 const LINKS = ["auto", "usb", "hotspot", "wifi", "internet"];   // nl_control.h, Link
 const AUTH = { ok: 0, unknownPc: 1 };
 const PAIR = { paired: 0, wrongCode: 1, newCode: 2 };
@@ -391,6 +392,21 @@ class HeadsetControl extends EventEmitter {
       peer.socket.write(frame(T.updateData, Buffer.concat([u32s(off), apk.data.subarray(off, off + step)])));
   }
 
+  /** The headset app's own log, "" without a headset, from an app too old to send it, or after waitMs. */
+  headsetLog(waitMs = 4000) {
+    const p = this.peer;
+    if (!p || !p.ready || p.socket.destroyed) return Promise.resolve("");
+    if (!p.log) {
+      p.log = { parts: [] };
+      p.log.done = new Promise((resolve) => {
+        p.log.finish = () => { clearTimeout(timer); const parts = p.log.parts; p.log = null; resolve(Buffer.concat(parts).toString("utf8")); };
+        const timer = setTimeout(() => p.log && p.log.finish(), waitMs);
+      });
+      p.socket.write(frame(T.logRequest, Buffer.alloc(0)));
+    }
+    return p.log.done;
+  }
+
   ready(peer) {
     peer.ready = true;
     if (this.library) this.sendLibrary(peer);
@@ -489,6 +505,10 @@ class HeadsetControl extends EventEmitter {
       if (type === T.updateRequest) this.sendUpdate(peer);
       if (type === T.linkMode && payload.length >= 4 && LINKS[payload.readUInt32LE(0)])
         this.emit("link-mode", { headsetId: peer.headsetId, mode: LINKS[payload.readUInt32LE(0)] });
+      if (type === T.logData && peer.log) {   // an empty one ends it
+        if (payload.length && peer.log.parts.length < 256) peer.log.parts.push(Buffer.from(payload));
+        else peer.log.finish();
+      }
       if (type === T.telemetry) {
         const t = decodeTelemetry(payload);
         if (t) { peer.telemetry = t; this.emit("telemetry", { name: peer.name, headsetId: peer.headsetId, telemetry: t }); }

@@ -65,6 +65,8 @@ enum Type : uint8_t {
   kUpdateOffer = 21,  // PC -> headset, after kCapabilities of an older app with kFeatAppUpdate: UpdateOffer
   kUpdateRequest = 22,// headset -> PC, no payload: sends the APK offered
   kUpdateData = 23,   // PC -> headset: UpdateData, then up to kMaxPayload - 4 bytes; no bytes: not now (a stream runs)
+  kLogRequest = 24,   // PC -> headset, no payload: asks for the app's own log, for a support report
+  kLogData = 25,      // headset -> PC: a piece of it, in order; no bytes: that was all
 };
 
 // How the headset reaches the PC; as kLinkMode, the only way allowed (kLinkAuto: a cable first, then the network the

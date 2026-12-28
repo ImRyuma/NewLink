@@ -1,6 +1,6 @@
 "use strict";
 const assert = require("assert");
-const { gpuVendor, isIntegrated, hybridGpus, findSoftware, collect, checks, report, scrub, steamvrInfo, reportLogs, summary } = require("../src/service/diagnostics");
+const { gpuVendor, isIntegrated, hybridGpus, findSoftware, collect, checks, report, scrub, steamvrInfo, reportLogs, summary, scrubLog, lastSession, collectMore } = require("../src/service/diagnostics");
 
 const ps = (obj) => async () => JSON.stringify(obj);
 const base = {
@@ -121,6 +121,14 @@ module.exports = [
     const start = out["vrserver.txt, NewLink: start of the session"];
     assert.ok(start.includes("driver started (eye 2208 px)") && start.includes("encoder: NVIDIA") && !start.includes("(old)"), "the last session's start");
     assert.ok(out["vrserver.txt, NewLink: problems in the session"].includes("cannot connect"));
+    const rest = (start + "\n" + out["vrserver.txt, NewLink: the rest of the session, statistics thinned"]).split("\n");
+    assert.strictEqual(rest.filter((l) => l.includes("video:")).length, 40, "the same statistics line, 40 times out of 300");
+    assert.ok(rest.some((l) => l.includes("video: 0 ")) && rest.some((l) => l.includes("video: 299 ")), "from the first to the last");
+    assert.ok(rest.some((l) => l.includes("cannot connect")), "events are all kept");
+    // SteamVR ran with another driver since: the session kept when it closed is used.
+    const kept = reportLogs({ vrserver: "x [Error] - other", kept: lastSession(vrserver) });
+    assert.ok(kept["last SteamVR session with NewLink, NewLink: start of the session"].includes("encoder: NVIDIA"));
+    assert.strictEqual(lastSession("x [Error] - other"), "", "nothing of NewLink: the kept one stays");
     assert.strictEqual(out["vrserver.txt, SteamVR errors"], "Tue Dec 01 2026 11:05:00 [Error] - Unable to load driver VirtualDesktop (x2)");
     assert.strictEqual(out["NewLink session.log"].split("\n").length, 3, "the same capabilities are kept once");
   }],
@@ -138,6 +146,18 @@ module.exports = [
     const text = report(d, found, { app: { version: "1.0" }, en: { "app.diag.net.public": "The network \"{name}\" is Public" } });
     assert.ok(!text.includes("Freebox") && text.includes("<network>"));
     assert.strictEqual(scrub("on MYPC as jdoe", "jdoe", "MYPC"), "on <pc> as <user>");
+  }],
+  ["hides Internet and MAC addresses and headset ids in the logs, not versions in the facts", () => {
+    assert.strictEqual(scrubLog("to 192.168.1.20, 203.0.113.5:9949, 2001:db8:12:3400::5 aa:bb:cc:dd:ee:ff hs-0123456789abcdef"),
+      "to 192.168.1.20, <address>:9949, <address> <mac> hs-0123");
+    assert.strictEqual(scrub("c:\\users\\JDOE\\x", "jdoe", ""), "c:\\users\\<user>\\x", "any case");
+    assert.ok(report({ at: "", gpus: [{ name: "A", vendor: "AMD", driver: "31.0.15.99" }] }, [], { logs: { a: "203.0.113.5" } }).includes("31.0.15.99"));
+  }],
+  ["adds Windows' crash events and the GPU's state, and does without them", async () => {
+    const more = await collectMore(async (exe) => (exe === "nvidia-smi.exe" ? "name, mem\r\nRTX, 8001 MHz\r\n" : '[{"what":"nvlddmkm 153","count":2,"last":"2026-12-26 10:00:00"}]'));
+    assert.deepStrictEqual(more.nvidia, ["name, mem", "RTX, 8001 MHz"]);
+    assert.ok(summary(more).join("\n").includes("nvlddmkm 153 x2 (last 2026-12-26 10:00:00)"));
+    assert.deepStrictEqual(await collectMore(async () => { throw new Error("no"); }), { events: null, nvidia: null });
   }],
   ["tells integrated graphics from dedicated cards", () => {
     const g = (vendor, name) => ({ vendor, name });
