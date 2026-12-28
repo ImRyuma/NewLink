@@ -100,6 +100,7 @@ enum Feature : uint64_t {
   kFeatFastMotion = 1ull << 21,         // XR_META_hand_tracking_frequency_hint: "fast motion" hands
   kFeatWideMotion = 1ull << 22,         // XR_META_hand_tracking_wide_motion_mode(2): "wide motion" hands
   kFeatCapsense = 1ull << 24,           // fingers from the controllers' touch sensors (XR_EXT_hand_tracking_data_source)
+  kFeatPassthrough = 1ull << 18,        // the real room can be shown (XR_FB_ or XR_HTC_passthrough, or ALPHA_BLEND)
   kFeatEdgeWarp = 1ull << 32,           // undoes the edge compression (StreamConfig.warp_*)
   kFeatColorModes = 1ull << 33,         // applies StreamConfig.color_mode
   kFeatAudioOut = 1ull << 34,           // plays the PC's sound
