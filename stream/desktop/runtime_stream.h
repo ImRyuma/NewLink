@@ -11,6 +11,11 @@
 // A kMicrophone message as 48 kHz stereo samples for AudioPlayback::Push (mono doubled); empty when malformed.
 std::vector<int16_t> MicStereo(const uint8_t* data, size_t size);
 
+// The settings NewLink changes while it streams (engine.js writeStreamLive, "key=N" lines), "" when it wrote none, and
+// one of them (`missing` when it is not there).
+std::string LiveSettings();
+int LiveSetting(const std::string& text, const std::string& key, int missing);
+
 struct RuntimeStreamOptions {
   std::string host, audio;
   std::string mic;              // the headset microphone's output: "" the first virtual audio cable, "off", or a name
