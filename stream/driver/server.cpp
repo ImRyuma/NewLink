@@ -358,6 +358,7 @@ void StreamServer::Start() {
   app_->on_connection([this](bool up) {
     if (up) return;
     app_ready_ = false;
+    budget_.Reset();
     headset_audio_settings_ = false;
     // No button or stick stays held, and the controllers stop tracking, once the headset is gone.
     std::lock_guard<std::mutex> l(track_mu_);
@@ -1094,6 +1095,7 @@ void StreamServer::OnAppMessage(uint8_t type, const uint8_t* d, size_t n) {
       nlp::Stats s;
       std::memcpy(&s, d, sizeof s);
       pacer_.OnStats(s.slack_p05_ms, s.frames_shown, frame_period_ns_);
+      budget_.OnDecode(s.decode_ms, FramePacer::Now());
       if (NowMs() - last_app_stats_ms_ >= 10000) {
         last_app_stats_ms_ = NowMs();
         char b[260];
@@ -1832,6 +1834,7 @@ bool StreamServer::SubmitFrame(const FrameLayer* layers, int count, const Tracke
     ctx_->Flush();
     MaybeSnapshot();
   }
+  budget_.OnPicture(FramePacer::Now(), s_.fps);
   bool key = need_key_.exchange(false);
   uint32_t idx = frame_index_++;
   uint8_t fovea_xy[2][2] = {{128, 128}, {128, 128}};
@@ -1905,7 +1908,8 @@ void StreamServer::EncoderThread(int e) {
     }
     // What NewLink wants (the adaptive bitrate, or the bitrate set), divided by what the encoder is known to overshoot.
     const int want_kbps = rate_kbps_ > 0 ? rate_kbps_.load() : s_.bitrate_kbps;
-    const int give_kbps = p.calib.EncoderKbps(want_kbps);
+    const float share = budget_.share();
+    const int give_kbps = p.calib.EncoderKbps(int(want_kbps * share));
     if (give_kbps != p.enc_kbps) {
       if (!p.enc->SetBitrate(give_kbps) && !bitrate_refused_.exchange(true))
         Log("encoder: " + p.enc->name() + " refused a bitrate change while encoding (adaptive bitrate and calibration have no effect)");
@@ -2008,11 +2012,13 @@ void StreamServer::EncoderThread(int e) {
         const size_t filler = p.enc->TakeDroppedBytes();
         if (filler > 0)
           std::snprintf(filler_note, sizeof filler_note, ", %.1f Mb/s of filler dropped", filler * 8.0 / 1e6 / ((NowMs() - last_stats_ms_) / 1000.0));
-        char b[460];
+        char share_note[48] = "";
+        if (share > 1.0f) std::snprintf(share_note, sizeof share_note, ", %.2fx per picture (slow game)", share);
+        char b[520];
         std::snprintf(b, sizeof b, "video: %d frames in 10 s, encode %.1f ms per eye, %.1f Mb/s per eye%s, %d waited for the encoder, %d left out (encoder busy), "
-                      "%d left out (network); bitrate %d kb/s per eye%s%s, queue %.0f ms, RTT %.1f ms (min %.1f)",
+                      "%d left out (network); bitrate %d kb/s per eye%s%s%s, queue %.0f ms, RTT %.1f ms (min %.1f)",
                       enc_n_, enc_sum_ / enc_n_, bytes_ * 8.0 / 1e6 / ((NowMs() - last_stats_ms_) / 1000.0), filler_note,
-                      queued_frames_.exchange(0) / 2, busy_skips_.exchange(0), rate_skips_.exchange(0), want_kbps, adaptive ? " (adaptive)" : "", calib_note,
+                      queued_frames_.exchange(0) / 2, busy_skips_.exchange(0), rate_skips_.exchange(0), want_kbps, adaptive ? " (adaptive)" : "", calib_note, share_note,
                       queue_ms, rate_rtt_us_ / 1000.0, rate_min_rtt_us_ / 1000.0);
         Log(b);
         std::string fovea_line;
