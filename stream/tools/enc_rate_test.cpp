@@ -25,6 +25,13 @@ static void Check(bool ok, const char* what) {
   if (!ok) failures++;
 }
 
+// Whether a stream's first H.264 picture parameter set asks for CAVLC: after two identifiers that are 0 (one bit each).
+static bool Cavlc(const std::vector<uint8_t>& au) {
+  for (size_t i = 0; i + 4 < au.size(); i++)
+    if (!au[i] && !au[i + 1] && au[i + 2] == 1 && (au[i + 3] & 0x1F) == 8) return (au[i + 4] & 0xE0) == 0xC0;
+  return false;
+}
+
 int main(int argc, char** argv) {
   int size = 2208;
   bool hevc = true;
@@ -81,6 +88,7 @@ int main(int argc, char** argv) {
       ctx->UpdateSubresource(tex.Get(), 0, nullptr, px.data(), UINT(size * 4), 0);
       ID3D11Texture2D* nv12 = conv.Convert(tex.Get());
       if (!nv12 || !enc.Encode(nv12, int64_t(frame) * 10'000'000 / 90, frame == 0, out)) { std::printf("encode failed\n"); return 1; }
+      if (!hevc && !frame) Check(Cavlc(out), "H.264 comes out in CAVLC");
       if (f >= 15) { bytes += out.size(); n++; }   // after the change has settled
     }
     mbps[phase] = bytes * 8.0 * 90 / n / 1e6;
