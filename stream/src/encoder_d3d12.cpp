@@ -12,7 +12,9 @@ namespace {
 
 using Microsoft::WRL::ComPtr;
 
-// Same rhythm as NVENC's intra refresh: every 90 frames, a wave of 10 frames each re-encodes a band without references.
+// Every 90 frames, a wave of 10 frames each re-encodes a band without references.
+// shortcut: seen as a sweep with NVENC, which now spreads it over 300 frames; here each band is a slice of every frame,
+// so more bands cost bits: measure on an AMD or Intel GPU first.
 constexpr UINT kIntraRefreshPeriod = 90, kIntraRefreshFrames = 10;
 
 std::string HrText(HRESULT hr) {
