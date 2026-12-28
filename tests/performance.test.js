@@ -29,7 +29,7 @@ module.exports = [
     assert.strictEqual(perf.verdict(ANALYSIS, 2096, 90).level, "tight");    // 9.36: 84 %, stuttered in game
     assert.strictEqual(perf.verdict(ANALYSIS, 2096, 120).level, "over");
     assert.strictEqual(perf.verdict(ANALYSIS, 2208, 120).level, "over");    // skipped after a smaller size failed
-    assert.strictEqual(perf.verdict(ANALYSIS, 1792, 72).level, "unknown");  // rate not measured
+    assert.strictEqual(perf.verdict(ANALYSIS, 1792, 144).level, "unknown");  // beyond the highest rate measured
     assert.strictEqual(perf.verdict(null, 1792, 90).level, "unknown");
   }],
   ["verdict: a size between two tested ones takes the larger one's result", () => {
@@ -37,6 +37,8 @@ module.exports = [
     assert.strictEqual(v.size, 2096);
     assert.strictEqual(v.level, "tight");
     assert.strictEqual(perf.verdict(ANALYSIS, 2400, 90).level, "unknown");   // beyond the largest, which passed
+    assert.strictEqual(perf.verdict(ANALYSIS, 1792, 100).busyMs, 6.91, "a rate not tested takes the next higher one");
+    assert.deepStrictEqual([perf.ratesFor(90), perf.ratesFor(144), perf.ratesFor(100)], [[72, 90, 120], [72, 90, 120, 144], [72, 90, 100, 120]]);
     assert.strictEqual(perf.verdict(ANALYSIS, 2400, 120).level, "over");     // beyond the largest, which failed
   }],
   ["recommend: the best preset with room to spare, keeping foveated encoding", () => {
