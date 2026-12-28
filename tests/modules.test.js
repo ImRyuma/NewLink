@@ -67,9 +67,9 @@ module.exports = [
     assert.deepStrictEqual(sets.presetsFor(PRESET_DATA, "pico4pro").map((p) => p.id), PRESET_DATA.presets.map((p) => p.id));
     assert.deepStrictEqual(sets.presetsFor(PRESET_DATA, "unknown").map((p) => p.id), PRESET_DATA.presets.map((p) => p.id));
     const q2 = by("quest2"), qp = by("questpro"), q3 = by("quest3"), q3s = by("quest3s");
-    // Only the Quest Pro tracks the eyes: it adds the foveated encoder to the compressed edges.
+    // The foveated encoder is left to turn on by hand, even where the eyes are tracked.
     assert.ok(q2.balanced["game.edgeCompression"] && !q2.balanced["game.foveated"]);
-    assert.ok(qp.balanced["game.foveated"] && qp.balanced["game.edgeCompression"]);
+    assert.ok(!qp.balanced["game.foveated"] && qp.balanced["game.edgeCompression"]);
     assert.ok(q3.light["game.edgeCompression"] && !q3.light["game.foveated"]);
     // Sizes sent per eye, as described.
     const px = (s) => sent(RESOLUTIONS[s["game.resolution"]].width, s);

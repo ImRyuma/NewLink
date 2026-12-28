@@ -1209,10 +1209,11 @@ class Provider : public IServerTrackedDeviceProvider {
     // Body points ("waist,knees,ankles"): one SteamVR tracker each, from the headset's body tracking.
     const std::string body_points = SettingString("bodyTrackers", "");
     if (!body_points.empty()) s.tracking |= nlp::kTrackBody;
-    // Foveated encoding: with edge compression, the sharp centre zone follows the eyes (headsets with eye tracking).
-    s.fovea_qp = std::clamp(SettingInt("foveaGaze", 0), 0, 20);
-    if (s.fovea_qp) s.tracking |= nlp::kTrackGaze;
-    s.fovea_size = std::clamp(SettingInt("foveaSize", 20), 10, 60);
+    // Foveated encoder: full resolution where the eyes look only (headsets with eye tracking).
+    s.fovea = SettingInt("foveaGaze", 0) != 0;
+    if (s.fovea) s.tracking |= nlp::kTrackGaze;
+    s.fovea_zone = std::clamp(SettingInt("foveaZone", 30), 15, 60);
+    s.fovea_outside = std::clamp(SettingInt("foveaOutside", 40), 20, 70);
     s.fovea_show = SettingInt("foveaShow", 0) != 0;
     server_ = std::make_unique<StreamServer>(s, [](const std::string& m) { Log(m); });
     // The last headset's field of view: SteamVR reads the projection once, now, before any headset connects.

@@ -1,5 +1,5 @@
 {
-  "_comment": "NewLink streaming presets. Bitrates are totals for both eyes in Mb/s. Sharpening is applied on the PC to the full-size picture before encoding (game.sharpenRate, 0: off). All render 2208 px per eye (HD): larger renders cost frames (about 46 fps at 2704 px in VRChat on an RTX 4070 laptop GPU) for no visible gain once encoded. They differ by the encoded size: 2208 px gave the sharpest picture in a PICO 4 Pro (2026-12-05), 1888 px with only the rim softened showed no difference (2026-12-28), 1696 px is softer towards the edges. The foveated encoder adds to them and does nothing without eye tracking. Sharpening at 60 %: stronger added halos without more detail. 'tested' holds what was measured with SteamVR + NewLink.",
+  "_comment": "NewLink streaming presets. Bitrates are totals for both eyes in Mb/s. Sharpening is applied on the PC to the full-size picture before encoding (game.sharpenRate, 0: off). All render 2208 px per eye (HD): larger renders cost frames (about 46 fps at 2704 px in VRChat on an RTX 4070 laptop GPU) for no visible gain once encoded. They differ by the encoded size: 2208 px gave the sharpest picture in a PICO 4 Pro (2026-12-05), 1888 px with only the rim softened showed no difference (2026-12-28), 1696 px is softer towards the edges. None turns the foveated encoder on. Sharpening at 60 %: stronger added halos without more detail. 'tested' holds what was measured with SteamVR + NewLink.",
   "presets": [
     {
       "id": "sharpest",
@@ -22,11 +22,11 @@
     {
       "id": "balanced",
       "name": "Balanced",
-      "description": "HD sent at 1888 px, 160 Mb/s, only the rim is softened; with eye tracking the bitrate goes where you look. Nearly as sharp, lighter on the link and the headset.",
+      "description": "HD sent at 1888 px, 160 Mb/s, only the rim is softened. Nearly as sharp, lighter on the link and the headset.",
       "settings": {
         "game.resolution": "hd",
         "game.bitrate.hd": 160,
-        "game.foveated": true,
+        "game.foveated": false,
         "game.edgeCompression": true,
         "game.edgePreset": "recommended",
         "game.sharpenRate": 60
@@ -35,11 +35,11 @@
     {
       "id": "light",
       "name": "Light",
-      "description": "HD sent at 1696 px, 120 Mb/s, softer towards the edges; with eye tracking the bitrate goes where you look. For a weaker Wi-Fi link.",
+      "description": "HD sent at 1696 px, 120 Mb/s, softer towards the edges. For a weaker Wi-Fi link.",
       "settings": {
         "game.resolution": "hd",
         "game.bitrate.hd": 120,
-        "game.foveated": true,
+        "game.foveated": false,
         "game.edgeCompression": true,
         "game.edgePreset": "light",
         "game.sharpenRate": 60
@@ -59,7 +59,7 @@
       "game.sharpenRate": 60
     }
   },
-  "_sets_comment": "Per-model sets replace the default presets for the models they list (src/presets/sets.js). Quest 2 and Quest Pro (XR2 Gen 1, about 1800 px panels and a narrower field of view than the PICO 4 Pro, so the same width gives about 15 % more pixels per degree): 1920 px renders, 1728 px sent at full size looked good on a Quest Pro (tester, 2026-12-05). Quest 3 and 3S (XR2 Gen 2): the PICO's 2208 px on a Quest 3, 1920 px on a Quest 3S whose panel is the Quest 2's. No PICO NGSR on Quest: the compositor's quality super-sampling and sharpening plus the app's own sharpening stand in for it. All compress the edges around a fixed sharp zone; the Quest Pro, which tracks the eyes, also spends the bitrate where they look.",
+  "_sets_comment": "Per-model sets replace the default presets for the models they list (src/presets/sets.js). Quest 2 and Quest Pro (XR2 Gen 1, about 1800 px panels and a narrower field of view than the PICO 4 Pro, so the same width gives about 15 % more pixels per degree): 1920 px renders, 1728 px sent at full size looked good on a Quest Pro (tester, 2026-12-05). Quest 3 and 3S (XR2 Gen 2): the PICO's 2208 px on a Quest 3, 1920 px on a Quest 3S whose panel is the Quest 2's. No PICO NGSR on Quest: the compositor's quality super-sampling and sharpening plus the app's own sharpening stand in for it. All compress the edges around a fixed sharp zone.",
   "sets": [
     {
       "id": "quest-xr2",
@@ -83,7 +83,7 @@
         {
           "id": "balanced",
           "name": "Balanced",
-          "description": "Rendered at 1920 px, sent at 1616 px, 120 Mb/s. The edges are compressed around a sharp middle; on a Quest Pro the bitrate also goes where you look.",
+          "description": "Rendered at 1920 px, sent at 1616 px, 120 Mb/s. The edges are compressed around a sharp middle.",
           "settings": {
             "game.resolution": "sd",
             "game.bitrate.sd": 120,
@@ -96,7 +96,7 @@
           },
           "byModel": {
             "questpro": {
-              "game.foveated": true
+              "game.foveated": false
             }
           }
         },
@@ -116,7 +116,7 @@
           },
           "byModel": {
             "questpro": {
-              "game.foveated": true
+              "game.foveated": false
             }
           }
         }

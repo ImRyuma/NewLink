@@ -60,9 +60,10 @@ PC clock), `spaceWarp` (1: SteamVR runs at half of the headset's rate and the he
 down with Lanczos-3 and sharpened at that size, and the headset scales it back up, through PICO's NGSR on PICO headsets),
 `warpEdgePercent` (with edge compression, the
 sharpness left at the picture's borders, percent of the sharp zone's; the zone is sized to stay 1:1 and the quality
-falls linearly towards the borders; set from the app's presets and advanced settings), `foveaSize` (how wide its best quality is, 10 to 60 % of the picture, default 20), `foveaShow` (1: a green ring around it in the headset), `foveaGaze` (foveated encoding, NVENC and D3D12 with
-HEVC: quantizer steps finer where the eyes look and coarser far from there, 0 to 20, default 0: off; the picture keeps its
-shape, so it adds to edge compression; changed live), `refreshRate` (30 to 180), `bitrateKbps` (per eye), `adaptiveBitrate` (1, default: the bitrate follows
+falls linearly towards the borders; set from the app's presets and advanced settings), `foveaGaze` (foveated encoder, in place of edge compression: 1, the view is
+sent at a low resolution with a disc at full resolution where the eyes look, side by side in one picture, `src/fovea.h`;
+default 0; changed live), `foveaZone` and `foveaOutside` (the disc's width, 15 to 60, and the resolution of the rest, 20 to
+70, percent of the view's; changed live), `foveaShow` (1: a green ring around the disc in the headset; changed live), `refreshRate` (30 to 180), `bitrateKbps` (per eye), `adaptiveBitrate` (1, default: the bitrate follows
 what the network carries, up to `bitrateKbps`, from how much of the stream the headset has not acknowledged yet before
 each frame; 0: fixed; changed live), `codec` (`hevc` or `h264`), `gpuPriority`
 (GPU scheduling priority of the driver's own passes, -7 to 7, default 7: ahead of the game's work; 0 leaves Windows'
@@ -72,7 +73,7 @@ NVIDIA GPUs and Media Foundation on the others; `nvenc`; `d3d12`, Direct3D 12 vi
 falls back to Media Foundation when it cannot start), `encoderZoneQp` and `encoderEdgeQp` (NVENC, and D3D12: quantizer
 offsets of the sharp zone, default -3, and of the picture's borders, default 3, with a smooth ramp over almost half of
 the picture between them; the zone is the edge compression's 1:1 centre, else the middle of
-the picture; both 0: the same quality everywhere; `foveaGaze` takes their place while the eyes are tracked), `encoderPreset` (NVENC preset, 1 to 7, default 1, the fastest), `fovMarginPercent` (rendered field of view widened by this percent on each edge so fast head turns show no black edges, 0 to 20, default 0: each percent costs about a percent of sharpness), `sharpenPercent` (sharpening on the PC before encoding, 0 to 100, without edge compression done after a Lanczos-3 downscale, at the
+the picture; both 0: the same quality everywhere), `encoderPreset` (NVENC preset, 1 to 7, default 1, the fastest), `fovMarginPercent` (rendered field of view widened by this percent on each edge so fast head turns show no black edges, 0 to 20, default 0: each percent costs about a percent of sharpness), `sharpenPercent` (sharpening on the PC before encoding, 0 to 100, without edge compression done after a Lanczos-3 downscale, at the
 encoded size; an unsharp mask that lets fine texture pass its neighbours' range a little and keeps strong edges such as text inside it; above 0 the headset's own sharpening turns off; at 0 the headset sharpens at full strength, except on PICO headsets, whose compositor super resolution the headset app keeps on unless it is turned off: there the PC sharpens at the strength of the headset menu, full by default), `superResolution` (PICO headsets: the compositor super resolution of the video, `ngsr` (default), `gsr` or `off`, applied at once), `colorMode`, `saturationPercent`,
 `audioDevice` (PC sound sent to the headset: empty for automatic, i.e. every hardware output a program plays on, which
 is a software mixer's final mix, else the default output; `off`; or output names, or parts of them, separated by `|`

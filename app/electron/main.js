@@ -142,8 +142,6 @@ function withDefaults(s) {
   s.library = library.normalize(s.library);
   delete s.engine.mode;
   delete s.engine.headsetApp;
-  // The foveated encoder used to shrink the picture itself, in place of edge compression; it now goes along with it.
-  if (s.game && !s.game.foveaStrength) s.game = Object.assign({}, s.game, { foveaStrength: "balanced" }, s.game.foveated ? { edgeCompression: true } : {});
   // Face tracking: older versions had a "send the face" switch next to the mode; the mode's Off does it now.
   if (s.lab && "faceTrackingSend" in s.lab) {
     s.lab = Object.assign({}, s.lab);

@@ -4,6 +4,11 @@ const fp = require("../src/config/fovea-preview");
 const { warpEncodeSize } = require("../src/service/engine");
 
 module.exports = [
+  ["the foveated encoder's sizes are the driver's (stream/tools/fovea_test.cpp)", () => {
+    assert.deepStrictEqual(fp.inset(2592, 30, 40), { low: 1040, inset: 944, width: 2000, height: 1040 });
+    assert.deepStrictEqual(fp.inset(3120, 30, 40), { low: 1248, inset: 1136, width: 2400, height: 1248 });
+    assert.strictEqual(fp.inset(1000, 80, 70), null, "nothing to gain");
+  }],
   ["the preview's warp is the driver's: a 1:1 zone, and the PC and headset mappings undo each other", () => {
     const sent = warpEncodeSize(2208, { edgePreset: "custom", edgeSize: 30, edgeQuality: 25 });
     const w = fp.warp(sent, 2208, 25);

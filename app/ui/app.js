@@ -358,7 +358,7 @@
     "game.resolution": "sd", "game.bitrate.smooth": 20, "game.bitrate.sd": 60, "game.bitrate.hd": 100, "game.bitrate.ultra": 150,
     "game.bitrate.uhd": 150, "game.bitrate.uhdplus": 150, "game.adaptiveBitrate": true, "game.frameSync": true, "game.spaceWarp": false, "game.videoBuffer": "1", "game.codec": "hevc", "game.tenBit": true,
     "game.sharpenRate": 0, "game.edgeCompression": false, "game.foveated": false, "game.saturation": 140,
-    "game.foveaStrength": "balanced", "game.foveaZone": 20, "game.foveaShow": false,
+    "game.foveaZone": 30, "game.foveaOutside": 40, "game.foveaShow": false,
     "game.edgePreset": "recommended", "game.edgeSize": 65, "game.edgeQuality": 15,
     "game.colorMode": "default", "game.superResolutionMode": "ngsr", "engine.refreshRate": 90,
   };
@@ -447,6 +447,19 @@
     const update = (v) => { values = Object.assign({}, values, v); if (!frame) frame = requestAnimationFrame(draw); };
     update({});
     return { row: row(t("app.fovea.preview"), t("app.fovea.preview.desc"), wrap, { stack: true }), update };
+  }
+
+  // The foveated encoder: what is sent, its two sliders and the ring that shows the sharp part.
+  const gazeSize = (render) => window.NewLinkFoveaPreview.inset(render, Number(get("game.foveaZone")) || 30, Number(get("game.foveaOutside")) || 40) ||
+    { width: render, height: render };
+  function gazeRows() {
+    const render = RENDER_WIDTH[get("game.resolution")] || RENDER_WIDTH.hd, sent = gazeSize(render);
+    return [
+      row(t("app.fovea.sent"), t("app.fovea.sent.desc", { render }), el("span", "value-out", sent.width + " × " + sent.height + " px")),
+      slider("game.foveaZone", 15, 60, 5, (v) => v + " %", t("app.streaming.foveaZone"), t("app.streaming.foveaZone.desc"), { fallback: 30, rerender: true }),
+      slider("game.foveaOutside", 20, 70, 5, (v) => v + " %", t("app.streaming.foveaOutside"), t("app.streaming.foveaOutside.desc"), { fallback: 40, rerender: true }),
+      toggle("game.foveaShow", t("app.streaming.foveaShow"), t("app.streaming.foveaShow.desc")),
+    ];
   }
 
   function foveaRows() {
@@ -553,15 +566,12 @@
         r.querySelector("input").checked = get("game.tenBit") !== false;
         return r;
       })(),
-      // Edge compression sends the picture's rim smaller, with presets or sliders (foveaRows); the foveated encoder spends
-      // the bitrate where the eyes look (headsets with eye tracking). They add up.
-      needs("edgeWarp", t("app.streaming.edges"), toggle("game.edgeCompression", t("app.streaming.edges"), t("app.streaming.edges.desc"))),
-      ...(get("game.edgeCompression") ? foveaRows() : []),
+      // Both send part of the picture smaller: edge compression its rim (foveaRows), the foveated encoder all that the
+      // eyes do not look at (headsets with eye tracking), in place of edge compression.
       needs("eyeGaze", t("app.streaming.foveated"), toggle("game.foveated", t("app.streaming.foveated"), t("app.streaming.foveated.desc"))),
-      !get("game.foveated") ? null : row(t("app.streaming.foveaStrength"), t("app.streaming.foveaStrength.desc"),
-        segmented("game.foveaStrength", ["light", "balanced", "strong"].map((v) => ({ v, label: t("app.fovea." + v) })), undefined, get("game.foveaStrength") || "balanced")),
-      !get("game.foveated") ? null : slider("game.foveaZone", 10, 60, 5, (v) => v + " %", t("app.streaming.foveaZone"), t("app.streaming.foveaZone.desc"), { fallback: 20 }),
-      !get("game.foveated") ? null : toggle("game.foveaShow", t("app.streaming.foveaShow"), t("app.streaming.foveaShow.desc")),
+      ...(get("game.foveated") ? gazeRows() : [
+        needs("edgeWarp", t("app.streaming.edges"), toggle("game.edgeCompression", t("app.streaming.edges"), t("app.streaming.edges.desc"))),
+        ...(get("game.edgeCompression") ? foveaRows() : [])]),
     ];
     const streamLeft = left.length;
     // PICO's compositor super resolution (headset app 0.1.49+): NGSR, GSR or off, each with what it brings and costs.
@@ -1277,8 +1287,10 @@
     if (q) return t("app.perf.step.quality", { size: q[1] });
     return t("app.perf.step.start");
   }
-  // The size sent per eye for a render width, with the edge compression as it is set now.
+  // The size sent per eye for a render width, with the edge compression or the foveated encoder as set now (as the
+  // square of as many pixels, which is what the analysis measures).
   function perfEncodeSize(width) {
+    if (get("game.foveated")) { const s = gazeSize(width); return Math.round(Math.sqrt(s.width * s.height)); }
     if (!get("game.edgeCompression")) return width;
     return sentSize(width, zoneValues());
   }

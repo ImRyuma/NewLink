@@ -136,12 +136,12 @@ module.exports = [
     const d = await collect({ run: ps(Object.assign({}, base, { cpu: [{ name: "Ryzen 9" }], ramGb: 32, battery: { percent: 40, onMains: false },
       powerPlan: "Balanced" })), processes: new Set(["virtualdesktop.streamer.exe"]),
       steamvr: { installed: true }, streamSettings: { eyeSize: "2208", encodeSize: "1632", warpEdgePercent: "25", codec: "hevc",
-        bitrateKbps: "75000", foveaGaze: "6" }, steamvrInfo: { version: "2.19.5", build: "1", drivers: { newlink: true, vrlink: true } } });
+        bitrateKbps: "75000", foveaGaze: "1", foveaZone: "30", foveaOutside: "40" }, steamvrInfo: { version: "2.19.5", build: "1", drivers: { newlink: true, vrlink: true } } });
     const found = checks(d);
     assert.ok(found.some((f) => f.id === "onBattery" && f.level === "warn" && f.vars.percent === 40));
     assert.deepStrictEqual(found.find((f) => f.id === "sw:otherStreamer").vars, { names: "virtualdesktop.streamer.exe" });
     const lines = summary(d, { app: { version: "1.0" } }).join("\n");
-    assert.ok(lines.includes("encode 1632 px (borders 25 %), foveated (6 steps)") && lines.includes("150 Mb/s adaptive"));
+    assert.ok(lines.includes("foveated (30 % sharp, the rest at 40 %)") && lines.includes("150 Mb/s adaptive"));
     assert.ok(lines.includes("ON BATTERY (40 %)") && lines.includes("other drivers on: vrlink"));
     const text = report(d, found, { app: { version: "1.0" }, en: { "app.diag.net.public": "The network \"{name}\" is Public" } });
     assert.ok(!text.includes("Freebox") && text.includes("<network>"));

@@ -309,7 +309,7 @@ function applyEngine(on, o = {}) {
 }
 
 // Settings the NewLink driver reads when SteamVR starts.
-const NEWLINK_KEYS = ["game.resolution", "game.bitrate", "game.adaptiveBitrate", "game.frameSync", "game.spaceWarp", "game.videoBuffer", "game.foveated", "game.foveaStrength", "game.foveaZone", "game.foveaShow", "game.edgePreset", "game.edgeSize", "game.edgeQuality", "game.codec", "game.tenBit", "game.sharpenRate",
+const NEWLINK_KEYS = ["game.resolution", "game.bitrate", "game.adaptiveBitrate", "game.frameSync", "game.spaceWarp", "game.videoBuffer", "game.foveated", "game.foveaZone", "game.foveaOutside", "game.foveaShow", "game.edgePreset", "game.edgeSize", "game.edgeQuality", "game.codec", "game.tenBit", "game.sharpenRate",
   "game.edgeCompression", "game.colorMode", "game.saturation", "game.superResolutionMode", "audio.headsetVolume", "audio.micVolume", "audio.micDenoise",
   "audio.micEnabled", "audio.micBoostFix", "audio.source", "game.handTracking", "game.handSmoothing", "game.handSeparateRing", "game.handFastMotion", "game.handWideMotion",
   "game.controllerPrediction", "game.controllerSkeleton", "game.controllerFingers", "lab.faceTrackingMode", "lab.bodyTracking", "bodyPoints"];
@@ -336,11 +336,10 @@ const EDGE_PRESETS = {
   light: { size: 45, quality: 15 },
   sharp: { size: 80, quality: 25 },
 };
-// The foveated encoder: quantizer steps finer where the eyes look, and coarser far from there. The picture keeps its
-// shape, so it adds to edge compression. NVENC on a moving detailed view at the same bitrate: 6 steps gave 3 dB more
-// where one looks, 1.7 with a gaze 3 degrees off as on a PICO 4 Pro, for 1 less far away; 10 steps hardly more, for 2.5.
-const FOVEA_STRENGTH = { light: 4, balanced: 6, strong: 8 };
-const FOVEA_ZONE = { def: 20, min: 10, max: 60 };   // how wide the best quality is around the gaze, percent of the picture
+// The foveated encoder (stream/src/fovea.h): the width of the disc kept at full resolution where one looks, and the
+// resolution of the rest, percent of the view's. A 2592 px render at 30 and 40 % is sent as 2000 x 1040 px.
+const FOVEA_ZONE = { def: 30, min: 15, max: 60 };
+const FOVEA_OUTSIDE = { def: 40, min: 20, max: 70 };
 // The largest encoded size: what a PICO 4 Pro decodes for both eyes at 90 Hz (about 8 ms a frame at 2208 px, measured
 // 2026-12-01) and an RTX 4070 laptop GPU encodes in time (at 2592 px it fell to 63-79 pictures a second).
 const ENCODE_MAX = 2208;
@@ -363,15 +362,17 @@ function newlinkStreamSettings(game = {}, widths = {}) {
   const rate = Number(game.sharpenRate);
   const out = {
     eyeSize,
-    encodeSize: game.edgeCompression ? warpEncodeSize(eyeSize, game) : 0,
+    // With the foveated encoder too: a headset app too old for it gets edge compression.
+    encodeSize: game.edgeCompression || game.foveated ? warpEncodeSize(eyeSize, game) : 0,
     bitrateKbps: Math.round(mbps * 1000 / 2),
     adaptiveBitrate: game.adaptiveBitrate === false ? 0 : 1,   // up to bitrateKbps, on unless turned off, applied at once
     // SteamVR's vsync follows the headset's frames while the game keeps up; on unless turned off, applied at once.
     frameSync: game.frameSync === false ? 0 : 1,
     spaceWarp: game.spaceWarp ? 1 : 0,   // half of the frames made by the headset, experimental, applied at once
     videoBuffer: [2, 3].includes(Number(game.videoBuffer)) ? Number(game.videoBuffer) : 1,   // pictures, applied at once
-    foveaGaze: game.foveated ? FOVEA_STRENGTH[game.foveaStrength] || FOVEA_STRENGTH.balanced : 0,   // applied at once
-    foveaSize: pctIn(game.foveaZone, FOVEA_ZONE),   // applied at once
+    foveaGaze: game.foveated ? 1 : 0,   // the foveated encoder and its two sizes, applied at once
+    foveaZone: pctIn(game.foveaZone, FOVEA_ZONE),
+    foveaOutside: pctIn(game.foveaOutside, FOVEA_OUTSIDE),
     foveaShow: game.foveated && game.foveaShow ? 1 : 0,   // a ring around the zone in the picture, applied at once
     codec: game.codec === "avc" ? "h264" : "hevc",
     // HEVC Main10: smoother gradients in dark scenes at the same cost; on unless turned off, 8-bit if the GPU refuses.
@@ -493,14 +494,14 @@ function setStreamStopped(stopped, file = streamStopFile()) {
 // bitrate, the encoded size and sharp zone (so the streaming presets), volumes, microphone output, hands, face and body
 // tracking. The others (render resolution, codec, 10-bit, refresh rate) need SteamVR to restart.
 const LIVE_KEYS = ["game.colorMode", "game.saturation", "game.superResolutionMode", "game.adaptiveBitrate", "game.frameSync", "game.spaceWarp", "game.videoBuffer", "game.sharpenRate",
-  "game.bitrate", "game.foveated", "game.edgeCompression", "game.foveaStrength", "game.foveaZone", "game.foveaShow", "game.edgePreset", "game.edgeSize", "game.edgeQuality",
+  "game.bitrate", "game.foveated", "game.edgeCompression", "game.foveaZone", "game.foveaOutside", "game.foveaShow", "game.edgePreset", "game.edgeSize", "game.edgeQuality",
   "audio.headsetVolume", "audio.micVolume", "audio.micDenoise", "audio.micEnabled", "audio.micBoostFix", "audio.source", "game.handTracking", "game.handSmoothing",
   "game.handSeparateRing", "game.controllerPrediction", "game.handFastMotion", "game.handWideMotion", "game.controllerFingers", "lab.faceTrackingMode", "lab.bodyTracking", "bodyPoints", "engine.micAuto", "engine.micDevice"];
 // The same in the driver's own names: the values written to the live file (writeStreamLive). A change to any other
 // driver value waits for SteamVR to restart.
 const LIVE_DRIVER_KEYS = ["colorMode", "saturationPercent", "superResolution", "sharpenPercent", "headsetVolume", "micVolume",
   "micNoiseSuppression", "micEnabled", "micBoostCompensation", "audioSource", "handTracking", "handSmoothing", "handSeparateRing", "controllerPrediction", "handFastMotion", "handWideMotion", "controllerFingers", "adaptiveBitrate",
-  "foveaGaze", "foveaSize", "foveaShow", "bitrateKbps", "encodeSize", "warpEdgePercent", "faceTracking", "bodyTrackers", "micDevice", "frameSync", "spaceWarp", "videoBuffer"];
+  "foveaGaze", "foveaZone", "foveaOutside", "foveaShow", "bitrateKbps", "encodeSize", "warpEdgePercent", "faceTracking", "bodyTrackers", "micDevice", "frameSync", "spaceWarp", "videoBuffer"];
 
 /**
  * Hands the stream settings to the running NewLink driver: SteamVR rewrites its own settings file when it exits, so

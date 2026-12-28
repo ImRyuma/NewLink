@@ -140,5 +140,18 @@
     return out;
   }
 
-  return { warp, fit, align, scale, mips, simulate };
+  /**
+   * The foveated encoder's picture (stream/src/fovea.h Fovea::Make): the view of `full` px made small, `low` px square,
+   * and beside it the inset, what one looks at pixel for pixel. zone, outside: percent of the view. null: nothing to gain.
+   */
+  function inset(full, zone, outside) {
+    const up16 = (v) => Math.ceil(Math.floor(v) / 16) * 16;
+    const low = up16(full * outside / 100), pixels = (n) => (low + 16 + n) * Math.max(low, n);
+    let size = up16(Math.floor(full * zone / 100) * 6 / 5);
+    while (size > 0 && pixels(size) > 2208 * 2208) size -= 16;
+    if (size <= 0 || low >= full || size >= full || pixels(size) >= full * full) return null;
+    return { low, inset: size, width: low + 16 + size, height: Math.max(low, size) };
+  }
+
+  return { inset, warp, fit, align, scale, mips, simulate };
 });

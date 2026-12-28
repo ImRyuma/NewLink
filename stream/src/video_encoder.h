@@ -71,19 +71,14 @@ inline void BuildZoneQpMap(const EncoderConfig& c, const float zone[4], int bloc
     }
 }
 
-// The outline of BuildZoneQpMap's best quality, as dots to paint on a picture of size x size pixels. Returns how many
-// of them are in the picture.
-constexpr int kZoneDots = 48;
-inline int ZoneDots(const float zone[4], int size, D3D11_RECT out[kZoneDots]) {
-  const long r = std::max(2, size / 500);
-  int n = 0;
-  for (int i = 0; i < kZoneDots; ++i) {
-    const float a = 6.2831853f * i / kZoneDots;
-    const long x = std::lround(((zone[0] + zone[2]) + (zone[2] - zone[0]) * std::cos(a)) / 2 * size);
-    const long y = std::lround(((zone[1] + zone[3]) + (zone[3] - zone[1]) * std::sin(a)) / 2 * size);
-    if (x >= r && y >= r && x + r <= size && y + r <= size) out[n++] = {x - r, y - r, x + r, y + r};
+// A dotted circle, as squares of 2 * dot px to paint on a picture.
+constexpr int kRingDots = 48;
+inline void RingDots(int cx, int cy, float radius, int dot, D3D11_RECT out[kRingDots]) {
+  for (int i = 0; i < kRingDots; ++i) {
+    const float a = 6.2831853f * i / kRingDots;
+    const long x = cx + std::lround(radius * std::cos(a)), y = cy + std::lround(radius * std::sin(a));
+    out[i] = {x - dot, y - dot, x + dot, y + dot};
   }
-  return n;
 }
 
 }  // namespace newlink
