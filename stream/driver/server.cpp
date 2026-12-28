@@ -2,6 +2,7 @@
 
 #include "../src/encoder_d3d12.h"
 #include "../src/encoder_nvenc.h"
+#include "../src/frame_report.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -1045,6 +1046,7 @@ void StreamServer::OnAppMessage(uint8_t type, const uint8_t* d, size_t n) {
       }
       h.timestamp_ns = t.time;
       head_ = h;
+      h.arrived_ns = FramePacer::Now();
       history_[history_pos_++ % history_.size()] = h;
       for (int s = 0; s < 2; s++) {
         const nlp::ControllerState& c = t.hand[s];
@@ -1719,6 +1721,36 @@ void StreamServer::MaybeSnapshot() {
   Log("snapshot written to " + out);
 }
 
+// The headset sample closest to a pose SteamVR rendered at: its place in history_. Under track_mu_.
+size_t StreamServer::Nearest(const TrackedPose& pose, float* best) const {
+  size_t at = 0;
+  *best = 1e9f;
+  for (size_t k = 0; k < history_.size(); k++) {
+    const TrackedPose& h = history_[k];
+    if (!h.timestamp_ns) continue;
+    // q and -q are the same rotation, and SteamVR's matrix gives back the sign with w >= 0 while the headset's may
+    // be either: compare up to the sign. Comparing the raw components picked a wrong sample whenever the head faced
+    // the direction where w changes sign, and the picture was then shown tens of degrees off (the "jumps").
+    float d = 0, dq_same = 0, dq_flip = 0;
+    for (int i = 0; i < 3; i++) d += std::fabs(h.p[i] - pose.p[i]);
+    for (int i = 0; i < 4; i++) {
+      dq_same += std::fabs(h.q[i] - pose.q[i]);
+      dq_flip += std::fabs(h.q[i] + pose.q[i]);
+    }
+    d += std::min(dq_same, dq_flip);
+    if (d < *best) { *best = d; at = k; }
+  }
+  return at;
+}
+
+bool StreamServer::PoseHeld(const TrackedPose& pose, int64_t ns) const {
+  std::lock_guard<std::mutex> l(track_mu_);
+  float best;
+  const size_t n = history_.size(), at = Nearest(pose, &best);
+  return PoseHeldFor(n, (at + n - history_pos_ % n) % n, FramePacer::Now(), ns,
+                     [&](size_t i) -> const TrackedPose& { return history_[(history_pos_ + i) % n]; });
+}
+
 bool StreamServer::SubmitFrame(const FrameLayer* layers, int count, const TrackedPose& render_pose) {
   if (!streaming() || !device_ || count <= 0) return false;
   {
@@ -1753,20 +1785,8 @@ bool StreamServer::SubmitFrame(const FrameLayer* layers, int count, const Tracke
   {
     std::lock_guard<std::mutex> l(track_mu_);
     float best = 1e9f;
-    for (auto& h : history_) {
-      if (!h.timestamp_ns) continue;
-      // q and -q are the same rotation, and SteamVR's matrix gives back the sign with w >= 0 while the headset's may
-      // be either: compare up to the sign. Comparing the raw components picked a wrong sample whenever the head faced
-      // the direction where w changes sign, and the picture was then shown tens of degrees off (the "jumps").
-      float d = 0, dq_same = 0, dq_flip = 0;
-      for (int i = 0; i < 3; i++) d += std::fabs(h.p[i] - render_pose.p[i]);
-      for (int i = 0; i < 4; i++) {
-        dq_same += std::fabs(h.q[i] - render_pose.q[i]);
-        dq_flip += std::fabs(h.q[i] + render_pose.q[i]);
-      }
-      d += std::min(dq_same, dq_flip);
-      if (d < best) { best = d; match = h; }
-    }
+    const size_t at = Nearest(render_pose, &best);
+    if (history_[at].timestamp_ns) match = history_[at];
     // How far SteamVR's render pose is from the nearest headset sample (0 when it renders at a sample, as it should).
     match_sum_ += best;
     match_max_ = std::max(match_max_, best);

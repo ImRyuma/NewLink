@@ -631,10 +631,8 @@ class Hmd : public ITrackedDeviceServerDriver, public IVRDisplayComponent, publi
       layer_count_ = 0;
     }
     if (count == 0) return;
-    const TrackedPose head = s_->head();
     const float at[7] = {pose.q[0], pose.q[1], pose.q[2], pose.q[3], pose.p[0], pose.p[1], pose.p[2]};
-    const float now[7] = {head.q[0], head.q[1], head.q[2], head.q[3], head.p[0], head.p[1], head.p[2]};
-    const bool new_picture = game_pictures_.IsNew(at, layers[0].tex[0], now);
+    const bool new_picture = game_pictures_.IsNew(at, layers[0].tex[0], [&] { return s_->PoseHeld(pose, s_->frame_period_ns()); });
     if (new_picture) pictures_++;
     new_picture_ = new_picture;
     const newlink::Presented not_sent = s_->streaming() ? newlink::Presented::kLost : newlink::Presented::kNoHeadset;

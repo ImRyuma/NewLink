@@ -110,6 +110,7 @@ struct TrackedPose {
   float p[3] = {0, 0, 0};
   float lin_vel[3] = {0, 0, 0}, ang_vel[3] = {0, 0, 0};
   int64_t timestamp_ns = 0;  // headset clock
+  int64_t arrived_ns = 0;    // FramePacer::Now(), in history_ only
 };
 
 struct ControllerInput {
@@ -189,6 +190,8 @@ class StreamServer {
   // The SteamVR vsync follows the headset's frames (frameSync, changed live).
   bool frame_sync() const { return frame_sync_; }
   FramePacer& pacer() { return pacer_; }
+  // Whether the headset sample `pose` was rendered at stayed the latest one for `ns` or more.
+  bool PoseHeld(const TrackedPose& pose, int64_t ns) const;
   int64_t frame_period_ns() const { return frame_period_ns_.load(); }
 
  private:
@@ -286,6 +289,7 @@ class StreamServer {
   int64_t fovea_step_ms_ = 0;   // last glide step
   void FoveaFor(const TrackedPose& render, uint8_t out[2][2], bool* moved);
   size_t history_pos_ = 0;
+  size_t Nearest(const TrackedPose& pose, float* best) const;
 
   // GPU and encoding.
   Microsoft::WRL::ComPtr<ID3D11Device> device_;
