@@ -1104,11 +1104,11 @@ void StreamServer::OnAppMessage(uint8_t type, const uint8_t* d, size_t n) {
       int hs = 0;
       if (i.flags & nlp::kInfoSharpenOnPc) {
         const int chosen = (i.flags >> nlp::kInfoSharpenShift) & 0xFF;
-        hs = chosen ? std::min(100, chosen - 1) : 100;
+        hs = chosen ? std::min(100, chosen - 1) : kSharpenAuto;
       }
       if (hs != headset_sharpen_pct_.exchange(hs) && s_.sharpen_pct <= 0)
         Log(i.flags & nlp::kInfoSharpenOnPc
-                ? "headset enhances the video itself: sharpened " + std::to_string(hs) + "% before encoding"
+                ? "headset enhances the video itself: sharpened " + std::to_string(SharpenPct()) + "% before encoding"
                 : std::string("headset sharpens the video itself: no sharpening before encoding"));
       char b[220];
       std::snprintf(b, sizeof b, "headset app: %.32s, %.0f Hz, recommended %ux%u, IPD %.1f mm, FOV %.3f %.3f %.3f %.3f rad",

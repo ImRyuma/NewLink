@@ -30,7 +30,7 @@ struct PanelModel {
   // The SteamVR menu's settings, kept on the headset (main.cpp, MenuSettings). -1: what the PC asks for.
   int sharpen = -1;              // percent
   int pc_sharpen = 100;          // the PC's choice, shown next to "Auto"
-  bool sharpen_by_runtime = false;   // PICO's super resolution sharpens instead (ours stays off)
+  bool sharpen_by_runtime = false;   // the headset's own filter sharpens instead (ours stays off)
   int color = -1;                // nl_protocol.h ColorMode: 0 natural, 1 vivid, 2 saturated
   int pc_color = 0;
   int volume = 100;              // the PC's sound on the headset, percent

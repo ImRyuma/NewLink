@@ -76,7 +76,7 @@ const Strings kEn = {
     "Esc", "Enter", "Shift", "Caps",
     "Picture and sound", "Post-Sharpening", "Colours", "PC sound", "Microphone", "Auto", "Off", "Low", "Medium", "High",
     "Max", "Natural", "Vivid", "Saturated", "On", "Muted",
-    "The headset's super resolution sharpens the picture.", "The PC does not use it.",
+    "The headset already does it.", "The PC does not use it.",
     "Kept on this headset. Auto follows the settings of NewLink on the PC.",
     "Local dimming", "Deeper blacks; may glow around bright objects.",
     "Open the Library", "Library",
@@ -145,7 +145,7 @@ const Strings kFr = {
     "Échap", "Entrée", "Maj", "Verr. Maj",
     "Image et son", "Post-Sharpening", "Couleurs", "Son du PC", "Micro", "Auto", "Aucune", "Faible", "Moyenne", "Forte",
     "Max", "Naturelles", "Vives", "Saturées", "Activé", "Coupé",
-    "La super résolution du casque rend déjà l'image nette.", "Le PC ne l'utilise pas.",
+    "Le casque s'en charge déjà.", "Le PC ne l'utilise pas.",
     "Gardé sur ce casque. Auto suit les réglages de NewLink sur le PC.",
     "Local dimming", "Noirs plus profonds ; léger halo autour des objets clairs.",
     "Ouvrir la Bibliothèque", "Bibliothèque",
@@ -869,7 +869,7 @@ void Panel::PaintGameMenu() {
       PanelAction a{PanelAction::kSharpen, {}};
       a.value = levels[i];
       acts.push_back(a);
-      if (levels[i] == m.sharpen) sel = i;
+      if (levels[i] == (m.sharpen_by_runtime ? 0 : m.sharpen)) sel = i;
     }
     Choices(cx, int(y + pad), cw, ch, labels, sel, acts, !m.sharpen_by_runtime);
     y += step;
