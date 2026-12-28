@@ -14,10 +14,11 @@ const { checkForUpdate } = require(path.join(ROOT, "src", "update", "update.js")
 const { identify, bestName } = require(path.join(ROOT, "src", "device", "models.js"));
 const vrcft = require(path.join(ROOT, "src", "service", "vrcft.js"));
 const vrcftView = () => vrcft.status({ root: ROOT, appData: app.getPath("appData") });
-const { startSteamVR, startSteamVRUnattended, waitForSteamVR, steamThinksSteamVRRuns, steamGameRunning, shutdownSteam, vrStartup, regValue } = require(path.join(ROOT, "src", "service", "steamvr.js"));
+const { startSteamVR, startSteamVRUnattended, waitForSteamVR, steamStaysStuck, steamGameRunning, shutdownSteam, vrStartup, regValue } = require(path.join(ROOT, "src", "service", "steamvr.js"));
 const library = require(path.join(ROOT, "src", "service", "library.js"));
 const diagnostics = require(path.join(ROOT, "src", "service", "diagnostics.js"));
 const steamvrLaunchMode = () => (settings.steamvr && settings.steamvr.launchMode === "direct" ? "direct" : "steam");
+let steamvrClosedAt = 0;   // when SteamVR was last seen closing
 /**
  * Starts SteamVR the way the settings say (src/service/steamvr.js). Through Steam, a Steam that still believes SteamVR
  * runs would ignore the request: say so ("steam-stuck") so the page can restart Steam (opts.restartSteam), by itself
@@ -34,10 +35,9 @@ async function launchSteamVRNow(opts = {}) {
       sessionLog(Object.assign({ kind: "steam-restart" }, r));
       if (!r.ok) return { ok: false, reason: r.reason };
     } else {
-      // Steam can take a moment to clear its flag after SteamVR closes: only a lasting flag means it is stuck.
-      let stuck = steamThinksSteamVRRuns();
-      for (let i = 0; stuck && i < 6; i++) { await new Promise((r) => setTimeout(r, 500)); stuck = steamThinksSteamVRRuns(); }
-      if (stuck) {
+      // Steam can take a moment to clear its flag after SteamVR closes: only a lasting flag means it is stuck. Just after,
+      // 4 s were not enough for a tester's Steam, and restarting it takes about 17.
+      if (await steamStaysStuck(Date.now() - steamvrClosedAt < 60000 ? 15000 : 3000)) {
         const gameRunning = steamGameRunning();
         sessionLog({ kind: "steam-stuck", gameRunning });
         return { ok: false, reason: "steam-stuck", gameRunning };
@@ -752,6 +752,7 @@ async function superviseService() {
   const vrWas = service.steamvrRunning;
   service.steamvrRunning = p.has("vrserver.exe");
   if (!vrWas && service.steamvrRunning && steamvrBackBy !== Infinity) steamvrBackBy = 0;   // it is back
+  if (vrWas && !service.steamvrRunning) steamvrClosedAt = Date.now();
   const loggerWas = service.loggerRunning;
   service.loggerRunning = loggerProcessIn(p);
   if (loggerWas !== service.loggerRunning) sendToWindow("newlink:logger", loggerState());
@@ -919,6 +920,7 @@ async function stopSteamVR() {
   }
   sessionLog({ kind: "steamvr-stop", via: graceful ? "driver" : "taskkill" });
   service.steamvrRunning = false;
+  steamvrClosedAt = Date.now();
 }
 
 /** Closes SteamVR and starts it again; the headset must be connected. */

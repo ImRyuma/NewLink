@@ -32,6 +32,16 @@ module.exports = [
     assert.strictEqual(steamThinksSteamVRRuns(() => { throw new Error("missing key"); }, true), false);
     assert.strictEqual(steamThinksSteamVRRuns(reg("0x1"), false), false, "Steam closed: the flag is a leftover");
   }],
+  ["gives Steam time to notice that SteamVR closed", async () => {
+    const { steamStaysStuck } = require("../src/service/steamvr");
+    let clock = 0;
+    const o = (until) => ({ stuck: () => clock < until, sleep: async (ms) => { clock += ms; } });
+    assert.strictEqual(await steamStaysStuck(15000, o(6000)), false, "a slow Steam is not stuck");
+    assert.strictEqual(clock, 6000, "and is not waited for longer than it takes");
+    clock = 0;
+    assert.strictEqual(await steamStaysStuck(3000, o(Infinity)), true);
+    assert.strictEqual(clock, 3000);
+  }],
   ["from the headset, starts SteamVR through Steam and checks it comes up", async () => {
     const { startSteamVRUnattended } = require("../src/service/steamvr");
     const opened = [];
