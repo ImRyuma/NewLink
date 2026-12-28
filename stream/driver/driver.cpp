@@ -29,6 +29,7 @@
 #include <thread>
 #include <vector>
 
+#include "chaperone.h"
 #include "hand_pose.h"
 #include "server.h"
 
@@ -190,6 +191,28 @@ void WriteDriverStatus(bool active) {
   WriteKeyValues(NewLinkDir() + "driver-status.txt", {{"active", active ? "1" : "0"},
                                                       {"pid", std::to_string(GetCurrentProcessId())},
                                                       {"at", std::to_string(static_cast<long long>(std::time(nullptr)))}});
+}
+
+std::string ReadTextFile(const std::wstring& path) {
+  std::string text;
+  FILE* f = _wfopen(path.c_str(), L"rb");
+  if (!f) return text;
+  char buf[4096];
+  for (size_t n; (n = std::fread(buf, 1, sizeof buf, f)) > 0;) text.append(buf, n);
+  std::fclose(f);
+  return text;
+}
+
+// Whether SteamVR already has a room for this universe (chaperone_info.vrchap in its configuration folder).
+bool RoomIsSetUp(uint64_t universe) {
+  wchar_t local[MAX_PATH] = L"";
+  const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH);
+  if (!n || n >= MAX_PATH) return false;
+  const std::string paths = ReadTextFile(std::wstring(local) + L"\\openvr\\openvrpaths.vrpath");   // UTF-8
+  std::wstring wide(paths.size(), L'\0');
+  wide.resize(size_t(MultiByteToWideChar(CP_UTF8, 0, paths.data(), int(paths.size()), wide.data(), int(wide.size()))));
+  const std::wstring dir = newlink::SteamVrConfigDir(wide);
+  return !dir.empty() && newlink::HasUniverse(ReadTextFile(dir + L"\\chaperone_info.vrchap"), universe);
 }
 
 // Status icons in SteamVR's window: NewLink's own drawings (resources/icons, made by stream/tools/make_icons.py), one
@@ -425,7 +448,14 @@ class Hmd : public ITrackedDeviceServerDriver, public IVRDisplayComponent, publi
     // Tracking universe: without one SteamVR has no chaperone working set, so tools that move the play space
     // (OVR Advanced Settings' space drag and turn, calibrators) fail to commit. Default 12, the universe the PICO
     // Connect driver keeps its room in: both track from the headset's own floor origin.
-    VRProperties()->SetUint64Property(c, Prop_CurrentUniverseId_Uint64, uint64_t(std::max(1, SettingInt("universeId", 12))));
+    const uint64_t universe = uint64_t(std::max(1, SettingInt("universeId", 12)));
+    // A PC that never had a room for it (no PICO Connect, no Room Setup) gets one from here for this session, else
+    // SteamVR opens Room Setup. A room the user has is left as it is, and so is SteamVR's file.
+    if (!RoomIsSetUp(universe)) {
+      VRProperties()->SetStringProperty(c, Prop_DriverProvidedChaperoneJson_String, newlink::StandingRoom(universe).c_str());
+      Log("no room in SteamVR for universe " + std::to_string(universe) + ": standing room on the headset's floor given");
+    }
+    VRProperties()->SetUint64Property(c, Prop_CurrentUniverseId_Uint64, universe);
     // The compositor must use the GPU our textures live on.
     if (ID3D11Device* d = s_->device()) {
       ComPtr<IDXGIDevice> dx;
