@@ -57,7 +57,28 @@ static void RoundTrip(bool left, const FingerCurl& curl, const char* what) {
   Check(pos < 1e-4f && rot < 1e-5f, label);
 }
 
+// The controller put down for its hand: it comes back when used or moved, not when the hand is only lost from view.
+static void PutDown() {
+  const float table[3] = {0.4f, 0.7f, -0.3f}, wobble[3] = {0.41f, 0.7f, -0.3f}, lifted[3] = {0.4f, 0.75f, -0.3f};
+  PutDownController c;
+  c.Update(true, table, false);
+  Check(!c.down, "a controller in use is not put down");
+  c.Put(true, table);
+  c.Update(true, wobble, false);
+  c.Update(false, lifted, false);
+  Check(c.down, "hand lost, controller still or not tracked: stays put down");
+  c.Update(true, lifted, false);
+  Check(!c.down, "controller lifted: comes back");
+  c.Put(true, table);
+  c.Update(true, table, true);
+  Check(!c.down, "a button pressed: comes back");
+  c.Put(false, table);
+  c.Update(true, lifted, false);
+  Check(!c.down, "a controller that only now has a pose: comes back");
+}
+
 int main() {
+  PutDown();
   for (bool left : {false, true}) {
     RoundTrip(left, FingerCurl{}, "open");
     FingerCurl fist;
