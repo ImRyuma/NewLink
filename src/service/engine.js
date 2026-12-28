@@ -461,7 +461,7 @@ function newlinkTrackingSettings(settings = {}) {
   const lab = settings.lab || {}, points = settings.bodyPoints || {}, game = settings.game || {};
   const mode = Number(lab.faceTrackingMode);
   return {
-    handTracking: game.handTracking ? 1 : 0,   // controllers put down become the tracked hands
+    handTracking: game.handTracking === false ? 0 : 1,   // on unless turned off: controllers put down become the tracked hands
     handSmoothing: smoothing(game.handSmoothing),   // 0..100 %, applied at once
     handSeparateRing: game.handSeparateRing === false ? 0 : 1,   // on unless turned off, applied at once
     controllerPrediction: controllerPrediction(game.controllerPrediction),   // applied at once
