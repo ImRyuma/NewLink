@@ -7,6 +7,7 @@
 
 #include <android/log.h>
 #include <arpa/inet.h>
+#include <poll.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <sys/socket.h>
@@ -203,10 +204,26 @@ bool Net::Authenticate(int c, const char* ip) {
   return true;
 }
 
+// Messages the next one of their kind replaces, sent all the time: nothing is lost by leaving one out.
+static bool Replaceable(uint8_t type) {
+  switch (type) {
+    case nlp::kTracking: case nlp::kGaze: case nlp::kFace: case nlp::kBody: case nlp::kHands: case nlp::kMicrophone:
+    case nlp::kStats: return true;
+    default: return false;
+  }
+}
+
 bool Net::Send(uint8_t type, const void* data, size_t size) {
   std::lock_guard<std::mutex> g(send_mu_);
   int c = client_;
   if (c < 0) return false;
+  // The network stalls and the send buffer fills up: these wait for nothing, they are left out. Blocking here closed the
+  // stream after 200 ms (SO_SNDTIMEO), and held the render thread meanwhile. Linux calls a socket writable while a third
+  // of its buffer is free, so there is room for a whole message, and the others (keys, settings) keep that third.
+  if (Replaceable(type)) {
+    pollfd p{c, POLLOUT, 0};
+    if (poll(&p, 1, 0) == 0) return false;
+  }
   uint8_t head[5];
   head[0] = type;
   uint32_t n = uint32_t(size);
