@@ -96,7 +96,7 @@ enum Feature : uint64_t {
   kFeatColorSpaceFb = 1ull << 16,       // XR_FB_color_space: the compositor converts from the colour space we name
   kFeatBodyTrackingMeta = 1ull << 25,   // Meta's body tracking is usable: body joints without motion trackers (Quest)
   kFeatBodyTrackingInsideOut = 1ull << 26,   // with XR_META_body_tracking_fidelity: the cameras follow the upper body
-  kFeatSpaceWarp = 1ull << 30,          // XR_FB_space_warp, with a GPU that measures motion: takes kSpaceWarp
+  kFeatSpaceWarp = 1ull << 30,          // makes every other frame (its GPU measures motion): takes kSpaceWarp
   kFeatFastMotion = 1ull << 21,         // XR_META_hand_tracking_frequency_hint: "fast motion" hands
   kFeatWideMotion = 1ull << 22,         // XR_META_hand_tracking_wide_motion_mode(2): "wide motion" hands
   kFeatCapsense = 1ull << 24,           // fingers from the controllers' touch sensors (XR_EXT_hand_tracking_data_source)

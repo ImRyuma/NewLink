@@ -48,4 +48,8 @@ inline float MotionScale(long long picture_ns, long long frame_ns) {
   return picture_ns > frame_ns && frame_ns > 0 ? float(double(frame_ns) / double(picture_ns)) : 1.0f;
 }
 
+// The pictures NewLink makes itself: how much of one frame's motion to add when a picture is shown again for the
+// `repeats`-th time in a row (the PC sends one for two display frames). Never further than the next picture's place.
+inline float Ahead(int repeats) { return repeats <= 0 ? 0.0f : repeats == 1 ? 0.5f : 1.0f; }
+
 }  // namespace nlw
