@@ -131,6 +131,16 @@ struct Fov {
   float left = -1.3435f, right = 1.3435f, up = 1.3435f, down = -1.3435f;
 };
 
+// Strength of the PC's sharpening before encoding, in percent (0: off): the setting sharpenPercent, else what the
+// headset's menu chose. Its "Auto" (kInfoSharpenOnPc, PICO's super resolution) is full strength, but only when the
+// setting was never set: 0 there means off.
+constexpr int kSharpenAuto = -1;
+constexpr int SharpenOf(int setting, int headset) {
+  return setting > 0 ? setting : headset != kSharpenAuto ? headset : setting < 0 ? 100 : 0;
+}
+static_assert(SharpenOf(0, kSharpenAuto) == 0 && SharpenOf(-1, kSharpenAuto) == 100 && SharpenOf(50, kSharpenAuto) == 50 &&
+              SharpenOf(0, 70) == 70 && SharpenOf(-1, 0) == 0);
+
 class StreamServer {
  public:
   using LogFn = std::function<void(const std::string&)>;
@@ -387,11 +397,9 @@ class StreamServer {
   Microsoft::WRL::ComPtr<ID3D11Buffer> scale_cb_;
   void DrawPass(ID3D11PixelShader* ps, ID3D11Buffer* cb, ID3D11ShaderResourceView* src, ID3D11RenderTargetView* dst,
                 int w, int h);
-  // Strength of the PC's sharpening before encoding, in percent (0: off): the setting sharpenPercent, else full
-  // strength when the headset asks for it (kInfoSharpenOnPc, PICO's super resolution), or what its menu chose.
-  int SharpenPct() const { return s_.sharpen_pct > 0 ? s_.sharpen_pct : headset_sharpen_pct_.load(); }
+  int SharpenPct() const { return SharpenOf(s_.sharpen_pct, headset_sharpen_pct_); }
   bool PcSharpen() const { return SharpenPct() > 0; }
-  std::atomic<int> headset_sharpen_pct_{0};   // from HeadsetInfo: 0 when the headset sharpens the video itself
+  std::atomic<int> headset_sharpen_pct_{0};   // from HeadsetInfo, or kSharpenAuto; 0 when the headset sharpens the video itself
   Microsoft::WRL::ComPtr<ID3D11PixelShader> sharpen_ps_;
   Microsoft::WRL::ComPtr<ID3D11Buffer> sharpen_cb_;
   uint32_t frame_index_ = 0;
