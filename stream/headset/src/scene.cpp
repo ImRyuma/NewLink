@@ -175,6 +175,15 @@ XrVector3f Rot(const XrQuaternionf& q, const XrVector3f& v) {
   return {v.x + q.w * t.x + c.x, v.y + q.w * t.y + c.y, v.z + q.w * t.z + c.z};
 }
 
+// The pose that applies b, then a.
+XrPosef Mul(const XrPosef& a, const XrPosef& b) {
+  const XrQuaternionf &p = a.orientation, &q = b.orientation;
+  const XrVector3f t = Rot(p, b.position);
+  return {{p.w * q.x + p.x * q.w + p.y * q.z - p.z * q.y, p.w * q.y - p.x * q.z + p.y * q.w + p.z * q.x,
+           p.w * q.z + p.x * q.y - p.y * q.x + p.z * q.w, p.w * q.w - p.x * q.x - p.y * q.y - p.z * q.z},
+          {a.position.x + t.x, a.position.y + t.y, a.position.z + t.z}};
+}
+
 }  // namespace
 
 bool Scene::Init() {
@@ -278,8 +287,11 @@ bool Scene::LoadControllers(AAssetManager* assets, const char* profile) {
       std::memcpy(&nv, d, 4);
       std::memcpy(&ni, d + 4, 4);
     }
-    const size_t vbytes = size_t(nv) * 20;
-    if (size < 8 || nv > 65535 || size != 8 + vbytes + size_t(ni) * 2) {
+    const size_t vbytes = size_t(nv) * 20, parts = 8 + vbytes + size_t(ni) * 2;   // where the moving parts start
+    uint32_t nm = 0;
+    if (size >= parts + 4) std::memcpy(&nm, d + parts, 4);
+    static_assert(sizeof(Motion) == 80, "as headset_mesh writes it");
+    if (size < 8 || nv > 65535 || size != parts + 4 + size_t(nm) * sizeof(Motion)) {
       LOGE("controller model %s.bin unreadable", base.c_str());
       AAsset_close(a);
       return false;
@@ -304,6 +316,14 @@ bool Scene::LoadControllers(AAssetManager* assets, const char* profile) {
     glVertexAttribPointer(3, 4, GL_UNSIGNED_BYTE, GL_TRUE, 20, reinterpret_cast<void*>(16));
     glBindVertexArray(0);
     m.count = GLsizei(ni);
+    m.motions.resize(nm);
+    if (nm) std::memcpy(m.motions.data(), d + parts + 4, nm * sizeof(Motion));
+    for (const Motion& k : m.motions)
+      if (k.input >= kInputs || k.first > ni || k.count > ni - k.first) {
+        LOGE("controller model %s.bin: moving parts unreadable, drawn still", base.c_str());
+        m.motions.clear();
+        break;
+      }
     AAsset_close(a);
     // Shared by both sides when the same: loaded once.
     m.tex = LoadTexture(assets, base + ".tex", aniso_);
@@ -328,7 +348,8 @@ bool Scene::AttachMultisampled(GLuint texture, GLuint depth, int w, int h) {
   return glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
 }
 
-void Scene::DrawController(const XrPosef& eye, const XrFovf& fov, int side, const XrPosef& grip) {
+void Scene::DrawController(const XrPosef& eye, const XrFovf& fov, int side, const XrPosef& grip,
+                           const float (&input)[kInputs]) {
   const Mesh& m = mesh_[side];
   if (!m.count || !model_) return;
   const float tl = std::tan(fov.angleLeft), tr = std::tan(fov.angleRight), td = std::tan(fov.angleDown),
@@ -336,17 +357,39 @@ void Scene::DrawController(const XrPosef& eye, const XrFovf& fov, int side, cons
   glDisable(GL_BLEND);
   glEnable(GL_DEPTH_TEST);
   glUseProgram(model_);
-  const auto& q = grip.orientation;
   const auto& e = eye.orientation;
-  glUniform4f(glGetUniformLocation(model_, "mq"), q.x, q.y, q.z, q.w);
-  glUniform3f(glGetUniformLocation(model_, "mp"), grip.position.x, grip.position.y, grip.position.z);
   glUniform4f(glGetUniformLocation(model_, "eq"), -e.x, -e.y, -e.z, e.w);
   glUniform3f(glGetUniformLocation(model_, "ep"), eye.position.x, eye.position.y, eye.position.z);
   glUniform4f(glGetUniformLocation(model_, "proj"), 2 / (tr - tl), 2 / (tu - td), (tr + tl) / 2, (tu + td) / 2);
   glActiveTexture(GL_TEXTURE0);
   glBindTexture(GL_TEXTURE_2D, m.tex);   // the sampler is unit 0 by default
   glBindVertexArray(m.vao);
-  glDrawElements(GL_TRIANGLES, m.count, GL_UNSIGNED_SHORT, nullptr);
+  const GLint mq = glGetUniformLocation(model_, "mq"), mp = glGetUniformLocation(model_, "mp");
+  auto draw = [&](const XrPosef& p, uint32_t first, uint32_t count) {
+    glUniform4f(mq, p.orientation.x, p.orientation.y, p.orientation.z, p.orientation.w);
+    glUniform3f(mp, p.position.x, p.position.y, p.position.z);
+    glDrawElements(GL_TRIANGLES, GLsizei(count), GL_UNSIGNED_SHORT, reinterpret_cast<void*>(size_t(first) * 2));
+  };
+  draw(grip, 0, m.motions.empty() ? uint32_t(m.count) : m.motions[0].first);   // the still triangles come first
+  XrPosef part{{0, 0, 0, 1}, {0, 0, 0}};
+  for (size_t i = 0; i < m.motions.size(); i++) {
+    const Motion& k = m.motions[i];
+    const float v = std::clamp(input[k.input], 0.0f, 1.0f);
+    const XrQuaternionf &a = k.end[0].orientation, &b = k.end[1].orientation;
+    const float s = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w < 0 ? -v : v;   // the shorter way round
+    XrPosef move;
+    XrQuaternionf& q = move.orientation;
+    q = {a.x * (1 - v) + b.x * s, a.y * (1 - v) + b.y * s, a.z * (1 - v) + b.z * s, a.w * (1 - v) + b.w * s};
+    const float n = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
+    q = {q.x / n, q.y / n, q.z / n, q.w / n};
+    const XrVector3f o = Rot(q, k.pivot), &ta = k.end[0].position, &tb = k.end[1].position;
+    move.position = {k.pivot.x - o.x + ta.x * (1 - v) + tb.x * v, k.pivot.y - o.y + ta.y * (1 - v) + tb.y * v,
+                     k.pivot.z - o.z + ta.z * (1 - v) + tb.z * v};
+    part = Mul(move, part);
+    if (i + 1 < m.motions.size() && m.motions[i + 1].first == k.first) continue;   // the same part moves again
+    draw(Mul(grip, part), k.first, k.count);
+    part = {{0, 0, 0, 1}, {0, 0, 0}};
+  }
   glBindVertexArray(0);
   glBindTexture(GL_TEXTURE_2D, 0);
   glDisable(GL_DEPTH_TEST);

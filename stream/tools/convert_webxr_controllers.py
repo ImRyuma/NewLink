@@ -352,8 +352,8 @@ def pose_components(left, touch_to_device):
     }
 
 
-# --- Headset app meshes (stream/headset/assets/controllers): one still mesh per controller, in the OpenXR grip space
-# (x right, y up, -z ahead), drawn by the headset app at the grip pose (scene.cpp, DrawController), and its texture:
+# --- Headset app meshes (stream/headset/assets/controllers): one mesh per controller, in the OpenXR grip space
+# (x right, y up, -z ahead), drawn by the headset app at the grip pose (scene.cpp, DrawController) with its moving parts, and its texture:
 #   blender --background --factory-startup --python stream/tools/convert_webxr_controllers.py -- <webxr> --headset <dir>
 # Needs etc1tool (Android SDK platform-tools) for the textures.
 # PICO: placed exactly as the driver's render models (model_to_device, then GripToTouchPose undone with our_grip).
@@ -366,6 +366,26 @@ GLTF_FROM_BLENDER = Matrix(((1, 0, 0, 0), (0, 0, 1, 0), (0, -1, 0, 0), (0, 0, 0,
 POS_UNIT = 1e-4   # m per int16 step
 TEX_SIZE = 512    # texture height; one tile this wide per source image
 MIN_MIP = 4       # the smallest mip level's height (one ETC1 block)
+
+
+# The app's inputs (scene.h, Scene::Input) and the WebXR nodes they move, the innermost first: the stick tilts, then goes
+# down with its press.
+HEADSET_INPUTS = (("xr_standard_trigger_pressed_value", 0), ("xr_standard_squeeze_pressed_value", 1),
+                  ("x_button_pressed_value", 2), ("a_button_pressed_value", 2),
+                  ("y_button_pressed_value", 3), ("b_button_pressed_value", 3),
+                  ("menu_pressed_value", 4), ("LMenu_pressed_value", 4),
+                  ("xr_standard_thumbstick_yaxis_pressed_value", 6), ("xr_standard_thumbstick_xaxis_pressed_value", 5),
+                  ("xr_standard_thumbstick_pressed_value", 7))
+
+
+def motions_of(ob):
+    """The nodes above a mesh that an input moves, as (node, input), the innermost first."""
+    inputs, found = dict(HEADSET_INPUTS), []
+    while ob:
+        if ob.name in inputs:
+            found.append((ob, inputs[ob.name]))
+        ob = ob.parent
+    return found
 
 
 def srgb(c):
@@ -430,7 +450,10 @@ def etc1_levels(a, tmp):
 
 def headset_mesh(profile, side, path, tmp):
     """Writes <path>.bin: uint32 vertex count, uint32 index count, vertices (20 bytes: int16 x y z in POS_UNIT,
-    snorm16 normal x y z, unorm16 u v, uint8 sRGB tint r g b and "textured" 0/255), uint16 triangle indices; and
+    snorm16 normal x y z, unorm16 u v, uint8 sRGB tint r g b and "textured" 0/255), uint16 triangle indices, then the
+    moving parts: uint32 count, and for each motion (80 bytes) uint32 input, first index, index count, float pivot[3],
+    then at each end of the travel (input 0 and 1) a rotation about the pivot (x y z w) and a move [3]. The still
+    triangles come first; the motions of one part follow each other, to be applied in that order; and
     <path>.tex: uint32 width, height, level count, then each mip level's ETC1 blocks (sRGB). The texture holds every
     base-colour image of the model side by side (ordered by content, so left and right share it when they can);
     untextured materials take their colour from the tint."""
@@ -455,7 +478,9 @@ def headset_mesh(profile, side, path, tmp):
     order = sorted(tiles, key=lambda k: tiles[k].round(3).tobytes())   # by content: same atlas on both sides
     verts, index, tris = [], {}, []
     dg = bpy.context.evaluated_depsgraph_get()
-    for ob in meshes:
+    motions = []
+    for ob in sorted(meshes, key=lambda o: bool(motions_of(o))):
+        first = len(tris)
         ev = ob.evaluated_get(dg)
         me = ev.to_mesh()
         me.calc_loop_triangles()
@@ -479,12 +504,21 @@ def headset_mesh(profile, side, path, tmp):
                     verts.append(key)
                 tris.append(index[key])
         ev.to_mesh_clear()
+        for node, which in motions_of(ob):
+            o = origin_of(node, M)
+            ends = []
+            for end in ("_min", "_max"):
+                D = delta(node, end, M)
+                q = D.to_quaternion().normalized()
+                ends += [q.x, q.y, q.z, q.w, *(D @ o - o)]
+            motions.append(struct.pack("<3I17f", which, first, len(tris) - first, *o, *ends))
     assert len(verts) < 65536, "%s %s: %d vertices, too many for uint16 indices" % (profile, side, len(verts))
     with open(path + ".bin", "wb") as f:
         f.write(struct.pack("<II", len(verts), len(tris)))
         for p, n, t, c in verts:
             f.write(struct.pack("<3h3h2H4B", *p, *n, *t, *c))
         f.write(struct.pack("<%dH" % len(tris), *tris))
+        f.write(struct.pack("<I", len(motions)) + b"".join(motions))
     if order:
         levels = etc1_levels(np.hstack([tiles[k] for k in order]), tmp)
         with open(path + ".tex", "wb") as f:
