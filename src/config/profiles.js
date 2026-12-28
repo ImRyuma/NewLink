@@ -165,6 +165,8 @@ function rename(f, id, name) {
 function merge(f, from, into) {
   if (from === into || !f.headsets[from] || !f.headsets[into]) throw new Error("cannot merge these profiles");
   const a = f.headsets[from], b = f.headsets[into];
+  // Two known models are two headsets (the settings page offers the same ones).
+  if (![a.modelId, b.modelId].includes("unknown") && a.modelId !== b.modelId) throw new Error("cannot merge two headset models");
   if (!b.customName && a.customName) b.customName = a.customName;
   if (!b.reportedName && a.reportedName) b.reportedName = a.reportedName;
   if ((!b.modelId || b.modelId === "unknown") && a.modelId) b.modelId = a.modelId;
