@@ -20,6 +20,7 @@ struct FramePose {
   int64_t queued_ns = 0;  // CLOCK_MONOTONIC when the access unit was queued
   int64_t ready_ns = 0;   // CLOCK_MONOTONIC when the decoded picture was handed to the image reader
   float fovea[2] = {0.5f, 0.5f};   // centre zone of the edge compression (VideoHeader, kVideoFovea)
+  bool round = false;              // its shape (kVideoRound, oval_warp.h)
 };
 
 class Decoder {

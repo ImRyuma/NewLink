@@ -375,6 +375,7 @@
     "game.bitrate.uhd": 150, "game.bitrate.uhdplus": 150, "game.adaptiveBitrate": true, "game.frameSync": true, "game.spaceWarp": false, "game.videoBuffer": "1", "game.codec": "hevc", "game.tenBit": true,
     "game.sharpenRate": 0, "game.edgeCompression": false, "game.foveated": false, "game.saturation": 140,
     "game.foveaPreset": "balanced", "game.foveaSize": 30, "game.foveaQuality": 25,
+    "game.edgePreset": "recommended", "game.edgeSize": 65, "game.edgeQuality": 15,
     "game.colorMode": "default", "game.superResolutionMode": "ngsr", "engine.refreshRate": 90,
   };
 
@@ -384,6 +385,22 @@
   const FOVEA_PRESETS = {
     light: { size: 20, quality: 15 }, balanced: { size: 30, quality: 25 }, sharp: { size: 45, quality: 45 },
   };
+  // Edge compression alone: a zone that covers most of the view (engine.js EDGE_PRESETS).
+  const EDGE_PRESETS = {
+    light: { size: 45, quality: 15 }, recommended: { size: 65, quality: 15 }, sharp: { size: 80, quality: 25 },
+  };
+  /** The settings of the one that is on: its presets, its keys, its slider (shown: what a size reads as). */
+  const zoneKind = () => (get("game.foveated")
+    ? { key: "game.fovea", presets: FOVEA_PRESETS, def: "balanced", min: 15, max: 50, step: 2.5, shown: 2, text: "app.streaming.fovea" }
+    : { key: "game.edge", presets: EDGE_PRESETS, def: "recommended", min: 25, max: 85, step: 5, shown: 1, text: "app.streaming.edge" });
+  function zoneValues() {
+    const kind = zoneKind(), set = get(kind.key + "Preset"), def = kind.presets[kind.def];
+    const preset = kind.presets[set] || set === "custom" ? set : kind.def;
+    const base = preset === "custom"
+      ? { size: Number(get(kind.key + "Size")) || def.size, quality: Number(get(kind.key + "Quality")) || def.quality }
+      : kind.presets[preset];
+    return { kind, preset, size: base.size, quality: Math.max(foveaMinQuality(), base.quality) };
+  }
   const RENDER_WIDTH = { smooth: 1728, sd: 1920, hd: 2208, ultra: 2592, uhd: 3120, uhdplus: 3480 };   // resolutions.js
   // The picture sent per eye (engine.js warpEncodeSize): the zone plus the linearly falling sides, at most 2208 px.
   const sentSize = (width, f) => Math.min(2208, Math.ceil(width * (f.size / 100 + (1 - f.size / 100) * (1 + f.quality / 100) / 2) / 16) * 16);
@@ -451,6 +468,8 @@
       canvas.getContext("2d").putImageData(new ImageData(FP.simulate(previewScene(), w), PREVIEW_SIZE, PREVIEW_SIZE), 0, 0);
       const z = w ? w.center * 100 : 100;
       Object.assign(zone.style, { left: (100 - z) / 2 + "%", top: (100 - z) / 2 + "%", width: z + "%", height: z + "%" });
+      // Rounded so that the outline meets the zone (oval_warp.h) on its diagonals too: a circle, squarer when large.
+      zone.style.borderRadius = w ? 50 * (1 - Math.sqrt(1 - Math.sqrt(1 - w.center ** 2)) / w.center) / (1 - Math.SQRT1_2) + "%" : "";
       legend.textContent = t("app.fovea.preview.legend", { quality: values.quality });
     };
     const update = (v) => { values = Object.assign({}, values, v); if (!frame) frame = requestAnimationFrame(draw); };
@@ -460,24 +479,17 @@
   }
 
   function foveaRows() {
-    const preset = (FOVEA_PRESETS[get("game.foveaPreset")] || get("game.foveaPreset") === "custom") ? get("game.foveaPreset") : "balanced";
-    const custom = preset === "custom";
-    const minQuality = foveaMinQuality();
-    const base = custom
-      ? { size: Number(get("game.foveaSize")) || 30, quality: Number(get("game.foveaQuality")) || 25 }
-      : FOVEA_PRESETS[preset];
-    const cur = { size: base.size, quality: Math.max(minQuality, base.quality) };
-    const asCustom = (change) => apply(Object.assign({ "game.foveaPreset": "custom", "game.foveaSize": cur.size,
-      "game.foveaQuality": cur.quality }, change));
+    const { kind, preset, size, quality } = zoneValues();
+    const minQuality = foveaMinQuality(), cur = { size, quality };
+    const [presetKey, sizeKey, qualityKey] = ["Preset", "Size", "Quality"].map((k) => kind.key + k);
+    const asCustom = (change) => apply(Object.assign({ [presetKey]: "custom", [sizeKey]: cur.size, [qualityKey]: cur.quality }, change));
     const render = RENDER_WIDTH[get("game.resolution")] || RENDER_WIDTH.hd;
     const sent = sentSize(render, cur);
     const sentRow = row(t("app.fovea.sent"), t("app.fovea.sent.desc", { render }), el("span", "value-out", sent + " × " + sent + " px"));
-    const pick = row(t("app.streaming.foveaPreset"), t("app.streaming.foveaPreset.desc"), segmented("game.foveaPreset", [
-      { v: "light", label: t("app.fovea.light") }, { v: "balanced", label: t("app.fovea.balanced") },
-      { v: "sharp", label: t("app.fovea.sharp") }, { v: "custom", label: t("app.fovea.custom") },
-    ], (v) => (v === "custom" && get("game.foveaSize") == null
+    const pick = row(t("app.streaming.foveaPreset"), t("app.streaming.foveaPreset.desc"), segmented(presetKey, Object.keys(kind.presets).concat("custom").map((v) => ({ v, label: t("app.fovea." + v) })),
+    (v) => (v === "custom" && get(sizeKey) == null
       ? asCustom({})   // first time: from what is used now
-      : apply({ "game.foveaPreset": v })), preset), { stack: true });   // custom again: the user's own values
+      : apply({ [presetKey]: v })), preset), { stack: true });   // custom again: the user's own values
     const toggleBtn = el("button", "btn subtle", t(foveaAdvancedOpen ? "app.fovea.advanced.hide" : "app.fovea.advanced.show"));
     toggleBtn.type = "button";
     toggleBtn.setAttribute("aria-expanded", String(foveaAdvancedOpen));
@@ -486,11 +498,11 @@
     const change = (key) => (v) => asCustom({ [key]: v });
     const preview = foveaPreview(cur, render);
     const sliders = [
-      // Shown doubled: 100 % is a zone of half the picture (engine.js FOVEA_SIZE).
-      slider("game.foveaSize", 15, 50, 2.5, (v) => Math.round(v * 2) + " %", t("app.streaming.foveaSize"), t("app.streaming.foveaSize.desc"),
-        { value: cur.size, onChange: change("game.foveaSize"), onInput: (v) => preview.update({ size: v }) }),
-      slider("game.foveaQuality", minQuality, 70, 5, (v) => v + " %", t("app.streaming.foveaQuality"), t("app.streaming.foveaQuality.desc"),
-        { value: cur.quality, onChange: change("game.foveaQuality"), onInput: (v) => preview.update({ quality: v }) }),
+      // The foveated encoder's is shown doubled: 100 % is a zone of half the picture (engine.js FOVEA_SIZE).
+      slider(sizeKey, kind.min, kind.max, kind.step, (v) => Math.round(v * kind.shown) + " %", t("app.streaming.foveaSize"), t(kind.text + "Size.desc"),
+        { value: cur.size, onChange: change(sizeKey), onInput: (v) => preview.update({ size: v }) }),
+      slider(qualityKey, minQuality, 70, 5, (v) => v + " %", t("app.streaming.foveaQuality"), t("app.streaming.foveaQuality.desc"),
+        { value: cur.quality, onChange: change(qualityKey), onInput: (v) => preview.update({ quality: v }) }),
     ];
     sliders.forEach((s) => { s.style.display = foveaAdvancedOpen ? "" : "none"; });
     toggleBtn.addEventListener("click", () => {
@@ -1298,10 +1310,7 @@
   // The size sent per eye for a render width, with the foveated encoding as it is set now.
   function perfEncodeSize(width) {
     if (!get("game.foveated") && !get("game.edgeCompression")) return width;
-    const p = get("game.foveaPreset");
-    const f = p === "custom" ? { size: Number(get("game.foveaSize")) || 30, quality: Number(get("game.foveaQuality")) || 25 }
-      : FOVEA_PRESETS[p] || FOVEA_PRESETS.balanced;
-    return sentSize(width, { size: f.size, quality: Math.max(foveaMinQuality(), f.quality) });
+    return sentSize(width, zoneValues());
   }
   const perfPresets = () => Object.fromEntries(RES.map(([id, w]) => [id, { width: w }]));
   const perfNum = (v) => Number(v).toLocaleString(document.documentElement.lang || "en", { minimumFractionDigits: 1, maximumFractionDigits: 1 });

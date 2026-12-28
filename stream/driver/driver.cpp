@@ -1177,8 +1177,8 @@ class Provider : public IServerTrackedDeviceProvider {
     s.min_qp = std::clamp(SettingInt("encoderMinQp", 10), 0, 51);
     s.ten_bit = SettingInt("tenBit", 1) != 0;
     s.encoder_api = SettingString("encoderApi", "auto");
-    s.zone_qp = std::clamp(SettingInt("encoderZoneQp", -4), -20, 20);
-    s.edge_qp = std::clamp(SettingInt("encoderEdgeQp", 6), -20, 20);
+    s.zone_qp = std::clamp(SettingInt("encoderZoneQp", -3), -20, 20);
+    s.edge_qp = std::clamp(SettingInt("encoderEdgeQp", 3), -20, 20);
     s.nvenc_preset = std::clamp(SettingInt("encoderPreset", 1), 1, 7);
     s.audio_device = SettingString("audioDevice", "");
     s.mic_device = SettingString("micDevice", "");

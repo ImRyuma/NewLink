@@ -111,6 +111,7 @@ bool Decoder::Submit(const nlp::VideoHeader& h, const uint8_t* data, size_t size
     const bool fovea = (h.flags & nlp::kVideoFovea) != 0;
     p.fovea[0] = fovea ? nlp::FoveaCoord(uint8_t(h.reserved & 0xFF)) : 0.5f;
     p.fovea[1] = fovea ? nlp::FoveaCoord(uint8_t(h.reserved >> 8)) : 0.5f;
+    p.round = (h.flags & nlp::kVideoRound) != 0;
     p.queued_ns = NowNs();
     p.ready_ns = 0;
   }

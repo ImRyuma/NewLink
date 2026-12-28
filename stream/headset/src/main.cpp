@@ -42,6 +42,7 @@
 #include "telemetry.h"
 #include "wifi_lock.h"
 #include "decoder.h"
+#include "../../src/oval_warp.h"
 #include "net.h"
 #include "panel.h"
 #include "passthrough.h"
@@ -121,12 +122,14 @@ bool HasMicPermission(JNIEnv* env, jobject activity) { return HasPermission(env,
 // read). On a PICO 4 at 2048 px the app's GPU frame went from 5.4 to 2.2-4.9 ms (490 MHz), and PICO's runtime, which
 // had dropped its super resolution most of the time above about 5 ms, kept it on (2026-12-18). The warp is smooth
 // (its slope is continuous), so a 64 x 64 grid stays within a tenth of a pixel of it. grid = 0: one triangle.
-const char* kVs = R"(#version 300 es
+// After #version and oval_warp.h's text (LinkVideo).
+const char* kVs = R"(
 uniform int grid;
 uniform highp sampler2D moves;   // space_warp.h: this picture is shown again, moved on
 uniform highp float ahead;       // 0: not moved
 uniform highp vec4 warp;
 uniform highp vec3 fovea;
+uniform highp float oval;        // > 0: the round shape (oval_warp.h)
 out highp vec2 uv;
 out highp vec2 at;   // where uv lies in the (edge-compressed) picture
 
@@ -140,7 +143,13 @@ highp float Warp1(highp float x, highp float c) {
   highp float g = k * min(d, h) + k * t + q * t * t;
   return (k * h + k * (c - h) * (1.0 + e) * 0.5 + s * g) * warp.w;
 }
-highp vec2 Warp(highp vec2 p) { return warp.y > 0.0 ? vec2(Warp1(p.x, fovea.x), Warp1(p.y, fovea.y)) : p; }
+highp vec2 Warp(highp vec2 p) {
+  if (oval > 0.5) {
+    highp vec2 d = p - fovea.xy;
+    return fovea.xy + d * OvalScale(d.x, d.y, fovea.x, fovea.y, warp.x, warp.y, fovea.z, 1.0 / warp.w, false);
+  }
+  return warp.y > 0.0 ? vec2(Warp1(p.x, fovea.x), Warp1(p.y, fovea.y)) : p;
+}
 
 void main() {
   highp vec2 p;
@@ -183,6 +192,7 @@ uniform float sharp_over;   // how far sharpened edges may overshoot their neigh
 uniform highp vec4 warp;
 // Its centre zone (foveated encoding, 0.5 0.5 otherwise) and the border density e.
 uniform highp vec3 fovea;
+uniform highp float oval;   // > 0: the round shape (oval_warp.h)
 uniform float tint;   // test: > 0 tints the sharp centre zone green and outlines it (debug.newlink.fovea_tint)
 uniform int color_mode;   // nl_protocol.h, ColorMode
 uniform float saturation;  // saturated mode: factor on the HSV saturation (PICO's: 1.4)
@@ -303,6 +313,11 @@ const mat3 kVivid = mat3(1.34358, -0.0653, 0.00282,     // columns: what red, gr
                          -0.28218, 1.07579, -0.0196,
                          -0.0614, -0.01049, 1.01678);
 
+// How far uv is outside the sharp zone, below 0 inside.
+highp float Outside() {
+  highp vec2 z = abs(uv - fovea.xy);
+  return (oval > 0.5 ? length(z) : max(z.x, z.y)) - warp.x;
+}
 void main() {
 #ifdef UPSCALE
   vec3 c = Upscale();
@@ -316,8 +331,7 @@ void main() {
   if (warp.y > 0.0) {
     // Outside the edge compression's sharp zone one encoded pixel covers several screen pixels: sharpening there only
     // brings out the codec's noise and blocks (and the borders are meant to be soft), so it fades out past the zone.
-    highp vec2 z = abs(uv - fovea.xy) - vec2(warp.x);
-    s *= 1.0 - smoothstep(0.0, 0.05, max(z.x, z.y));
+    s *= 1.0 - smoothstep(0.0, oval > 0.5 ? 0.35 : 0.05, Outside());
   }
 #ifdef KEY
   float alpha = KeyAlpha(c);
@@ -332,11 +346,9 @@ void main() {
   vec3 l = Linear(c);
   if (color_mode == 1) l = max(kVivid * l, vec3(0.0));
   if (tint > 0.0 && warp.y > 0.0) {
-    // The edge compression's sharp zone: |uv - c| < h on both axes (full-picture coordinates), a thin outline at its
-    // border.
-    highp vec2 z = abs(uv - fovea.xy) - vec2(warp.x);
-    if (max(z.x, z.y) < 0.0) l = mix(l, vec3(0.0, 0.6, 0.15), tint);
-    if (abs(max(z.x, z.y)) < 0.0025) l = vec3(0.0, 1.0, 0.2);
+    // The edge compression's sharp zone, a thin outline at its border.
+    if (Outside() < 0.0) l = mix(l, vec3(0.0, 0.6, 0.15), tint);
+    if (abs(Outside()) < 0.0025) l = vec3(0.0, 1.0, 0.2);
   }
 #ifdef KEY
   color = vec4(l * alpha, alpha);   // premultiplied
@@ -362,7 +374,8 @@ GLuint LinkVideo(const char* defines) {
   };
   const std::string fs = std::string(kFsHeader) + defines + kFsBody;
   GLuint p = glCreateProgram();
-  glAttachShader(p, compile(GL_VERTEX_SHADER, kVs));
+  const std::string vs = std::string("#version 300 es\n") + nlp::oval::kSource + kVs;
+  glAttachShader(p, compile(GL_VERTEX_SHADER, vs.c_str()));
   glAttachShader(p, compile(GL_FRAGMENT_SHADER, fs.c_str()));
   glLinkProgram(p);
   GLint ok = 0;
@@ -1623,6 +1636,9 @@ void App::SendInfoIfChanged(const XrView* views, const XrFrameState& fs) {
     info.eye_offset[e][2] = views[e].pose.position.z;
   }
   info.codecs = kDecoderCodecs;
+  // `setprop debug.newlink.round 0` asks for the square edge compression, for comparisons.
+  char round_off[PROP_VALUE_MAX] = "";
+  if (!(__system_property_get("debug.newlink.round", round_off) > 0 && round_off[0] == '0')) info.flags |= nlp::kInfoRoundWarp;
   // When the runtime sharpens the video (PICO's super resolution, Meta's compositor filter), our shader stays light:
   // the PC sharpens instead.
   // The menu's sharpness then sets the PC's strength (its "Auto": full strength).
@@ -2235,6 +2251,7 @@ void App::DrawDesktop() {
   glUniform1f(glGetUniformLocation(program_, "sharp"), 0.0f);
   glUniform4f(glGetUniformLocation(program_, "warp"), 0, 0, 0, 1);
   glUniform3f(glGetUniformLocation(program_, "fovea"), 0.5f, 0.5f, 1);
+  glUniform1f(glGetUniformLocation(program_, "oval"), 0.0f);
   glUniform1i(glGetUniformLocation(program_, "moves"), 1);   // on the video's unit, left there, the draw is refused: black screen
   glUniform1f(glGetUniformLocation(program_, "ahead"), 0.0f);
   glUniform1i(glGetUniformLocation(program_, "color_mode"), 0);
@@ -2752,8 +2769,11 @@ void App::Frame() {
         else glUniform4f(glGetUniformLocation(prog, "warp"), 0, 0, 0, 1);
         // The centre zone aligned on whole pixels exactly as the PC did (EdgeWarp::Align).
         const int full = int(cfg_.output_size ? cfg_.output_size : sc.width);
-        glUniform3f(glGetUniformLocation(prog, "fovea"), warp_.Align(video_[e].pose.fovea[0], full),
-                    warp_.Align(video_[e].pose.fovea[1], full), warp_.edge);
+        const FramePose& shown = video_[e].pose;
+        const bool round = warp_.on && shown.round;
+        const auto align = [&](float c) { return round ? nlp::oval::Align(c, warp_.k, warp_.r, full) : warp_.Align(c, full); };
+        glUniform3f(glGetUniformLocation(prog, "fovea"), align(shown.fovea[0]), align(shown.fovea[1]), warp_.edge);
+        glUniform1f(glGetUniformLocation(prog, "oval"), round ? 1.0f : 0.0f);
         glUniform1f(glGetUniformLocation(prog, "tint"), fovea_tint_ / 100.0f);
         glUniform1i(glGetUniformLocation(prog, "color_mode"),
                     menu_settings_.color >= 0 ? menu_settings_.color : int(cfg_.color_mode <= 2 ? cfg_.color_mode : 0));

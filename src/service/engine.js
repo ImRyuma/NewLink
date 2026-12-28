@@ -309,7 +309,7 @@ function applyEngine(on, o = {}) {
 }
 
 // Settings the NewLink driver reads when SteamVR starts.
-const NEWLINK_KEYS = ["game.resolution", "game.bitrate", "game.adaptiveBitrate", "game.frameSync", "game.spaceWarp", "game.videoBuffer", "game.foveated", "game.foveaPreset", "game.foveaSize", "game.foveaQuality", "game.codec", "game.tenBit", "game.sharpenRate",
+const NEWLINK_KEYS = ["game.resolution", "game.bitrate", "game.adaptiveBitrate", "game.frameSync", "game.spaceWarp", "game.videoBuffer", "game.foveated", "game.foveaPreset", "game.foveaSize", "game.foveaQuality", "game.edgePreset", "game.edgeSize", "game.edgeQuality", "game.codec", "game.tenBit", "game.sharpenRate",
   "game.edgeCompression", "game.colorMode", "game.saturation", "game.superResolutionMode", "audio.headsetVolume", "audio.micVolume", "audio.micDenoise",
   "audio.micEnabled", "audio.micBoostFix", "audio.source", "game.handTracking", "game.handSmoothing", "game.handSeparateRing", "game.handFastMotion", "game.handWideMotion",
   "game.controllerPrediction", "game.controllerSkeleton", "game.controllerFingers", "lab.faceTrackingMode", "lab.bodyTracking", "bodyPoints"];
@@ -347,12 +347,25 @@ const FOVEA_PRESETS = {
   balanced: { size: 30, quality: 25 },
   sharp: { size: 45, quality: 45 },
 };
+// Edge compression alone: the zone stays in the middle and covers most of the view, only what the eyes seldom reach gets
+// blurred. Its own presets (app/ui/app.js EDGE_PRESETS) and sliders: the foveated encoder's zone is a small one that
+// follows the eyes.
+const EDGE_SIZE = { def: 65, min: 25, max: 85 };
+const EDGE_PRESETS = {
+  recommended: { size: 65, quality: 15 },
+  light: { size: 45, quality: 15 },
+  sharp: { size: 80, quality: 25 },
+};
 // The largest encoded size: what a PICO 4 Pro decodes for both eyes at 90 Hz (about 8 ms a frame at 2208 px, measured
 // 2026-12-01) and an RTX 4070 laptop GPU encodes in time (at 2592 px it fell to 63-79 pictures a second).
 const ENCODE_MAX = 2208;
 const pctIn = (v, r) => { const n = Number(v); return Number.isFinite(n) ? Math.round(Math.min(r.max, Math.max(r.min, n))) : r.def; };
 /** The sharp zone's size and the border quality in percent: the preset's, or the custom mode's. */
 function foveaValues(game = {}) {
+  if (game.edgeCompression && !game.foveated)
+    return game.edgePreset === "custom"
+      ? { size: pctIn(game.edgeSize, EDGE_SIZE), quality: pctIn(game.edgeQuality, FOVEA_QUALITY) }
+      : Object.assign({}, EDGE_PRESETS[game.edgePreset] || EDGE_PRESETS.recommended);
   const f = game.foveaPreset === "custom"
     // The size to the half percent: the app's slider moves by 2.5 (5 % shown).
     ? { size: Math.round(Math.min(FOVEA_SIZE.max, Math.max(FOVEA_SIZE.min, Number(game.foveaSize))) * 2) / 2 || FOVEA_SIZE.def,
@@ -505,7 +518,7 @@ function setStreamStopped(stopped, file = streamStopFile()) {
 // bitrate, the encoded size and sharp zone (so the streaming presets), volumes, microphone output, hands, face and body
 // tracking. The others (render resolution, codec, 10-bit, refresh rate) need SteamVR to restart.
 const LIVE_KEYS = ["game.colorMode", "game.saturation", "game.superResolutionMode", "game.adaptiveBitrate", "game.frameSync", "game.spaceWarp", "game.videoBuffer", "game.sharpenRate",
-  "game.bitrate", "game.foveated", "game.edgeCompression", "game.foveaPreset", "game.foveaSize", "game.foveaQuality",
+  "game.bitrate", "game.foveated", "game.edgeCompression", "game.foveaPreset", "game.foveaSize", "game.foveaQuality", "game.edgePreset", "game.edgeSize", "game.edgeQuality",
   "audio.headsetVolume", "audio.micVolume", "audio.micDenoise", "audio.micEnabled", "audio.micBoostFix", "audio.source", "game.handTracking", "game.handSmoothing",
   "game.handSeparateRing", "game.controllerPrediction", "game.handFastMotion", "game.handWideMotion", "game.controllerFingers", "lab.faceTrackingMode", "lab.bodyTracking", "bodyPoints", "engine.micAuto", "engine.micDevice"];
 // The same in the driver's own names: the values written to the live file (writeStreamLive). A change to any other
