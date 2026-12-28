@@ -29,7 +29,8 @@ You do not need write access.
    had no headset, say so: "not tried in a headset" is a fine answer, a guess is not.
 5. ImRyuma reviews it, tries it on a real headset when it touches the picture, the tracking or the sound, and merges it.
 
-`main` is published in large updates, one commit each: if it moves meanwhile, rebase your branch.
+All the work on NewLink happens in this repository, ImRyuma's included: one branch and one pull request per problem. If
+`main` moves meanwhile, rebase your branch.
 
 NewLink is under the GPL-3.0 (or later). Only bring code you wrote, or code under a permissive licence (MIT, BSD, Apache
 2.0) that you name in the pull request, with its notices. Ask in an issue before bringing GPL or LGPL code.
