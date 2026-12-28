@@ -266,16 +266,19 @@ module.exports = [
   }],
   ["turns the tracking tab into the NewLink driver's face and body settings", () => {
     const { newlinkTrackingSettings, LIVE_KEYS, LIVE_DRIVER_KEYS } = require("../src/service/engine.js");
-    assert.deepStrictEqual(newlinkTrackingSettings({}), { handTracking: 1, handSmoothing: 30, handSeparateRing: 1, controllerPrediction: 0, controllerSkeleton: 0, faceTracking: 0, faceProtocol: 1, bodyTrackers: "" });
+    assert.deepStrictEqual(newlinkTrackingSettings({}), { handTracking: 1, handSmoothing: 30, handSeparateRing: 1, controllerPrediction: 0, controllerSkeleton: 0, handFastMotion: 0, handWideMotion: 0, faceTracking: 0, faceProtocol: 1, bodyTrackers: "" });
     assert.deepStrictEqual(newlinkTrackingSettings({
       lab: { faceTrackingMode: 4, faceTrackingTransferProtocol: 2, bodyTracking: true },
       bodyPoints: { ankles: true, waist: true, knees: false },
-    }), { handTracking: 1, handSmoothing: 30, handSeparateRing: 1, controllerPrediction: 0, controllerSkeleton: 0, faceTracking: 4, faceProtocol: 1, bodyTrackers: "waist,ankles" });
+    }), { handTracking: 1, handSmoothing: 30, handSeparateRing: 1, controllerPrediction: 0, controllerSkeleton: 0, handFastMotion: 0, handWideMotion: 0, faceTracking: 4, faceProtocol: 1, bodyTrackers: "waist,ankles" });
     assert.strictEqual(newlinkTrackingSettings({ lab: { faceTrackingMode: 2 } }).faceTracking, 2, "eyes only");
     assert.strictEqual(newlinkTrackingSettings({ lab: { faceTrackingMode: 3 } }).faceTracking, 0, "unknown mode");
     assert.strictEqual(newlinkTrackingSettings({ game: { handTracking: false } }).handTracking, 0, "hand tracking turned off");
     assert.strictEqual(newlinkTrackingSettings({ game: { controllerSkeleton: true } }).controllerSkeleton, 1);
     assert.ok(!LIVE_DRIVER_KEYS.includes("controllerSkeleton"), "the page asks to restart SteamVR");
+    const modes = newlinkTrackingSettings({ game: { handFastMotion: true, handWideMotion: true } });
+    assert.ok(modes.handFastMotion === 1 && modes.handWideMotion === 1 && LIVE_KEYS.includes("game.handFastMotion") &&
+      LIVE_KEYS.includes("game.handWideMotion"), "Quest's hand modes, applied live");
     assert.strictEqual(newlinkTrackingSettings({ game: { handSmoothing: 140 } }).handSmoothing, 100, "smoothing capped");
     const predicted = (v) => newlinkTrackingSettings({ game: { controllerPrediction: v } }).controllerPrediction;
     assert.deepStrictEqual([-15, 20, -400, 400, "x"].map(predicted), [-15, 20, -50, 50, 0], "controller prediction within its limits");

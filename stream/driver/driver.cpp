@@ -1190,6 +1190,8 @@ class Provider : public IServerTrackedDeviceProvider {
     // Hand tracking: a controller put down is replaced by the hand the headset tracks.
     s.hand_tracking = SettingInt("handTracking", 0) != 0;
     if (s.hand_tracking) s.tracking |= nlp::kTrackHands;
+    if (SettingInt("handFastMotion", 0)) s.tracking |= nlp::kTrackFastMotion;
+    if (SettingInt("handWideMotion", 0)) s.tracking |= nlp::kTrackWideMotion;
     s.hand_smoothing_pct = std::clamp(SettingInt("handSmoothing", 30), 0, 100);
     s.controller_prediction_ms = std::clamp(SettingInt("controllerPrediction", 0), -newlink::kMaxControllerPredictionMs,
                                             newlink::kMaxControllerPredictionMs);

@@ -698,6 +698,7 @@
 
   function renderTrackingList(box) {
     box.innerHTML = "";
+    const reports = (f) => ((viewedCaps() || {}).features || []).includes(f);   // only on headsets known to have it
     const mdl = model();
     // The chosen mode is sent as is: the model comes from the name the headset reports, and a headset with face
     // sensors may report a plain "PICO 4", so a model without sensors only gets a note, never locked settings.
@@ -733,6 +734,8 @@
         // Added to the automatic prediction, applied at once (PredictController, stream/desktop/headset_feedback.h).
         slider("game.controllerPrediction", -50, 50, 5, (v) => (v > 0 ? "+" : "") + v + " ms", t("app.tracking.controllers.prediction"), t("app.tracking.controllers.prediction.desc"), { fallback: 0 }),
         toggle("game.controllerSkeleton", t("app.tracking.controllers.fingers"), t("app.tracking.controllers.fingers.desc")),
+        get("game.handTracking") !== false && reports("fastMotion") ? toggle("game.handFastMotion", t("app.tracking.hands.fast"), t("app.tracking.hands.fast.desc")) : null,
+        get("game.handTracking") !== false && reports("wideMotion") ? toggle("game.handWideMotion", t("app.tracking.hands.wide"), t("app.tracking.hands.wide.desc")) : null,
       ]),
     ].filter(Boolean));
     const note = el("p", "note", t("app.tracking.newlink.note"));
