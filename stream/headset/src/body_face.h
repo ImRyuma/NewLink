@@ -46,6 +46,9 @@ class BodyFace {
   bool ReadBody(XrSpace base, XrTime time, nlp::Body* b);
   // Both hands' joints at `time` in `base`, while the PC asks for them: true and *h filled.
   bool ReadHands(XrSpace base, XrTime time, nlp::Hands* h);
+  // The runtime can also make up hands from the controllers held (capsense.h): the trackers made from now on ask for the
+  // cameras' only. Needs XR_EXT_hand_tracking_data_source enabled.
+  void CameraHandsOnly() { camera_hands_only_ = true; }
   void Shutdown();
   bool body_available() const { return has_body_; }
   bool meta_body_available() const { return has_body_fb_; }
@@ -97,6 +100,7 @@ class BodyFace {
   PFN_xrLocateHandJointsEXT locate_hand_ = nullptr;
   HandModes hand_modes_;
   bool wide_hands_ = false;     // the hand trackers were asked in wide motion
+  bool camera_hands_only_ = false;
   uint32_t hands_state_ = 99;   // last logged: bit 0 left tracked, bit 1 right tracked
   // Face and eyes (Meta). The trackers fail to start until the user grants the face and eye tracking permissions:
   // tried again every few seconds while wanted.

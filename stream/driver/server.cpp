@@ -162,6 +162,7 @@ StreamServer::StreamServer(ServerSettings s, LogFn log) : s_(std::move(s)), log_
   frame_sync_ = s_.frame_sync;
   space_warp_ = s_.space_warp;
   separate_ring_ = s_.separate_ring;
+  finger_range_ = s_.finger_range;
   WSADATA w;
   WSAStartup(MAKEWORD(2, 2), &w);
 }
@@ -659,6 +660,12 @@ void StreamServer::ApplyLive(const std::string& text) {
     separate_ring_ = sr != "0";
     Log(std::string("live settings: ring finger apart from the little finger ") + (separate_ring_ ? "on" : "off"));
   }
+  const std::string fr = LiveValue(text, "controllerFingers");
+  if (!fr.empty() && FingerRangeOf(fr) != finger_range_) {
+    finger_range_ = FingerRangeOf(fr);
+    Log("live settings: fingers on held controllers " + fr);
+    SendFingerRange();
+  }
   // Hand tracking switched on or off in NewLink: the headset starts or stops sending the hands.
   const std::string ht = LiveValue(text, "handTracking");
   if (!ht.empty()) {
@@ -960,6 +967,28 @@ bool StreamServer::hand_mode(int side, TrackedPose* device, HandJointPose* joint
   *device = t;
   return true;
 }
+
+bool StreamServer::controller_fingers(int side, TrackedPose* device, HandJointPose* joints) const {
+  side &= 1;
+  const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                          std::chrono::steady_clock::now().time_since_epoch()).count();
+  {
+    std::lock_guard<std::mutex> l(track_mu_);
+    if (!fingers_received_ns_[side] || now - fingers_received_ns_[side] > 200'000'000) return false;
+    std::memcpy(joints, finger_joints_[side], sizeof finger_joints_[side]);
+  }
+  TrackedPose t;   // the grip itself
+  t.valid = true;
+  GripToTouchPose(t, side, vive_);
+  *device = t;
+  return true;
+}
+
+void StreamServer::SendFingerRange() {
+  const uint32_t range = finger_range_;
+  if ((s_.tracking & nlp::kTrackCapsense) && app_ready_ && app_) app_->Send(nlp::kFingerRange, &range, sizeof range);
+}
+
 void StreamServer::SetRenderFov(int eye, const Fov& f) {
   bool changed;
   {
@@ -1010,6 +1039,7 @@ void StreamServer::SendStreamConfig() {
     need_key_ = true;
     app_ready_ = true;
     SendSpaceWarp();
+    SendFingerRange();
   }
 }
 
@@ -1233,6 +1263,25 @@ void StreamServer::OnAppMessage(uint8_t type, const uint8_t* d, size_t n) {
           hand_mode_logged_[s] = tracked;
           Log(std::string(s == 0 ? "left" : "right") + (tracked ? " hand tracked: replaces the controller" : " controller back") +
               " (controller pose " + (ctrl_[s].valid ? "valid" : "not valid") + ", " + (input_[s].active ? "active" : "not active") + ")");
+        }
+      }
+      break;
+    }
+    case nlp::kFingers: {
+      if (n < sizeof(nlp::Hands)) return;
+      nlp::Hands h;
+      std::memcpy(&h, d, sizeof h);
+      const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                              std::chrono::steady_clock::now().time_since_epoch()).count();
+      std::lock_guard<std::mutex> l(track_mu_);
+      for (int s = 0; s < 2; s++) {
+        const bool given = (h.flags[s] & 1) != 0;
+        if (given && !fingers_received_ns_[s])
+          Log(std::string(s == 0 ? "left" : "right") + " controller: fingers from its touch sensors");
+        fingers_received_ns_[s] = given ? now : 0;
+        for (int j = 0; given && j < kTrackedHandJoints; j++) {
+          std::memcpy(finger_joints_[s][j].q, h.joints[s][j].pose, sizeof finger_joints_[s][j].q);
+          std::memcpy(finger_joints_[s][j].p, h.joints[s][j].pose + 4, sizeof finger_joints_[s][j].p);
         }
       }
       break;

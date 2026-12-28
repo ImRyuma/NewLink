@@ -55,6 +55,9 @@ enum Type : uint8_t {
   // Space warp (experimental): 1 asks the headset to make every other frame itself. A headset that does so gives half of
   // its display's rate as HeadsetInfo.refresh_hz, and the PC renders and sends at that rate; any other ignores it.
   kSpaceWarp = 33,   // PC -> headset: uint32, after StreamConfig and whenever the setting changes
+  kFingers = 28,     // headset -> PC: Hands, once per headset frame while StreamConfig.tracking has kTrackCapsense and a
+                     // Quest controller is held; each hand's joints are in its controller's grip space, not Tracking's
+  kFingerRange = 29, // PC -> headset: uint32 FingerRange, after StreamConfig and whenever it changes
 };
 
 // The PC's sound volume on the headset and whether the microphone goes to the PC: one setting shown both in the PC
@@ -179,6 +182,13 @@ enum TrackingFlags : uint32_t {
   kTrackGaze = 1u << 4,         // where the eyes look (XR_EXT_eye_gaze_interaction), for the foveated encoding
   kTrackFastMotion = 1u << 7,   // with kTrackHands: hands tracked at a higher rate (Quest, nlc::kFeatFastMotion)
   kTrackWideMotion = 1u << 8,   // with kTrackHands: hands followed outside the cameras' view (Quest, nlc::kFeatWideMotion)
+  kTrackCapsense = 1u << 6,     // the fingers around held controllers (Fingers; Quest, nlc::kFeatCapsense)
+};
+
+// How the fingers of a hand that holds a controller are shown (kFingerRange).
+enum FingerRange : uint32_t {
+  kFingersNatural = 0,          // as if the hand were empty: it can close into a fist
+  kFingersOnController = 1,     // wrapped around the controller
 };
 
 // kModeVr: a picture per eye, rendered for the head pose (SteamVR). kModeDesktop: one picture (eye 0) of the PC's

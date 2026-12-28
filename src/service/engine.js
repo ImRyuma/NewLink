@@ -312,7 +312,7 @@ function applyEngine(on, o = {}) {
 const NEWLINK_KEYS = ["game.resolution", "game.bitrate", "game.adaptiveBitrate", "game.frameSync", "game.spaceWarp", "game.foveated", "game.foveaPreset", "game.foveaSize", "game.foveaQuality", "game.codec", "game.tenBit", "game.sharpenRate",
   "game.edgeCompression", "game.colorMode", "game.saturation", "game.superResolutionMode", "audio.headsetVolume", "audio.micVolume", "audio.micDenoise",
   "audio.micEnabled", "audio.micBoostFix", "audio.source", "game.handTracking", "game.handSmoothing", "game.handSeparateRing", "game.handFastMotion", "game.handWideMotion",
-  "game.controllerPrediction", "game.controllerSkeleton", "lab.faceTrackingMode", "lab.bodyTracking", "bodyPoints"];
+  "game.controllerPrediction", "game.controllerSkeleton", "game.controllerFingers", "lab.faceTrackingMode", "lab.bodyTracking", "bodyPoints"];
 
 /**
  * The driver_newlink values that follow the streaming tab: per-eye render size from the resolution preset, the
@@ -477,9 +477,10 @@ function newlinkTrackingSettings(settings = {}) {
     handSmoothing: smoothing(game.handSmoothing),   // 0..100 %, applied at once
     handSeparateRing: game.handSeparateRing === false ? 0 : 1,   // on unless turned off, applied at once
     controllerPrediction: controllerPrediction(game.controllerPrediction),   // applied at once
-    controllerSkeleton: game.controllerSkeleton ? 1 : 0,   // fingers guessed from the buttons; when SteamVR starts
+    controllerSkeleton: game.controllerSkeleton ? 1 : 0,   // fingers guessed from the buttons, or Quest's own; when SteamVR starts
     handFastMotion: game.handFastMotion ? 1 : 0,   // Quest's modes, applied at once
     handWideMotion: game.handWideMotion ? 1 : 0,
+    controllerFingers: game.controllerFingers === "controller" ? "controller" : "natural",   // Quest's, applied at once
     faceTracking: [1, 2, 4].includes(mode) ? mode : 0,
     faceProtocol: 1,
     bodyTrackers: lab.bodyTracking ? BODY_POINTS.filter((p) => points[p]).join(",") : "",
@@ -505,11 +506,11 @@ function setStreamStopped(stopped, file = streamStopFile()) {
 const LIVE_KEYS = ["game.colorMode", "game.saturation", "game.superResolutionMode", "game.adaptiveBitrate", "game.frameSync", "game.spaceWarp", "game.sharpenRate",
   "game.bitrate", "game.foveated", "game.edgeCompression", "game.foveaPreset", "game.foveaSize", "game.foveaQuality",
   "audio.headsetVolume", "audio.micVolume", "audio.micDenoise", "audio.micEnabled", "audio.micBoostFix", "audio.source", "game.handTracking", "game.handSmoothing",
-  "game.handSeparateRing", "game.controllerPrediction", "game.handFastMotion", "game.handWideMotion", "lab.faceTrackingMode", "lab.bodyTracking", "bodyPoints", "engine.micAuto", "engine.micDevice"];
+  "game.handSeparateRing", "game.controllerPrediction", "game.handFastMotion", "game.handWideMotion", "game.controllerFingers", "lab.faceTrackingMode", "lab.bodyTracking", "bodyPoints", "engine.micAuto", "engine.micDevice"];
 // The same in the driver's own names: the values written to the live file (writeStreamLive). A change to any other
 // driver value waits for SteamVR to restart.
 const LIVE_DRIVER_KEYS = ["colorMode", "saturationPercent", "superResolution", "sharpenPercent", "headsetVolume", "micVolume",
-  "micNoiseSuppression", "micEnabled", "micBoostCompensation", "audioSource", "handTracking", "handSmoothing", "handSeparateRing", "controllerPrediction", "handFastMotion", "handWideMotion", "adaptiveBitrate",
+  "micNoiseSuppression", "micEnabled", "micBoostCompensation", "audioSource", "handTracking", "handSmoothing", "handSeparateRing", "controllerPrediction", "handFastMotion", "handWideMotion", "controllerFingers", "adaptiveBitrate",
   "foveaGaze", "bitrateKbps", "encodeSize", "warpEdgePercent", "faceTracking", "bodyTrackers", "micDevice", "frameSync", "spaceWarp"];
 
 /**

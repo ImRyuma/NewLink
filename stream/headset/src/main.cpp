@@ -34,6 +34,7 @@
 #include "audio.h"
 #include "body_face.h"
 #include "hand_pointer.h"
+#include "capsense.h"
 #include "control.h"
 #include "menu_settings.h"
 #include "motion.h"
@@ -595,6 +596,8 @@ class App {
   Scene scene_;
   bool body_permission_asked_ = false;   // kMetaBodyPermission, for the body and the hands' wide motion: asked once
   bool remake_hands_ = false;            // once its dialog is closed
+  Capsense capsense_;
+  std::atomic<uint32_t> finger_range_{nlp::kFingersNatural};   // kFingerRange
   BodyFace body_face_;   // face and body tracking for the PC (StreamConfig.tracking)
   std::atomic<int64_t> tracking_request_{-1};   // kTrackingRequest not applied yet (-1: none)
   bool panel_ok_ = false, panel_shown_ = false, menu_open_ = false;
@@ -787,6 +790,8 @@ bool App::InitXr() {
   // What this app does with the stream, whatever the runtime.
   caps_.features = xr_.features | kAppFeatures | (xr_.pico_layer_settings ? nlc::kFeatSuperResolution : 0);
   body_face_.PickExtensions(exts, &enable);
+  // Quest's runtime only: it names its Touch controllers. The others keep the fingers the PC guesses from the buttons.
+  const bool capsense = (xr_.touch_plus || xr_.touch_pro) && capsense_.PickExtensions(exts, &enable);
   for (auto& e : exts)
     if (!std::strcmp(e.extensionName, XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME)) {
       bool added = false;
@@ -900,6 +905,9 @@ bool App::InitXr() {
   ConfigureTracking(0);
   if (body_face_.fast_hands_available()) caps_.features |= nlc::kFeatFastMotion;
   if (body_face_.wide_hands_available()) caps_.features |= nlc::kFeatWideMotion;
+  if (capsense) body_face_.CameraHandsOnly();
+  if (capsense && body_face_.hands_available()) capsense_.Init(instance_, session_);
+  if (capsense_.available()) caps_.features |= nlc::kFeatCapsense;
   FillCapabilities();
 
   uint32_t sn = 0;
@@ -1446,6 +1454,13 @@ void App::OnMessage(uint8_t type, const uint8_t* data, size_t size) {
         uint32_t on = 0;
         std::memcpy(&on, data, sizeof on);
         space_warp_asked_ = on != 0;
+      }
+      break;
+    case nlp::kFingerRange:
+      if (size >= sizeof(uint32_t)) {
+        uint32_t r = 0;
+        std::memcpy(&r, data, sizeof r);
+        finger_range_ = r;
       }
       break;
     case nlp::kVideo: {
@@ -2518,6 +2533,9 @@ void App::Frame() {
         nlp::Hands hands;
         if ((cfg_.tracking & nlp::kTrackHands) && body_face_.ReadHands(base_space_, target, &hands))
           net_.Send(nlp::kHands, &hands, sizeof hands);
+        if (capsense_.available() &&
+            capsense_.Read((cfg_.tracking & nlp::kTrackCapsense) != 0, grip_space_, fs.predictedDisplayTime, finger_range_, &hands))
+          net_.Send(nlp::kFingers, &hands, sizeof hands);
       }
     } else {
       info_sent_ = false;
@@ -2899,6 +2917,7 @@ void App::Shutdown() {
   if (!panel_sc_.fbos.empty()) glDeleteFramebuffers(GLsizei(panel_sc_.fbos.size()), panel_sc_.fbos.data());
   if (panel_sc_.handle) xrDestroySwapchain(panel_sc_.handle);
   body_face_.Shutdown();
+  capsense_.Shutdown();
   if (session_) xrDestroySession(session_);
   if (instance_) xrDestroyInstance(instance_);
   if (display_ != EGL_NO_DISPLAY) {

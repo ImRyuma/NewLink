@@ -82,7 +82,7 @@ a device name; an output named in `audioDevice` is never used: the next one is t
 Streaming Microphone's recording side adds; 0 leaves it), `micNoiseSuppression` (1 uses the headset's noise suppressor, 0 turns it off; the headset cancels the echo of
 its speakers either way), `controllerPrediction` (milliseconds, -50 to 50, default 0: moves the controllers that much
 further along their velocities, or back, before SteamVR's own prediction; the head and tracked hands do not change;
-changed live), `handTracking`, `handFastMotion` and `handWideMotion` (Quest's hand tracking modes, 1: on, applied at once), `faceTracking`, `bodyTrackers`, `alwaysActivate`.
+changed live), `handTracking`, `handFastMotion` and `handWideMotion` (Quest's hand tracking modes, 1: on, applied at once), `controllerSkeleton` (1: the fingers of held controllers are given as tracked, not estimated: from the touch sensors of Quest controllers, else guessed from the buttons), `controllerFingers` (Quest: `natural` (default) or `controller`, the hand wrapped around it; applied at once), `faceTracking`, `bodyTrackers`, `alwaysActivate`.
 
 The driver also checks that the encoder makes the bitrate it is given (`driver/bitrate_calibration.h`): an encoder
 that makes clearly more, over two 2 s windows in a row (AMD's HEVC encoder on a Radeon 610M made three times more), is
