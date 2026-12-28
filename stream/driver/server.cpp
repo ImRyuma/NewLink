@@ -366,6 +366,7 @@ void StreamServer::Start() {
   app_->on_connection([this](bool up) {
     if (up) return;
     app_ready_ = false;
+    budget_.Reset();
     headset_audio_settings_ = false;
     // No button or stick stays held, and the controllers stop tracking, once the headset is gone.
     std::lock_guard<std::mutex> l(track_mu_);
@@ -1183,6 +1184,7 @@ void StreamServer::OnAppMessage(uint8_t type, const uint8_t* d, size_t n) {
       nlp::Stats s;
       std::memcpy(&s, d, sizeof s);
       pacer_.OnStats(s.slack_p05_ms, s.frames_shown, frame_period_ns_, s_.video_buffer);
+      budget_.OnDecode(s.decode_ms, FramePacer::Now());
       if (NowMs() - last_app_stats_ms_ >= 10000) {
         last_app_stats_ms_ = NowMs();
         char b[260];
@@ -1949,6 +1951,7 @@ bool StreamServer::SubmitFrame(const FrameLayer* layers, int count, const Tracke
     ctx_->Flush();
     MaybeSnapshot();
   }
+  budget_.OnPicture(FramePacer::Now(), s_.fps);
   bool key = need_key_.exchange(false);
   uint32_t idx = frame_index_++;
   uint8_t fovea_xy[2][2] = {{128, 128}, {128, 128}};
@@ -2030,10 +2033,8 @@ void StreamServer::EncoderThread(int e) {
     }
     // What NewLink wants (the adaptive bitrate, or the bitrate set), divided by what the encoder is known to overshoot.
     const int want_kbps = rate_kbps_ > 0 ? rate_kbps_.load() : s_.bitrate_kbps;
-    // The encoder shares its bitrate over s_.fps frames a second, and space warp sends half of them: at the plain bitrate
-    // only half of what was set went out. shortcut: 1.4x and not 2x, so 70 %: frames of twice the size took the PICO 4 up
-    // to 150 ms to decode at full resolution; go higher once decode times are measured with space warp on.
-    const int give_kbps = p.calib.EncoderKbps(half_rate() ? want_kbps * 7 / 5 : want_kbps);
+    const float share = budget_.share(want_kbps);
+    const int give_kbps = p.calib.EncoderKbps(int(want_kbps * share));
     if (give_kbps != p.enc_kbps) {
       if (!p.enc->SetBitrate(give_kbps) && !bitrate_refused_.exchange(true))
         Log("encoder: " + p.enc->name() + " refused a bitrate change while encoding (adaptive bitrate and calibration have no effect)");
@@ -2161,11 +2162,13 @@ void StreamServer::EncoderThread(int e) {
         if (split_n_)
           std::snprintf(split_note, sizeof split_note, " (%.1f handing over, %.1f waiting for the game on the GPU, %.1f NewLink's GPU passes, %.1f encoder)",
                         split_ms_[0] / split_n_, split_ms_[1] / split_n_, split_ms_[2] / split_n_, split_ms_[3] / split_n_);
+        char share_note[48] = "";
+        if (share > 1.0f) std::snprintf(share_note, sizeof share_note, ", %.2fx per picture (slow game)", share);
         char b[700];
         std::snprintf(b, sizeof b, "video: %d frames in 10 s, encode %.1f ms per eye%s, SteamVR held %.1f ms a frame (max %.1f), %.1f Mb/s per eye%s, %d waited for the encoder, %d left out (encoder busy), "
-                      "%d left out (network); bitrate %d kb/s per eye%s%s, queue %.0f ms, RTT %.1f ms (min %.1f)",
+                      "%d left out (network); bitrate %d kb/s per eye%s%s%s, queue %.0f ms, RTT %.1f ms (min %.1f)",
                       enc_n_, enc_sum_ / enc_n_, split_note, present_us_.exchange(0) / 1000.0 / enc_n_, present_max_us_.exchange(0) / 1000.0, bytes_ * 8.0 / 1e6 / ((NowMs() - last_stats_ms_) / 1000.0), filler_note,
-                      queued_frames_.exchange(0) / 2, busy_skips_.exchange(0), rate_skips_.exchange(0), want_kbps, adaptive ? " (adaptive)" : "", calib_note,
+                      queued_frames_.exchange(0) / 2, busy_skips_.exchange(0), rate_skips_.exchange(0), want_kbps, adaptive ? " (adaptive)" : "", calib_note, share_note,
                       queue_ms, rate_rtt_us_ / 1000.0, rate_min_rtt_us_ / 1000.0);
         Log(b);
         std::string fovea_line;

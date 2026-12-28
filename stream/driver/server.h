@@ -24,6 +24,7 @@
 #include "../src/thread_qos.h"
 #include "../src/nl_protocol.h"
 #include "bitrate_calibration.h"
+#include "frame_budget.h"
 #include "hand_tracked.h"
 #include "rate_control.h"
 
@@ -447,6 +448,7 @@ class StreamServer {
   int64_t rate_log_ms_ = 0;
   bool rate_low_logged_ = false;
   std::atomic<int> rate_kbps_{0};
+  FrameBudget budget_;   // what a slow game leaves of it goes to the pictures it makes
   std::atomic<bool> rate_skip_{false};
   std::atomic<int> rate_skips_{0};
   std::atomic<bool> bitrate_refused_{false};   // logged once
