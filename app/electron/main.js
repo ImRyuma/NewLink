@@ -64,7 +64,8 @@ const performance = require(path.join(ROOT, "src", "service", "performance.js"))
 const ANALYZER_EXE = path.join(ROOT, "analyzer", "newlink_analyzer.exe");
 let analysisRunning = false;
 const { HeadsetControl, loadPcId } = require(path.join(ROOT, "src", "service", "headset-control.js"));
-const { RemoteLink } = require(path.join(ROOT, "src", "service", "remote-link.js"));
+const { RemoteLink, sharedAddress, REMOTE_PORT } = require(path.join(ROOT, "src", "service", "remote-link.js"));
+const firewall = require(path.join(ROOT, "src", "service", "firewall.js"));
 const { Hotspot, PREFIX: HOTSPOT_PREFIX } = require(path.join(ROOT, "src", "service", "hotspot.js"));
 const { PairingStore } = require(path.join(ROOT, "src", "service", "headset-pairing.js"));
 const { LiveStats } = require(path.join(ROOT, "src", "stats", "live.js"));
@@ -288,9 +289,11 @@ function onPairing(p) {
 /** Remote access follows its setting; `again`: its address changed. */
 function syncRemote(again = false) {
   const r = settings.remote || {};
-  if (remote && (!r.enabled || again)) { remote.stop(!r.enabled); remote = null; }
-  if (r.enabled && !remote && control) {
-    remote = new RemoteLink({ pairing: pairing(), control, host: String(r.host || "").trim(), name: os.hostname(), log: sessionLog, onPairing,
+  // A connection shared by Windows (ICS) with the headset behind another router: only the headset can reach the PC.
+  const lan = !r.enabled && !hotspotWanted() ? sharedAddress() : null;
+  if (remote && (!(r.enabled || lan) || again || remote.o.lan !== lan)) { remote.stop(!r.enabled && !remote.o.lan); remote = null; }
+  if ((r.enabled || lan) && !remote && control) {
+    remote = new RemoteLink({ lan, pairing: pairing(), control, host: String(r.host || "").trim(), name: os.hostname(), log: sessionLog, onPairing,
       certFile: path.join(app.getPath("appData"), "NewLink", "remote-cert.json"),
       onChange: () => sendToWindow("newlink:headset", headsetView()) });
     remote.start().catch((e) => sessionLog({ kind: "error", where: "remoteLink", message: String(e && e.message) }));
@@ -965,6 +968,7 @@ function registerIpc(win) {
     if (switched) syncEngine();
     return profilesReply();
   });
+  ipcMain.handle("newlink:allow-firewall", async () => ({ ok: await firewall.allow(process.execPath, REMOTE_PORT) }));
   // The code the headset shows, typed by the user (headset-control.js or, over the Internet, remote-pairing.js: enterCode).
   ipcMain.handle("newlink:pair-code", (_e, code) => ({ ok: !!((control && control.enterCode(code)) || (remote && remote.enterCode(code))) }));
   // "Forget the headset": its pairing only (the settings stay); it shows a code again the next time it connects.

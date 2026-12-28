@@ -3,6 +3,7 @@
 #include "../../src/nl_control.h"
 
 #include <android/log.h>
+#include <arpa/inet.h>
 #include <ifaddrs.h>
 #include <net/if.h>
 
@@ -106,6 +107,13 @@ std::string CallState() {
   }
   env.e->PopLocalFrame(nullptr);
   return out;
+}
+
+bool IsLocal(const std::string& host) {
+  in_addr ip{};
+  if (inet_pton(AF_INET, host.c_str(), &ip) != 1) return false;
+  const uint32_t a = ntohl(ip.s_addr);
+  return a >> 24 == 10 || a >> 20 == 0xAC1 || a >> 16 == 0xC0A8;
 }
 
 int LinkOf(in_addr peer) {

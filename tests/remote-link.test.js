@@ -6,9 +6,10 @@ const net = require("net");
 const os = require("os");
 const path = require("path");
 const tls = require("tls");
-const { RemoteLink, loadCertificate, hmac } = require("../src/service/remote-link");
+const { RemoteLink, isNear, sharedAddress, loadCertificate, hmac } = require("../src/service/remote-link");
 const { exchange, sha, mac } = require("../src/service/remote-pairing");
 const { MemoryPairing } = require("../src/service/headset-pairing");
+const { script } = require("../src/service/firewall");
 const { parseGateway, isPrivate } = require("../src/service/upnp");
 
 const ID = "00112233445566778899aabbccddeeff";
@@ -16,9 +17,9 @@ const freePort = () => new Promise((r) => { const s = net.createServer().listen(
 const until = async (f) => { for (let i = 0; i < 200 && !f(); i++) await new Promise((r) => setTimeout(r, 20)); assert.ok(f(), "timed out: " + f); };
 
 /** What Links.java does: one proven connection for `channel`. Resolves {socket, first: what came after the proof} or null when refused. */
-function headset(port, key, channel, tamper) {
+function headset(port, key, channel, tamper, host = "127.0.0.1") {
   return new Promise((resolve) => {
-    const s = tls.connect({ port, host: "127.0.0.1", rejectUnauthorized: false });
+    const s = tls.connect({ port, host, rejectUnauthorized: false });
     let buf = Buffer.alloc(0), k, nonce, mine;
     s.on("error", () => {});
     s.on("close", () => resolve(null));
@@ -156,6 +157,35 @@ module.exports = [
     } finally { await link.stop(true); }
     assert.strictEqual(told[told.length - 1].port, 0, "turned off: the headset forgets the address");
     assert.deepStrictEqual(closed, [ports[2]]);
+  }],
+  ["on a connection shared by Windows, only headsets of the local network may call, as if they were on its Wi-Fi", async () => {
+    const at = (address) => ({ a: [{ address, family: "IPv4" }], b: undefined });
+    assert.strictEqual(sharedAddress(at("192.168.137.1")), "192.168.137.1");
+    assert.strictEqual(sharedAddress(at("192.168.1.20")), null);
+    for (const ip of ["192.168.137.40", "::ffff:10.0.0.4", "172.20.0.9"]) assert.ok(isNear(ip), ip);
+    for (const ip of ["203.0.113.7", "::ffff:8.8.8.8", "100.70.1.1", "127.0.0.1", "2001:db8::1", undefined]) assert.ok(!isNear(ip), String(ip));
+    const pairing = new MemoryPairing(Buffer.alloc(16, 1)), key = crypto.randomBytes(32), asked = [];
+    pairing.add(ID, "VIVE XR Elite", key);
+    const ports = [await freePort(), await freePort(), await freePort()];
+    const link = new RemoteLink({ pairing, lan: "192.168.137.1", certFile: path.join(fs.mkdtempSync(path.join(os.tmpdir(), "newlink-lan-")), "cert.json"),
+      port: ports[2], localHost: "127.0.0.1", channelPorts: ports.slice(0, 2),
+      control: { peer: null, connect(r) { asked.push(r); this.peer = r; }, setRemote: () => assert.fail("no Internet address to give") },
+      upnp: { openPort: () => assert.fail("no port to open on a router") } });
+    await link.start();
+    try {
+      assert.deepStrictEqual(link.status, { state: "lan", address: "192.168.137.1" });
+      assert.strictEqual(await headset(ports[2], key, 0), null, "not from a local network");
+      const own = Object.values(os.networkInterfaces()).flat().find((x) => isNear(x.address));
+      if (!own) return;
+      const h = await headset(ports[2], key, 0, false, own.address);
+      await until(() => asked.length === 1);
+      assert.strictEqual(asked[0].link, null);
+      h.socket.destroy();
+    } finally { await link.stop(); }
+  }],
+  ["the firewall rule names this program only, whatever its path", () => {
+    const s = script("C:\\Users\\O'Neil\\NewLink.exe", 9949);
+    assert.ok(s.includes("$exe = 'C:\\Users\\O''Neil\\NewLink.exe'") && s.includes("-LocalPort 9949"));
   }],
   ["keeps the same certificate from one start to the next", () => {
     const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "newlink-cert-")), "cert.json");

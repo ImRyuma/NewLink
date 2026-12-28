@@ -41,7 +41,7 @@ struct Strings {
       *library_desc, *beta, *big_screen, *leave_big_screen, *recenter,
       *usb_cable, *remote_connecting, *remote_hint,
       *link_title, *link_mode, *link_now, *link_none, *choose, *chosen, *back,
-      *address, *address_title, *address_hint, *call_unreachable, *call_refused, *pair_hint_away;
+      *address, *address_title, *address_hint, *call_unreachable, *call_unreachable_lan, *call_refused, *pair_hint_away;
   const char *link_names[5], *link_notes[5];   // by nlc::Link, 0: automatic
 };
 const Strings kEn = {
@@ -89,6 +89,7 @@ const Strings kEn = {
     "Enter an address", "PC at an address",
     "For a PC elsewhere, yours or a friend's. Its address is in NewLink on that PC: Settings > General, Remote access.",
     "No answer. On that PC, NewLink must be open and remote access turned on and ready.",
+    "No answer. On that PC, open NewLink, then Settings > General, Remote access: turn it on if it shows no address, and choose Allow for Windows Firewall.",
     "That PC did not accept. Try again, and check that NewLink is up to date on it.",
     "Give this code to the person at that PC: a window of NewLink asks for it there. Only once: the headset then finds this PC by itself.",
     {"Automatic", "USB cable", "Hotspot", "Wi-Fi", "Internet"},
@@ -145,6 +146,7 @@ const Strings kFr = {
     "Saisir une adresse", "PC à une adresse",
     "Pour un PC ailleurs, le tien ou celui d'un ami. Son adresse est dans NewLink sur ce PC : Paramètres > Général, Accès à distance.",
     "Pas de réponse. Sur ce PC, NewLink doit être ouvert et l'accès à distance activé et prêt.",
+    "Pas de réponse. Sur ce PC, ouvre NewLink, puis Paramètres > Général, Accès à distance : active-le s'il n'affiche pas d'adresse, et choisis Autoriser pour le pare-feu Windows.",
     "Ce PC n'a pas accepté. Réessaie, et vérifie que NewLink y est à jour.",
     "Donne ce code à la personne devant ce PC : une fenêtre de NewLink le lui demande. Une seule fois : le casque retrouve ensuite ce PC tout seul.",
     {"Automatique", "Câble USB", "Hotspot", "Wi-Fi", "Internet"},
@@ -1048,7 +1050,7 @@ void Panel::PaintPcList() {
       Rect(L + 28, y + 30, 52, 36, 6, p.last_used ? kAccent : kDim, 3);
       Rect(L + 46, y + 70, 16, 6, 2, p.last_used ? kAccent : kDim);
       Text(p.name, L + 104, y + 48, 26, kText, true, 0, W - 400);
-      std::string sub = p.away ? t.link_names[nlc::kLinkInternet] : p.last_used ? t.last_used : t.available;
+      std::string sub = p.away ? t.link_names[p.lan ? nlc::kLinkWifi : nlc::kLinkInternet] : p.last_used ? t.last_used : t.available;
       if (p.flags & nlc::kSteamVrRunning) sub += std::string(" · ") + t.steamvr_open;
       Text(sub, L + 104, y + 80, kSmall, kDim, false, 0, W - 400);
       PanelAction a{PanelAction::kChoose, p.id};
@@ -1069,7 +1071,7 @@ void Panel::PaintAddress() {
   Glass(L, 176, cw, 88, 24, kSurface);
   Text(address_.empty() ? "0.0.0.0" : address_, L + 28, 234, 38, address_.empty() ? kFaint : kText, true, 0, cw - 56);
   const bool failed = c.call == Control::Snapshot::kUnreachable || c.call == Control::Snapshot::kRefused;
-  Wrap(failed ? c.call == Control::Snapshot::kRefused ? t.call_refused : t.call_unreachable : t.address_hint, L, 310, 22, 32, cw,
+  Wrap(failed ? c.call == Control::Snapshot::kRefused ? t.call_refused : c.lan ? t.call_unreachable_lan : t.call_unreachable : t.address_hint, L, 310, 22, 32, cw,
        failed ? kWarn : kDim);
   in_addr parsed;
   PanelAction call{PanelAction::kCallAddress, {}};
@@ -1182,8 +1184,8 @@ void Panel::Paint() {
     std::string name = c.wanted.name.empty() ? "PC" : c.wanted.name;
     Header("NewLink");
     Dots(270);
-    Text(Format(c.remote ? t.remote_connecting : heard ? t.connecting_to : t.waiting_for, name), kWidth / 2.0f, 350, 36, kText, true, 1, W);
-    if (!heard) Text(c.remote ? t.remote_hint : t.waiting_hint, kWidth / 2.0f, 404, 22, kDim, false, 1, W);
+    Text(Format(c.remote && !c.lan ? t.remote_connecting : heard ? t.connecting_to : t.waiting_for, name), kWidth / 2.0f, 350, 36, kText, true, 1, W);
+    if (!heard) Text(c.remote && !c.lan ? t.remote_hint : t.waiting_hint, kWidth / 2.0f, 404, 22, kDim, false, 1, W);
     ButtonAt(kWidth / 2 - 200, 500, 400, 64, t.other_pc, {PanelAction::kShowList, {}}, false);
     LinkButton(kWidth / 2 - 200, 584, 400, 64);
     Footer();
@@ -1193,7 +1195,7 @@ void Panel::Paint() {
   if (c.call == Control::Snapshot::kCalling) {
     Header("NewLink");
     Dots(270);
-    Text(Format(t.remote_connecting, c.call_host), kWidth / 2.0f, 350, 36, kText, true, 1, W);
+    Text(Format(c.lan ? t.connecting_to : t.remote_connecting, c.call_host), kWidth / 2.0f, 350, 36, kText, true, 1, W);
     ButtonAt(kWidth / 2 - 200, 500, 400, 64, t.other_pc, {PanelAction::kShowList, {}}, false);
     Footer();
     return;
