@@ -1,6 +1,6 @@
 "use strict";
 const assert = require("assert");
-const { gpuVendor, isIntegrated, hybridGpus, findSoftware, collect, checks, report, scrub, steamvrInfo, reportLogs, summary, scrubLog, lastSession, collectMore } = require("../src/service/diagnostics");
+const { gpuVendor, isIntegrated, hybridGpus, findSoftware, collect, checks, report, scrub, steamvrInfo, reportLogs, splitMeasures, summary, scrubLog, lastSession, collectMore } = require("../src/service/diagnostics");
 
 const ps = (obj) => async () => JSON.stringify(obj);
 const base = {
@@ -125,6 +125,14 @@ module.exports = [
     assert.strictEqual(rest.filter((l) => l.includes("video:")).length, 40, "the same statistics line, 40 times out of 300");
     assert.ok(rest.some((l) => l.includes("video: 0 ")) && rest.some((l) => l.includes("video: 299 ")), "from the first to the last");
     assert.ok(rest.some((l) => l.includes("cannot connect")), "events are all kept");
+    // The headset's measures come after its log; an older app sends the log alone.
+    const seconds = Array.from({ length: 1000 }, (_, i) => `t${i},90`);
+    const both = "NewLink: line\n=== measures ===\ntime_utc,fps\n" + seconds.join("\n") + "\n";
+    const h = reportLogs({ headset: both }), measures = h["Headset's measures, the last 15 minutes"].split("\n");
+    assert.strictEqual(h["Headset app's log, statistics thinned"], "NewLink: line");
+    assert.deepStrictEqual([measures.length, measures[0], measures[1], measures[900]], [901, "time_utc,fps", "t100,90", "t999,90"]);
+    assert.strictEqual(splitMeasures(both).csv.split("\n").length, 1002, "the CSV file has them all");
+    assert.deepStrictEqual(splitMeasures("NewLink: line"), { log: "NewLink: line", csv: "" });
     // SteamVR ran with another driver since: the session kept when it closed is used.
     const kept = reportLogs({ vrserver: "x [Error] - other", kept: lastSession(vrserver) });
     assert.ok(kept["last SteamVR session with NewLink, NewLink: start of the session"].includes("encoder: NVIDIA"));

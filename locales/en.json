@@ -509,7 +509,7 @@
   "app.diag.again.title": "Run the check again",
   "app.diag.report": "Create a report",
   "app.diag.report.title": "Support report",
-  "app.diag.report.desc": "A text file with this check and NewLink's recent logs, on this PC and in the connected headset, to attach to an issue. Best made with the headset connected. Your Windows user name and Internet addresses are left out; nothing is sent.",
+  "app.diag.report.desc": "A text file with this check and NewLink's recent logs, on this PC and in the connected headset, to attach to an issue. The headset's measures, second by second, also come as a .csv file next to it. Best made with the headset connected. Your Windows user name and Internet addresses are left out; nothing is sent.",
   "app.diag.reportDone": "Report created: its folder is open",
   "app.diag.steamvr.missing": "SteamVR is not installed",
   "app.diag.steamvr.missing.desc": "Install SteamVR from Steam: NewLink streams SteamVR games.",

@@ -509,7 +509,7 @@
   "app.diag.again.title": "Relancer la vérification",
   "app.diag.report": "Créer un rapport",
   "app.diag.report.title": "Rapport pour l'assistance",
-  "app.diag.report.desc": "Un fichier texte avec cette vérification et les journaux récents de NewLink, sur ce PC et dans le casque connecté, à joindre à un signalement. À créer de préférence casque connecté. Votre nom d'utilisateur Windows et les adresses Internet sont retirés ; rien n'est envoyé.",
+  "app.diag.report.desc": "Un fichier texte avec cette vérification et les journaux récents de NewLink, sur ce PC et dans le casque connecté, à joindre à un signalement. Les mesures du casque, seconde par seconde, sont aussi dans un fichier .csv à côté. À créer de préférence casque connecté. Votre nom d'utilisateur Windows et les adresses Internet sont retirés ; rien n'est envoyé.",
   "app.diag.reportDone": "Rapport créé : son dossier est ouvert",
   "app.diag.steamvr.missing": "SteamVR n'est pas installé",
   "app.diag.steamvr.missing.desc": "Installez SteamVR depuis Steam : NewLink diffuse les jeux SteamVR.",

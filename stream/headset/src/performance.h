@@ -1,6 +1,9 @@
 // What the performance overlay shows (Panel::PaintPerformance): one Sample per second, the last minute kept for its graphs.
 #pragma once
 #include <algorithm>
+#include <cstdio>
+#include <ctime>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -48,5 +51,49 @@ class History {
   std::vector<Sample> samples_;
   unsigned count_ = 0;
 };
+
+// The measures of the last two hours or so as CSV, one line a second, for the PC's support report (nlc::kLogRequest). In
+// memory only: nothing is written to the headset's storage, and they go with the app.
+class Log {
+ public:
+  static constexpr size_t kKept = 800 << 10;
+  static constexpr const char* kColumns =
+      "time_utc,fps,display_hz,app_hz,lost,latency_ms,game_steamvr_ms,encode_ms,network_ms,decode_ms,display_ms,"
+      "mbps,target_mbps,game_fps,battery_pct,battery_c,wifi_mbps,wifi_dbm,width_px,codec\n";
+  void Add(const Sample& s, time_t now) {
+    char when[32], line[256], pc[3][16] = {}, target[16] = "", game[16] = "";
+    tm utc{};
+#ifdef _WIN32
+    gmtime_s(&utc, &now);
+#else
+    gmtime_r(&now, &utc);
+#endif
+    std::strftime(when, sizeof when, "%Y-%m-%dT%H:%M:%SZ", &utc);
+    if (s.pc) {   // left empty when the PC did not say
+      const float v[3] = {s.latency.game, s.latency.encode, s.latency.network};
+      for (int i = 0; i < 3; i++) std::snprintf(pc[i], sizeof pc[i], "%.1f", v[i]);
+      std::snprintf(target, sizeof target, "%.0f", s.target_mbps);
+      std::snprintf(game, sizeof game, "%.1f", s.game_fps);
+    }
+    std::snprintf(line, sizeof line, "%s,%.1f,%.0f,%.1f,%d,%.1f,%s,%s,%s,%.1f,%.1f,%.1f,%s,%s,%d,%.1f,%d,%d,%d,%s\n", when, s.fps,
+                  s.hz, s.loop_hz, s.lost, s.latency.total, pc[0], pc[1], pc[2], s.latency.decode, s.latency.display, s.mbps,
+                  target, game, s.battery, s.temp_dc / 10.0f, s.wifi_mbps, s.wifi_dbm, s.width, s.hevc ? "hevc" : "h264");
+    std::lock_guard<std::mutex> l(mu_);
+    lines_ += line;
+    if (lines_.size() > kKept + (32 << 10)) lines_.erase(0, lines_.find('\n', lines_.size() - kKept) + 1);
+  }
+  std::string Csv() {   // "" when nothing was measured
+    std::lock_guard<std::mutex> l(mu_);
+    return lines_.empty() ? lines_ : kColumns + lines_;
+  }
+ private:
+  std::mutex mu_;
+  std::string lines_;
+};
+
+inline Log& SharedLog() {
+  static Log log;
+  return log;
+}
 
 }  // namespace perf

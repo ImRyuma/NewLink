@@ -1470,6 +1470,7 @@ void App::AddPerformance(const nlp::Stats& s, float secs, float display_ms) {
   p.target_mbps = pc.target_mbps;
   p.encoder = pc.encoder;
   performance_.Add(p);
+  perf::SharedLog().Add(p, std::time(nullptr));
 }
 
 void App::ApplyPendingConfig() {
@@ -3007,6 +3008,10 @@ void App::Frame() {
         bar.size = {Panel::kMetersWide, BarHigh()};
         layers[layer_count++] = reinterpret_cast<XrCompositionLayerBaseHeader*>(&bar);
       }
+    }
+    if (menu_settings_.performance && streaming && !desktop && !panel && (t.hand[0].buttons & t.hand[1].buttons & nlp::kBtnStickClick)) {
+      menu_settings_.performance = 0;   // both sticks pressed: away at once, back from the menu
+      SaveMenuSettings();
     }
     XrVector3f left_hand;
     if (menu_settings_.performance && panel_ok_ && streaming && !desktop && !panel &&

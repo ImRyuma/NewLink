@@ -1,4 +1,5 @@
 #include "control.h"
+#include "performance.h"
 #include "links.h"
 #include "shared.h"
 
@@ -577,7 +578,8 @@ void Control::Serve(int c) {
     buf.resize(n);
     if (n && !RecvAll(c, buf.data(), n)) break;
     if (head[0] == nlc::kLogRequest && authed_) {
-      const std::string log = OwnLog();   // read without the lock, which the display takes
+      std::string log = OwnLog();   // read without the lock, which the display takes
+      if (n >= 4 && buf[0] == 1) log += std::string("\n") + nlc::kMeasuresMark + "\n" + perf::SharedLog().Csv();
       for (size_t at = 0;; at += nlc::kMaxPayload) {
         const size_t len = at < log.size() ? std::min<size_t>(log.size() - at, nlc::kMaxPayload) : 0;
         std::lock_guard<std::mutex> g(mu_);
