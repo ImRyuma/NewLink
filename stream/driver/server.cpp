@@ -1182,9 +1182,8 @@ void StreamServer::OnAppMessage(uint8_t type, const uint8_t* d, size_t n) {
       break;
     }
     case nlp::kStats: {
-      if (n < sizeof(nlp::Stats)) return;
       nlp::Stats s;
-      std::memcpy(&s, d, sizeof s);
+      if (!nlp::ReadStats(d, n, &s)) return;
       pacer_.OnStats(s.slack_p05_ms, s.frames_shown, frame_period_ns_, s_.video_buffer);
       budget_.OnDecode(s.decode_ms, FramePacer::Now());
       if (NowMs() - last_app_stats_ms_ >= 10000) {
@@ -1194,7 +1193,7 @@ void StreamServer::OnAppMessage(uint8_t type, const uint8_t* d, size_t n) {
                       "%.1f Mb/s, vsync offset %.2f ms%s", s.frames_received, s.frames_shown, s.frames_replaced,
                       s.decode_ms, s.slack_p05_ms, s.slack_avg_ms, s.network_kbps / 1000, pacer_.offset_ns() / 1e6,
                       pacer_.locked() ? ", locked" : "");
-        Log(b);
+        Log(b + (s.loop_hz > 0 ? ", app loop " + std::to_string(int(s.loop_hz + 0.5f)) + " Hz" : std::string()));
       }
       break;
     }

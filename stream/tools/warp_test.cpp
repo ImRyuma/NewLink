@@ -75,6 +75,15 @@ static void Oval(float r, float e) {
 }
 
 int main() {
+  {
+    nlp::Stats sent{}, got{};
+    sent.frames_shown = 60;
+    sent.loop_hz = 40;
+    const auto* d = reinterpret_cast<const uint8_t*>(&sent);
+    Check(nlp::ReadStats(d, sizeof sent, &got) && got.loop_hz == 40, "statistics: the app's own rate is read");
+    Check(nlp::ReadStats(d, 40, &got) && got.frames_shown == 60 && got.loop_hz == 0, "statistics of an older headset app: read without it");
+    Check(!nlp::ReadStats(d, 39, &got), "statistics cut short: refused");
+  }
   const float r = 0.75f, e = 0.25f;
   const EdgeWarp w = EdgeWarp::Make(EdgeWarp::CenterForOneToOne(e, r), e, r);
   std::printf("      centre zone %.3f of the picture, k %.4f, centre kept within %.3f..%.3f\n", w.center, w.k,

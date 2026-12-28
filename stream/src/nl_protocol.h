@@ -9,7 +9,9 @@
 // Times are the headset's OpenXR XrTime (nanoseconds).
 #pragma once
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 
 namespace nlp {
 
@@ -462,7 +464,17 @@ struct Stats {
   float slack_avg_ms;
   float slack_p05_ms;           // 5th and 95th percentiles: the PC aims the 5th percentile at a small margin
   float slack_p95_ms;
+  // Came later (ReadStats).
+  float loop_hz;                // frames of the headset app itself: under the display's rate, it is too slow
 };
 #pragma pack(pop)
+
+// Reads a kStats message; an older headset app sends it without the last field (0 then). False: cut short.
+inline bool ReadStats(const uint8_t* d, size_t n, Stats* out) {
+  *out = {};
+  if (n < offsetof(Stats, loop_hz)) return false;
+  std::memcpy(out, d, n < sizeof *out ? n : sizeof *out);
+  return true;
+}
 
 }  // namespace nlp
