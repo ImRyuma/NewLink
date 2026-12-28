@@ -49,6 +49,7 @@ class Control {
     std::string call_host;
     bool lan = false;         // the call, or the PC wanted, is at an address of the local network
     uint32_t flags = 0;       // PcFlags of the connected PC
+    int64_t steamvr_closed_ns = 0;   // when SteamVR closed on the PC, 0 while it runs or once something else is asked
     int launch_target = 0;    // last Launch sent, 0 when none is waiting
     int launch_result = -1;   // its nlc::Result, -1 while waiting
     int64_t launch_ns = 0;
@@ -90,6 +91,7 @@ class Control {
   void SetLinkModeLocked(int mode);
   bool LinkAllowed(int link) const;
   bool Near(const Id& id) const;   // under mu_: whether the wanted PC may be joined this way
+  void SetFlags(uint32_t flags);   // under mu_
   void NoteDriverLink() { driver_link_ = authed_ && (flags_ & nlc::kSteamVrRunning) ? client_link_ : 0; }   // under mu_
   void FollowRemote();   // calls the wanted PC over the Internet while it is not heard here (links.h)
   void FollowCall();     // the address the user typed
@@ -136,6 +138,7 @@ class Control {
   bool wrong_ = false;
   std::string connected_name_;
   uint32_t flags_ = 0;
+  int64_t steamvr_closed_ns_ = 0;
   nlc::Capabilities caps_{};
   bool have_caps_ = false;
   int launch_target_ = 0, launch_result_ = -1;
