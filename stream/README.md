@@ -60,7 +60,7 @@ PC clock), `spaceWarp` (1: SteamVR runs at half of the headset's rate and the he
 down with Lanczos-3 and sharpened at that size, and the headset scales it back up, through PICO's NGSR on PICO headsets),
 `warpEdgePercent` (with edge compression, the
 sharpness left at the picture's borders, percent of the sharp zone's; the zone is sized to stay 1:1 and the quality
-falls linearly towards the borders; set from the app's presets and advanced settings), `foveaGaze` (foveated encoding, NVENC and D3D12 with
+falls linearly towards the borders; set from the app's presets and advanced settings), `foveaSize` (how wide its best quality is, 10 to 60 % of the picture, default 20), `foveaShow` (1: a green ring around it in the headset), `foveaGaze` (foveated encoding, NVENC and D3D12 with
 HEVC: quantizer steps finer where the eyes look and coarser far from there, 0 to 20, default 0: off; the picture keeps its
 shape, so it adds to edge compression; changed live), `refreshRate` (30 to 180), `bitrateKbps` (per eye), `adaptiveBitrate` (1, default: the bitrate follows
 what the network carries, up to `bitrateKbps`, from how much of the stream the headset has not acknowledged yet before

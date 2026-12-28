@@ -53,6 +53,7 @@ struct ServerSettings {
   // Foveated encoding (setting foveaGaze): quantizer steps taken off where the eyes look (Gaze messages) and added far
   // from there. 0: off. Changed live.
   int fovea_qp = 0;
+  int fovea_size = 20;   // setting foveaSize: how wide the best quality is around the gaze, percent of the picture. Changed live.
   bool fovea_show = false;   // setting foveaShow: a green ring in the picture around that zone, to check it. Changed live.
   nlp::EdgeWarp Warp() const {
     if (EncodeSize() >= eye_size || warp_edge_pct <= 0) return {};
@@ -312,6 +313,7 @@ class StreamServer {
   int64_t gaze_ms_ = 0;
   float look_[2] = {0.5f, 0.5f};
   std::atomic<int> fovea_qp_{0};
+  std::atomic<int> fovea_size_{20};
   std::atomic<bool> fovea_show_{false};
   std::atomic<bool> resize_pending_{false};   // pending_* under gpu_mu_
   int pending_encode_size_ = 0, pending_warp_edge_pct_ = 0;

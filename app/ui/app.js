@@ -358,7 +358,7 @@
     "game.resolution": "sd", "game.bitrate.smooth": 20, "game.bitrate.sd": 60, "game.bitrate.hd": 100, "game.bitrate.ultra": 150,
     "game.bitrate.uhd": 150, "game.bitrate.uhdplus": 150, "game.adaptiveBitrate": true, "game.frameSync": true, "game.spaceWarp": false, "game.videoBuffer": "1", "game.codec": "hevc", "game.tenBit": true,
     "game.sharpenRate": 0, "game.edgeCompression": false, "game.foveated": false, "game.saturation": 140,
-    "game.foveaStrength": "balanced", "game.foveaShow": false,
+    "game.foveaStrength": "balanced", "game.foveaZone": 20, "game.foveaShow": false,
     "game.edgePreset": "recommended", "game.edgeSize": 65, "game.edgeQuality": 15,
     "game.colorMode": "default", "game.superResolutionMode": "ngsr", "engine.refreshRate": 90,
   };
@@ -560,6 +560,7 @@
       needs("eyeGaze", t("app.streaming.foveated"), toggle("game.foveated", t("app.streaming.foveated"), t("app.streaming.foveated.desc"))),
       !get("game.foveated") ? null : row(t("app.streaming.foveaStrength"), t("app.streaming.foveaStrength.desc"),
         segmented("game.foveaStrength", ["light", "balanced", "strong"].map((v) => ({ v, label: t("app.fovea." + v) })), undefined, get("game.foveaStrength") || "balanced")),
+      !get("game.foveated") ? null : slider("game.foveaZone", 10, 60, 5, (v) => v + " %", t("app.streaming.foveaZone"), t("app.streaming.foveaZone.desc"), { fallback: 20 }),
       !get("game.foveated") ? null : toggle("game.foveaShow", t("app.streaming.foveaShow"), t("app.streaming.foveaShow.desc")),
     ];
     const streamLeft = left.length;

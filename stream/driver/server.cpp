@@ -157,6 +157,7 @@ StreamServer::StreamServer(ServerSettings s, LogFn log) : s_(std::move(s)), log_
   hand_smoothing_pct_ = s_.hand_smoothing_pct;
   controller_prediction_ms_ = s_.controller_prediction_ms;
   fovea_qp_ = s_.fovea_qp;
+  fovea_size_ = s_.fovea_size;
   fovea_show_ = s_.fovea_show;
   rate_.Reset(s_.bitrate_kbps, SteadyMs());
   rate_.set_enabled(s_.adaptive_bitrate);
@@ -671,6 +672,12 @@ void StreamServer::ApplyLive(const std::string& text) {
       s_.tracking = tracking;
       if (app_ready_ && app_) app_->Send(nlp::kTrackingRequest, &tracking, sizeof tracking);
     }
+  }
+  const std::string fz = LiveValue(text, "foveaSize");
+  const int fovea_size = std::clamp(std::atoi(fz.c_str()), 10, 60);
+  if (!fz.empty() && fovea_size != fovea_size_) {
+    fovea_size_ = fovea_size;
+    Log("live settings: foveated encoding's zone " + std::to_string(fovea_size) + "% of the picture wide");
   }
   const std::string ring = LiveValue(text, "foveaShow");
   if (!ring.empty() && (ring != "0") != fovea_show_) {
@@ -2074,10 +2081,9 @@ void StreamServer::EncoderThread(int e) {
     const int fovea_qp = looking && p.enc->HasQualityZone() ? fovea_qp_.load() : 0;
     float zone[4] = {};
     if (fovea_qp) {
-      constexpr float kLook = 0.1f;   // about 8 degrees around the gaze
       float z[2];
       nlp::oval::ToEncoded(warp, round, mid, look, z);
-      const float half = kLook * warp.k / warp.r;
+      const float half = fovea_size_ / 200.0f * warp.k / warp.r;
       zone[0] = z[0] - half; zone[1] = z[1] - half; zone[2] = z[0] + half; zone[3] = z[1] + half;
     }
     // Painted on the very picture the encoder gets, from the zone it is given: what one sees is what it does.
