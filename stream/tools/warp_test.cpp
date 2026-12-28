@@ -8,6 +8,7 @@
 
 #include "../src/nl_protocol.h"
 #include "../src/oval_warp.h"
+#include "../src/video_encoder.h"
 
 using nlp::EdgeWarp;
 
@@ -130,6 +131,31 @@ int main() {
   Check(std::fabs(nlp::FoveaCoord(255) - 1) < 1e-6f && nlp::FoveaCoord(0) == 0, "the centre byte covers 0..1");
   for (float ratio : {1472 / 2208.0f, 1856 / 2208.0f, 0.5f})
     for (float border : {0.1f, 0.25f, 0.7f}) Oval(ratio, border);
+  {
+    // The ring that shows the foveated encoder's zone: around the best quality of its QP map, within the picture.
+    using namespace newlink;
+    constexpr int kSize = 1792, kBlock = 32, kSide = kSize / kBlock;
+    EncoderConfig c;
+    c.width = c.height = kSize;
+    c.zone_qp = -6;
+    c.edge_qp = 6;
+    const float zone[4] = {0.45f, 0.2f, 0.7f, 0.45f};
+    int8_t map[kSide * kSide];
+    BuildZoneQpMap(c, zone, kBlock, kSide, kSide, map);
+    D3D11_RECT d[kZoneDots];
+    bool on_edge = ZoneDots(zone, kSize, d) == kZoneDots;
+    for (const D3D11_RECT& r : d) {
+      const float x = (r.left + r.right) / 2.0f, y = (r.top + r.bottom) / 2.0f, mx = 0.575f * kSize, my = 0.325f * kSize;
+      const auto qp = [&](float k) { return map[int(my + (y - my) * k) / kBlock * kSide + int(mx + (x - mx) * k) / kBlock]; };
+      on_edge = on_edge && qp(0.8f) == -6 && qp(1.6f) > -6;
+    }
+    Check(on_edge, "the ring goes around the best quality of the QP map");
+    const float corner[4] = {-0.1f, -0.1f, 0.1f, 0.1f};
+    const int n = ZoneDots(corner, kSize, d);
+    bool inside = n > 0 && n < kZoneDots;
+    for (int i = 0; i < n; i++) inside = inside && d[i].left >= 0 && d[i].top >= 0 && d[i].right <= kSize && d[i].bottom <= kSize;
+    Check(inside, "looking at a corner, only the dots in the picture are painted");
+  }
   std::printf(failures ? "%d failed\n" : "all passed\n", failures);
   return failures ? 1 : 0;
 }

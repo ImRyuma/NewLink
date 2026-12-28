@@ -157,6 +157,7 @@ StreamServer::StreamServer(ServerSettings s, LogFn log) : s_(std::move(s)), log_
   hand_smoothing_pct_ = s_.hand_smoothing_pct;
   controller_prediction_ms_ = s_.controller_prediction_ms;
   fovea_qp_ = s_.fovea_qp;
+  fovea_show_ = s_.fovea_show;
   rate_.Reset(s_.bitrate_kbps, SteadyMs());
   rate_.set_enabled(s_.adaptive_bitrate);
   rate_kbps_ = rate_.kbps();
@@ -670,6 +671,11 @@ void StreamServer::ApplyLive(const std::string& text) {
       s_.tracking = tracking;
       if (app_ready_ && app_) app_->Send(nlp::kTrackingRequest, &tracking, sizeof tracking);
     }
+  }
+  const std::string ring = LiveValue(text, "foveaShow");
+  if (!ring.empty() && (ring != "0") != fovea_show_) {
+    fovea_show_ = ring != "0";
+    Log(std::string("live settings: foveated encoding's zone ") + (fovea_show_ ? "shown" : "hidden"));
   }
   const std::string sr = LiveValue(text, "handSeparateRing");
   if (!sr.empty() && (sr != "0") != separate_ring_) {
@@ -2062,26 +2068,46 @@ void StreamServer::EncoderThread(int e) {
     }
     auto t0 = std::chrono::steady_clock::now();
     ID3D11Texture2D* nv12 = nullptr;
-    bool round = false;   // the shape of this frame's edge compression, told in its header
     const nlp::EdgeWarp warp = s_.Warp();
+    const bool round = warp.on && headset_round_;   // the shape of this frame's edge compression, told in its header
     const float mid[2] = {nlp::FoveaCoord(fovea_xy[0]), nlp::FoveaCoord(fovea_xy[1])};   // and its middle
+    const int fovea_qp = looking && p.enc->HasQualityZone() ? fovea_qp_.load() : 0;
+    float zone[4] = {};
+    if (fovea_qp) {
+      constexpr float kLook = 0.1f;   // about 8 degrees around the gaze
+      float z[2];
+      nlp::oval::ToEncoded(warp, round, mid, look, z);
+      const float half = kLook * warp.k / warp.r;
+      zone[0] = z[0] - half; zone[1] = z[1] - half; zone[2] = z[0] + half; zone[3] = z[1] + half;
+    }
+    // Painted on the very picture the encoder gets, from the zone it is given: what one sees is what it does.
+    const auto show_zone = [&](ID3D11RenderTargetView* rtv) {
+      ComPtr<ID3D11DeviceContext1> c1;
+      if (!fovea_qp || !fovea_show_ || FAILED(ctx_.As(&c1))) return;
+      D3D11_RECT dots[kZoneDots];
+      const float green[4] = {0, 1, 0, 1};
+      if (const int n = ZoneDots(zone, s_.EncodeSize(), dots)) c1->ClearView(rtv, green, dots, UINT(n));
+    };
     {
       std::lock_guard<std::mutex> g(gpu_mu_);
       if (s_.Warp().on) {
-        round = headset_round_;
         // Edge compression: sharpened at full size (into `sharp`), then squeezed.
         if (PcSharpen()) {
           DrawSharpen(p.copy_srv.Get(), p.sharp_rtv.Get(), s_.eye_size, s_.eye_size, mid[0], mid[1], kSharpenOvershoot, round);
         }
         DrawWarp(p, mid[0], mid[1], round);
+        show_zone(p.warped_rtv.Get());
         nv12 = p.conv.Convert(p.warped.Get());
       } else if (p.scaled) {
         ScaleSharpen(p);
+        show_zone(PcSharpen() ? p.warped_rtv.Get() : p.scaled_rtv.Get());
         nv12 = p.conv.Convert(PcSharpen() ? p.warped.Get() : p.scaled.Get());
       } else if (PcSharpen()) {
         DrawSharpen(p.copy_srv.Get(), p.warped_rtv.Get(), s_.eye_size, s_.eye_size, 0.5f, 0.5f, kSharpenOvershoot);
+        show_zone(p.warped_rtv.Get());
         nv12 = p.conv.Convert(p.warped.Get());
       } else {
+        show_zone(p.rtv.Get());
         nv12 = p.conv.Convert(p.copy.Get());
       }
       if (e == 0 && drawn) ready = SignalGpu();
@@ -2092,16 +2118,11 @@ void StreamServer::EncoderThread(int e) {
       p.copy_free = true;
     }
     p.cv.notify_all();
-    const int fovea_qp = looking ? fovea_qp_.load() : 0;
-    if (fovea_qp && p.enc->HasQualityZone()) {
+    if (fovea_qp) {
       // Foveated encoding: the picture keeps its shape, only the bitrate goes where the eyes look. At the same bitrate a
       // moving, detailed view gained 1.7 to 3 dB there, more than a third more bitrate would; moving the edge
       // compression's sharp zone instead gained 0.3 at most, and showed as the view sliding.
-      constexpr float kLook = 0.1f;   // about 8 degrees around the gaze
-      float z[2];
-      nlp::oval::ToEncoded(warp, round, mid, look, z);
-      const float half = kLook * warp.k / warp.r;
-      p.enc->SetZone(z[0] - half, z[1] - half, z[0] + half, z[1] + half, -fovea_qp, fovea_qp);
+      p.enc->SetZone(zone[0], zone[1], zone[2], zone[3], -fovea_qp, fovea_qp);
     } else if (ZoneQp(*p.enc)) {
       // The sharp zone in the encoded picture: the warp's 1:1 centre (as DrawWarp places it), else the middle.
       const nlp::EdgeWarp& w = warp;

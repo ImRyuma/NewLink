@@ -296,6 +296,8 @@
   "app.streaming.foveated.desc": "Follows your eyes and spends the bitrate where you look: fewer compression blocks there, a little more to the side, where the eye does not see them. The picture keeps its size, so it goes along with edge compression. Needs the headset's eye tracking turned on and calibrated, and an NVIDIA graphics card.",
   "app.streaming.foveaStrength": "Foveated encoder strength",
   "app.streaming.foveaStrength.desc": "How much quality moves from the sides to where you look. If you notice the sides shimmering, choose Light.",
+  "app.streaming.foveaShow": "Show the sharp zone",
+  "app.streaming.foveaShow.desc": "A green ring in the headset around the place that gets the best quality. It must follow your eyes. No ring: the headset does not give your gaze, or the graphics card cannot do it. Quality falls slowly past the ring.",
   "app.streaming.foveaSize": "Sharp zone size",
   "app.streaming.edgeSize.desc": "Share of the picture's width and height kept at full sharpness, in the middle. Larger: only the very rim is blurred, but more pixels to encode and decode.",
   "app.streaming.foveaQuality": "Quality outside the zone",

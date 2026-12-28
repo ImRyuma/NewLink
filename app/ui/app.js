@@ -358,7 +358,7 @@
     "game.resolution": "sd", "game.bitrate.smooth": 20, "game.bitrate.sd": 60, "game.bitrate.hd": 100, "game.bitrate.ultra": 150,
     "game.bitrate.uhd": 150, "game.bitrate.uhdplus": 150, "game.adaptiveBitrate": true, "game.frameSync": true, "game.spaceWarp": false, "game.videoBuffer": "1", "game.codec": "hevc", "game.tenBit": true,
     "game.sharpenRate": 0, "game.edgeCompression": false, "game.foveated": false, "game.saturation": 140,
-    "game.foveaStrength": "balanced",
+    "game.foveaStrength": "balanced", "game.foveaShow": false,
     "game.edgePreset": "recommended", "game.edgeSize": 65, "game.edgeQuality": 15,
     "game.colorMode": "default", "game.superResolutionMode": "ngsr", "engine.refreshRate": 90,
   };
@@ -554,12 +554,13 @@
         return r;
       })(),
       // Edge compression sends the picture's rim smaller, with presets or sliders (foveaRows); the foveated encoder spends
-      // the bitrate where the eyes look (headsets with eye tracking, HEVC only). They add up.
+      // the bitrate where the eyes look (headsets with eye tracking). They add up.
       needs("edgeWarp", t("app.streaming.edges"), toggle("game.edgeCompression", t("app.streaming.edges"), t("app.streaming.edges.desc"))),
       ...(get("game.edgeCompression") ? foveaRows() : []),
-      get("game.codec") === "avc" ? null : needs("eyeGaze", t("app.streaming.foveated"), toggle("game.foveated", t("app.streaming.foveated"), t("app.streaming.foveated.desc"))),
-      get("game.codec") === "avc" || !get("game.foveated") ? null : row(t("app.streaming.foveaStrength"), t("app.streaming.foveaStrength.desc"),
+      needs("eyeGaze", t("app.streaming.foveated"), toggle("game.foveated", t("app.streaming.foveated"), t("app.streaming.foveated.desc"))),
+      !get("game.foveated") ? null : row(t("app.streaming.foveaStrength"), t("app.streaming.foveaStrength.desc"),
         segmented("game.foveaStrength", ["light", "balanced", "strong"].map((v) => ({ v, label: t("app.fovea." + v) })), undefined, get("game.foveaStrength") || "balanced")),
+      !get("game.foveated") ? null : toggle("game.foveaShow", t("app.streaming.foveaShow"), t("app.streaming.foveaShow.desc")),
     ];
     const streamLeft = left.length;
     // PICO's compositor super resolution (headset app 0.1.49+): NGSR, GSR or off, each with what it brings and costs.
