@@ -139,6 +139,7 @@ class StreamServer {
   TrackedPose head() const;
   TrackedPose controller_pose(int side) const;  // 0 left, 1 right
   ControllerInput controller_input(int side) const;
+  nlp::Battery battery() const;   // the headset's and the controllers', -1 while unknown
   Fov fov(int eye) const;
   // The projection SteamVR actually renders with (GetProjectionRaw, then each frame's own projection): sent to the
   // headset with the stream, which shows the picture with exactly that field of view.
@@ -260,6 +261,7 @@ class StreamServer {
   uintptr_t face_socket_ = ~uintptr_t(0);              // UDP socket to VRCFaceTracking (INVALID_SOCKET: none yet)
   void SendFace(const uint8_t* d, size_t n);
   ControllerInput input_[2];
+  nlp::Battery battery_{{-1, -1, -1}, {-1, -1, -1}};   // under track_mu_
   Fov fov_[2];
   Fov render_fov_[2];
   bool render_fov_set_ = false;
