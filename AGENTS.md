@@ -61,10 +61,9 @@ powershell -ExecutionPolicy Bypass -File tools/package.ps1                      
 To see the interface without building anything, serve the repository's folder (`python -m http.server 8080 --bind
 127.0.0.1`) and open `http://127.0.0.1:8080/app/ui/index.html`: it runs on sample data.
 
-C++ tests are targets of `stream/build.ps1`, and programs in `build/stream` that return 0 when they pass: `warp_test`,
-`auth_test`, `keyboard_test`, `update_test`, `pacer_test`, `hand_test`, `body_fb_test`, `chaperone_test`,
-`space_warp_test`, `mic_gain_test`, `compositor_test` (needs a GPU). Run the ones near your change. `nl_runtime_test`
-must not run while NewLink streams.
+`warp_test`, `auth_test`, `keyboard_test`, `update_test`, `pacer_test`, `hand_test`, `body_fb_test`, `chaperone_test`,
+`space_warp_test`, `chroma_key_test`, `mic_gain_test`, `compositor_test` (needs a GPU). Run the ones near your change.
+`nl_runtime_test` must not run while NewLink streams.
 
 Outputs: `build/stream/newlink` (driver), `build/stream/headset/NewLink.apk`, `build/NewLink/` (app).
 Logs: `tools/headset-log.ps1 [-Setup|-Errors|-Follow] [-Device <ip>:5555]` for the headset (never dump the full logcat);
