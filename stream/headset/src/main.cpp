@@ -42,6 +42,7 @@
 #include "telemetry.h"
 #include "wifi_lock.h"
 #include "decoder.h"
+#include "../../src/fovea.h"
 #include "../../src/oval_warp.h"
 #include "net.h"
 #include "panel.h"
@@ -115,6 +116,7 @@ constexpr const char* kPicoEyePermission = "com.picovr.permission.EYE_TRACKING";
 // Meta's (Quest Pro face cameras and eye tracker), runtime permissions too.
 constexpr const char* kMetaFacePermission = "com.oculus.permission.FACE_TRACKING";
 constexpr const char* kMetaEyePermission = "com.oculus.permission.EYE_TRACKING";
+constexpr const char* kAndroidXrEyePermission = "android.permission.EYE_TRACKING_FINE";
 bool HasMicPermission(JNIEnv* env, jobject activity) { return HasPermission(env, activity, kMicPermission); }
 
 // Edge compression is undone per vertex of a grid (uniform grid = n, n x n quads) instead of per pixel: the picture
@@ -130,8 +132,11 @@ uniform highp float ahead;       // 0: not moved
 uniform highp vec4 warp;
 uniform highp vec3 fovea;
 uniform highp float oval;        // > 0: the round shape (oval_warp.h)
+uniform highp vec4 part;         // foveated encoder (fovea.h): where the view lies in the decoded picture, scale and offset; 0: not used
+uniform highp vec4 area;         // what is drawn of the view, corner and size (GL's y)
+uniform highp vec2 used;         // the picture's share of the decoder's buffer (EyeVideo::used)
 out highp vec2 uv;
-out highp vec2 at;   // where uv lies in the (edge-compressed) picture
+out highp vec2 at;   // where uv lies in the decoded picture
 
 // Where a point of the full picture lies in the edge-compressed picture, per axis, the centre zone at c
 // (EdgeWarp::Forward).
@@ -161,8 +166,9 @@ void main() {
     int cx = (v == 1 || v == 3 || v == 4) ? 1 : 0, cy = (v == 2 || v == 4 || v == 5) ? 1 : 0;
     p = vec2(float(q - (q / grid) * grid + cx), float(q / grid + cy)) / float(grid);
   }
+  p = area.xy + p * area.zw;
   uv = vec2(p.x, 1.0 - p.y);   // picture row 0 is the top, GL's y = 0 is the bottom
-  at = grid == 0 ? uv : Warp(uv);
+  at = (part.x > 0.0 ? uv * part.xy + part.zw : grid == 0 ? uv : Warp(uv)) * used;
   gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
   if (ahead > 0.0 && all(greaterThan(p, vec2(0.0))) && all(lessThan(p, vec2(1.0))))   // the border stays: no gap
     gl_Position.xy += texture(moves, p).xy * ahead;
@@ -201,6 +207,7 @@ uniform float saturation;  // saturated mode: factor on the HSV saturation (PICO
 // picture pixels, or skipped one: the whole picture came out blurred.
 in highp vec2 uv;
 in highp vec2 at;   // edge compression undone per vertex (kVs)
+uniform highp vec4 disc;   // DISC, the foveated encoder's: its middle in the view, its sharp and its outer radius
 out vec4 color;
 
 #ifdef KEY
@@ -226,7 +233,7 @@ float Kernel(float d2, float lobe) {
 }
 
 vec3 Upscale() {
-  vec2 src = uv / texel - 0.5;           // position in picture pixels, pixel centres on integers
+  vec2 src = at / texel - 0.5;           // position in picture pixels, pixel centres on integers
   vec2 base = floor(src), f = src - base;
   vec2 uv0 = (base + 0.5) * texel;
   // 4 x 4 neighbourhood without the corners: rows y = -1..2, columns x = -1..2.
@@ -350,8 +357,16 @@ void main() {
     if (Outside() < 0.0) l = mix(l, vec3(0.0, 0.6, 0.15), tint);
     if (abs(Outside()) < 0.0025) l = vec3(0.0, 1.0, 0.2);
   }
+#ifdef DISC
+  highp float from = distance(uv, disc.xy);
+#endif
 #ifdef KEY
+#ifdef DISC
+  if (from > disc.z) discard;   // a hard rim: blending needs the alpha the key uses
+#endif
   color = vec4(l * alpha, alpha);   // premultiplied
+#elif defined(DISC)
+  color = vec4(l, 1.0 - smoothstep(disc.z, disc.w, from));
 #else
   color = vec4(l, 1.0);
 #endif
@@ -397,6 +412,7 @@ struct EyeVideo {
   FramePose pose;
   EGLImageKHR egl_image = EGL_NO_IMAGE_KHR;
   GLuint texture = 0;
+  float used[2] = {1, 1};      // the picture's share of the decoder's buffer
 };
 
 // A picture replaced by a newer one, kept until the GPU has finished the draws that read it: handed back to the
@@ -505,8 +521,8 @@ class App {
   PFNEGLCREATEIMAGEKHRPROC eglCreateImageKHR_ = nullptr;
   PFNEGLDESTROYIMAGEKHRPROC eglDestroyImageKHR_ = nullptr;
   PFNGLEGLIMAGETARGETTEXTURE2DOESPROC glEGLImageTargetTexture2DOES_ = nullptr;
-  GLuint program_ = 0, upscale_program_ = 0, vao_ = 0;
-  GLuint key_program_ = 0;        // the chroma key's, built when it is first switched on
+  GLuint program_ = 0, disc_program_ = 0 /* the foveated encoder's disc */, upscale_program_ = 0, vao_ = 0;
+  GLuint key_program_ = 0, key_disc_program_ = 0;   // the chroma key's, built when it is first switched on
   bool key_program_tried_ = false;
   // OpenXR
   XrInstance instance_ = XR_NULL_HANDLE;
@@ -557,6 +573,7 @@ class App {
   bool sr_expanded_ = true;
   bool PicoSrOnVideo() const {
     if (!PicoSuperResolution()) return false;
+    if (fovea_.on()) return sr_expanded_;
     if (warp_.on) return sr_expanded_ && swapchains_[0].width > int(cfg_.width);
     return swapchains_[0].width == int(cfg_.width);
   }
@@ -567,6 +584,7 @@ class App {
   bool RuntimeSharpens() const { return PicoSuperResolution() || MetaFilterOnVideo(); }
   // Edge compression of the current stream (StreamConfig.warp_*): the shader undoes it into an output_size swapchain.
   nlp::EdgeWarp warp_;
+  nlp::Fovea fovea_;   // the foveated encoder's picture (StreamConfig.fovea_*), in place of it; off without one
   int64_t latency_ns_ = 0;         // measured: display time of a picture minus the time its pose was sampled
   int64_t horizon_ns_ = 0;         // how far ahead of the display time the sent pose is
   uint32_t last_shown_frame_ = 0;
@@ -610,17 +628,11 @@ class App {
            a_btn_b_ = XR_NULL_HANDLE, a_menu_ = XR_NULL_HANDLE, a_haptic_ = XR_NULL_HANDLE,
            a_battery_ = XR_NULL_HANDLE;   // PICO
   XrSpace grip_space_[2] = {}, aim_space_[2] = {};
-  // Eye gaze (XR_EXT_eye_gaze_interaction), for the foveated encoding: sent while the PC asks (kTrackGaze). Kept in an
-  // action set of its own, made only when the last stream asked for the gaze (GazeFile): the controllers' set stays
-  // exactly as it was without the foveated encoder. Action sets are attached once per session, so a change applies at
-  // the app's next start.
+  // Eye gaze (XR_EXT_eye_gaze_interaction), for the foveated encoding: read and sent while the PC asks (kTrackGaze). In
+  // an action set of its own, on headsets where nothing else gives the gaze: the controllers' set stays as it is.
   bool has_eye_gaze_ = false;
   XrActionSet gaze_set_ = XR_NULL_HANDLE;
   XrAction a_gaze_ = XR_NULL_HANDLE;
-  std::string GazeFile() const {
-    return std::string(app_->activity->internalDataPath ? app_->activity->internalDataPath : ".") + "/gaze-wanted";
-  }
-  void RememberGazeWanted(uint32_t tracking);
   XrSpace gaze_space_ = XR_NULL_HANDLE;
   int gaze_log_state_ = -100;
   uint32_t gaze_log_n_ = 0;
@@ -748,6 +760,7 @@ bool App::InitEgl() {
   if (!eglGetNativeClientBufferANDROID_ || !eglCreateImageKHR_ || !glEGLImageTargetTexture2DOES_) return false;
 
   program_ = LinkVideo("");
+  disc_program_ = LinkVideo("#define DISC 1\n");
   upscale_program_ = LinkVideo("#define UPSCALE 1\n");
   if (!program_) return false;
   if (!upscale_program_) LOGE("upscaling shader failed: pictures are shown with plain filtering");
@@ -911,6 +924,7 @@ bool App::InitXr() {
     caps_.vendor_id = sp.vendorId;
   }
   has_eye_gaze_ = has_eye_gaze_ && gaze_props.supportsEyeGazeInteraction;
+  if (!has_eye_gaze_) caps_.features &= ~nlc::kFeatEyeGaze;   // listed by headsets without eye tracking too
   LOGI("eye gaze: %s", has_eye_gaze_ ? "yes" : "no");
   PFN_xrGetOpenGLESGraphicsRequirementsKHR gles_req = nullptr;
   xrGetInstanceProcAddr(instance_, "xrGetOpenGLESGraphicsRequirementsKHR", reinterpret_cast<PFN_xrVoidFunction*>(&gles_req));
@@ -972,7 +986,7 @@ bool App::InitXr() {
   if (body_face_.meta_body_inside_out()) caps_.features |= nlc::kFeatBodyTrackingInsideOut;
   if (body_face_.pico_face_available()) caps_.features |= nlc::kFeatFaceTrackingPico;
   if (!body_face_.fb_face_available()) caps_.features &= ~nlc::kFeatFaceTrackingFb;   // listed but not usable
-  if (body_face_.fb_eyes_available()) caps_.features |= nlc::kFeatEyeGaze;
+  if (body_face_.fb_eyes_available() || body_face_.pico_face_available()) caps_.features |= nlc::kFeatEyeGaze;
   // HTC: the face needs HTC's face or eye tracker plugged in; its eye weights also give the foveated encoder a gaze.
   if (!body_face_.htc_face_available()) caps_.features &= ~nlc::kFeatFaceTrackingHtc;   // listed but no tracker
   if (body_face_.htc_eye_available()) caps_.features |= nlc::kFeatEyeGaze;
@@ -1091,12 +1105,12 @@ void App::InitActions() {
   // A runtime refuses the whole list for one path it does not know: then without the touch paths.
   for (const auto& p : nlv::ControllerProfiles(xr_))
     if (!suggest(p, true)) suggest(p, false);
-  const bool gaze_wanted = has_eye_gaze_ && access(GazeFile().c_str(), F_OK) == 0;
-  LOGI("eye gaze action: %s", gaze_wanted ? "made (foveated encoder)" : has_eye_gaze_ ? "not made (foveated encoder off)" : "unavailable");
+  // Meta's eye tracker and PICO's face data give the gaze without it (SendGaze).
+  const bool gaze_action = has_eye_gaze_ && !body_face_.fb_eyes_available() && !body_face_.pico_face_available();
   XrActionSetCreateInfo gsi{XR_TYPE_ACTION_SET_CREATE_INFO};
   std::strcpy(gsi.actionSetName, "newlink_gaze");
   std::strcpy(gsi.localizedActionSetName, "NewLink gaze");
-  if (gaze_wanted && XrOk(xrCreateActionSet(instance_, &gsi, &gaze_set_), "gaze action set")) {
+  if (gaze_action && XrOk(xrCreateActionSet(instance_, &gsi, &gaze_set_), "gaze action set")) {
     // Its own set and profile, on /user/eyes_ext: the controllers' bindings stay as they are.
     XrActionCreateInfo ai{XR_TYPE_ACTION_CREATE_INFO};
     ai.actionType = XR_ACTION_TYPE_POSE_INPUT;
@@ -1135,28 +1149,14 @@ void App::InitActions() {
   XrOk(xrAttachSessionActionSets(session_, &at), "xrAttachSessionActionSets");
 }
 
-// The PC wants the gaze (foveated encoder) or not: remembered for the next start, when the gaze action set is made.
-void App::RememberGazeWanted(uint32_t tracking) {
-  if (!has_eye_gaze_) return;
-  const bool want = (tracking & nlp::kTrackGaze) != 0, have = access(GazeFile().c_str(), F_OK) == 0;
-  if (want == have) return;
-  if (want) {
-    if (FILE* f = std::fopen(GazeFile().c_str(), "w")) std::fclose(f);
-  } else {
-    std::remove(GazeFile().c_str());
-  }
-  LOGI("eye gaze %s from the next start (foveated encoder %s)", want ? "on" : "off", want ? "on" : "off");
-}
-
-// Where the eyes look for the frame at `time`, in the head's space: the PC moves the sharp zone of the edge
-// compression there. Sent even when the eyes are not tracked (flags 0), so the PC knows to wait rather than give up.
-// Sources, best first:
-//   - XR_EXT_eye_gaze_interaction, when the runtime tracks it (orientation tracked bit: Meta Quest Pro, ...);
-//   - Meta's per-eye tracker (XR_FB_eye_tracking_social), both eyes averaged: works at once, without the gaze action
-//     set, so without restarting the app;
+// Where the eyes look for the frame at `time`, in the head's space: the foveated encoder's disc goes there. Sent even when the
+// eyes are not tracked (flags 0). Sources, best first:
+//   - XR_EXT_eye_gaze_interaction, when the runtime tracks it (orientation tracked bit): HTC, PICO Neo3 Pro Eye, Android
+//     XR and any other headset with the standard extension;
+//   - Meta's per-eye tracker (XR_FB_eye_tracking_social), both eyes averaged;
 //   - PICO's face data: its eye-look weights (EyeLookUp/Down/In/Out of each eye), from the eye tracker. On a PICO 4
 //     Pro the EXT gaze is only a fixed placeholder (identity, valid but never tracked), while these weights follow
-//     the eyes. Works without the gaze action set, so without restarting the app.
+//     the eyes. HTC's eye weights the same way, when its standard gaze is not tracked.
 void App::SendGaze(XrTime time) {
   nlp::Gaze g{};
   g.time = time;
@@ -1185,10 +1185,10 @@ void App::SendGaze(XrTime time) {
   float lx, ly;
   if (!source && body_face_.ReadEyeLook(&lx, &ly)) {
     // Angles calibrated on PICO's own gaze (BodyFace::ReadEyeLook). `setprop debug.newlink.gaze_gain <percent>` scales
-    // both. PICO renews them some 20 times a second: followed smoothly (time constant 60 ms) rather than in jumps.
+    // both. PICO renews them some 20 times a second: followed smoothly (time constant 30 ms) rather than in jumps.
     const float gain = gaze_gain_ / 100.0f;
     const float tx = std::max(-1.0f, std::min(1.0f, lx * gain)), ty = std::max(-1.0f, std::min(1.0f, ly * gain));
-    const float a = look_init_ ? 1.0f - std::exp(-1.0f / (std::max(30.0f, refresh_hz_) * 0.06f)) : 1.0f;
+    const float a = look_init_ ? 1.0f - std::exp(-1.0f / (std::max(30.0f, refresh_hz_) * 0.03f)) : 1.0f;
     look_init_ = true;
     look_x_ += (tx - look_x_) * a;
     look_y_ += (ty - look_y_) * a;
@@ -1389,6 +1389,11 @@ bool App::UpdateVideo(int eye, uint32_t min_frame, uint32_t keep) {
     eye_out_gap_ns_ += std::abs(pose.ready_ns - video_[0].pose.ready_ns);
     eye_gaps_++;
   }
+  // Decoders round the buffer up (2000 x 1040 comes in 2016 x 1056 on a PICO 4 Pro) and a texture covers all of it.
+  AHardwareBuffer_Desc d{};
+  AHardwareBuffer_describe(hb, &d);
+  v.used[0] = d.width > cfg_.width ? float(cfg_.width) / float(d.width) : 1;
+  v.used[1] = d.height > cfg_.height ? float(cfg_.height) / float(d.height) : 1;
   glBindTexture(GL_TEXTURE_EXTERNAL_OES, v.texture);
   glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
   glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
@@ -1428,11 +1433,10 @@ void App::ApplyPendingConfig() {
   // which clears video_ready_: a PC that comes back starts its frames again.
   if (video_ready_ && c.mode == cfg_.mode && c.codec == cfg_.codec && c.width == cfg_.width && c.height == cfg_.height &&
       c.fps == cfg_.fps && c.output_size == cfg_.output_size && c.warp_center == cfg_.warp_center &&
-      c.warp_edge == cfg_.warp_edge && c.super_resolution == cfg_.super_resolution) {
+      c.warp_edge == cfg_.warp_edge && c.fovea_low == cfg_.fovea_low && c.fovea_inset == cfg_.fovea_inset && c.super_resolution == cfg_.super_resolution) {
     cfg_ = c;
     want_audio_ = c.audio;
     ConfigureTracking(c.tracking);
-    RememberGazeWanted(c.tracking);
     return;
   }
   video_ready_ = false;
@@ -1457,6 +1461,7 @@ void App::ApplyPendingConfig() {
     }
     if (cfg_.mode != nlp::kModeDesktop) desktop_placed_ = false;   // entering desktop mode: in front of the user
     warp_ = nlp::EdgeWarp{};
+    fovea_ = nlp::Fovea{};
     LOGI("desktop: %ux%u, %.0f fps", c.width, c.height, c.fps);
     bool ok = decoders_[0].Start(c.codec, int(c.width), int(c.height), c.fps);
     cfg_ = c;
@@ -1476,9 +1481,11 @@ void App::ApplyPendingConfig() {
     sr_expanded_ = !(__system_property_get("debug.newlink.sr_up", p) > 0 && p[0] == '0');
   }
   LOGI("super resolution: %s", !xr_.pico_layer_settings ? "not offered by the runtime" : pico_sr_ == 2 ? "NGSR" : pico_sr_ == 1 ? "GSR" : "off");
-  const bool smaller = c.output_size > c.width && c.output_size <= 8192;
-  warp_ = smaller ? nlp::EdgeWarp::Make(c.warp_center, c.warp_edge, float(c.width) / float(c.output_size)) : nlp::EdgeWarp{};
-  const bool compositor_sr = smaller && !warp_.on && PicoSuperResolution();
+  fovea_ = c.output_size <= 8192 ? nlp::Fovea{int(c.output_size), int(c.fovea_low), int(c.fovea_inset)} : nlp::Fovea{};
+  if (!fovea_.on() || fovea_.width() != int(c.width) || fovea_.height() != int(c.height)) fovea_ = nlp::Fovea{};
+  const bool smaller = fovea_.on() || (c.output_size > c.width && c.output_size <= 8192);
+  warp_ = smaller && !fovea_.on() ? nlp::EdgeWarp::Make(c.warp_center, c.warp_edge, float(c.width) / float(c.output_size)) : nlp::EdgeWarp{};
+  const bool compositor_sr = smaller && !warp_.on && !fovea_.on() && PicoSuperResolution();
   const int out_w = smaller && !compositor_sr ? int(c.output_size) : int(c.width);
   const int out_h = smaller && !compositor_sr ? int(c.output_size) : int(c.height);
   if ((out_w != swapchains_[0].width || out_h != swapchains_[0].height) && !CreateSwapchains(out_w, out_h)) {
@@ -1488,6 +1495,9 @@ void App::ApplyPendingConfig() {
     return;
   }
   if (compositor_sr) LOGI("upscaling %ux%u to %u per eye: PICO compositor, %s", c.width, c.height, c.output_size, pico_sr_ == 2 ? "NGSR" : "GSR");
+  else if (fovea_.on())
+    LOGI("foveated: %ux%u, the view at %d px and an inset of %d px, drawn at %dx%d per eye%s", c.width, c.height, fovea_.low, fovea_.inset,
+         out_w, out_h, sr_expanded_ && PicoSuperResolution() ? ", then PICO compositor super resolution" : "");
   else if (warp_.on)
     LOGI("edge compression: %ux%u expanded to %dx%d per eye, centre at %.0f%% density%s", c.width, c.height, out_w, out_h,
          warp_.k * 100, sr_expanded_ && PicoSuperResolution() ? ", then PICO compositor super resolution" : "");
@@ -1501,7 +1511,6 @@ void App::ApplyPendingConfig() {
   cfg_ = c;
   want_audio_ = c.audio;
   ConfigureTracking(c.tracking);
-  RememberGazeWanted(c.tracking);
   video_ready_ = ok;
   if (ok) net_.Send(nlp::kKeyFrameRequest, nullptr, 0);
 }
@@ -1639,6 +1648,7 @@ void App::SendInfoIfChanged(const XrView* views, const XrFrameState& fs) {
   // `setprop debug.newlink.round 0` asks for the square edge compression, for comparisons.
   char round_off[PROP_VALUE_MAX] = "";
   if (!(__system_property_get("debug.newlink.round", round_off) > 0 && round_off[0] == '0')) info.flags |= nlp::kInfoRoundWarp;
+  info.flags |= nlp::kInfoFovea;
   // When the runtime sharpens the video (PICO's super resolution, Meta's compositor filter), our shader stays light:
   // the PC sharpens instead.
   // The PC's own setting gives the strength: the menu's is greyed then.
@@ -1755,7 +1765,8 @@ nlp::Tracking App::ReadTracking(XrTime target, XrTime display, const XrSpaceLoca
   if (state_ == XR_SESSION_STATE_FOCUSED && action_set_) {
     XrActiveActionSet aas[2] = {{action_set_, XR_NULL_PATH}, {gaze_set_, XR_NULL_PATH}};
     XrActionsSyncInfo si{XR_TYPE_ACTIONS_SYNC_INFO};
-    si.countActiveActionSets = gaze_set_ ? 2 : 1;
+    si.countActiveActionSets = 1;
+    if (gaze_set_ && (cfg_.tracking & nlp::kTrackGaze)) aas[si.countActiveActionSets++] = {gaze_set_, XR_NULL_PATH};
     si.activeActionSets = aas;
     xrSyncActions(session_, &si);
     for (int h = 0; h < 2; h++) {
@@ -1964,7 +1975,7 @@ bool App::UpdatePanel(nlp::Tracking& t, const XrSpaceLocation& head, bool stream
   m.menu_open = menu_open_;
   m.library_settings = library_settings_;
   m.library_page = library_page_;
-  m.eye_width = int(cfg_.width);
+  m.eye_width = fovea_.on() ? fovea_.full : int(cfg_.width);
   m.fps = refresh_hz_;
   m.mbps = stat_mbps_;
   m.decode_ms = stat_decode_ms_;
@@ -2247,6 +2258,9 @@ void App::DrawDesktop() {
   glUniform4f(glGetUniformLocation(program_, "warp"), 0, 0, 0, 1);
   glUniform3f(glGetUniformLocation(program_, "fovea"), 0.5f, 0.5f, 1);
   glUniform1f(glGetUniformLocation(program_, "oval"), 0.0f);
+  glUniform4f(glGetUniformLocation(program_, "part"), 0, 0, 0, 0);
+  glUniform4f(glGetUniformLocation(program_, "area"), 0, 0, 1, 1);
+  glUniform2fv(glGetUniformLocation(program_, "used"), 1, video_[0].used);
   glUniform1i(glGetUniformLocation(program_, "moves"), 1);   // on the video's unit, left there, the draw is refused: black screen
   glUniform1f(glGetUniformLocation(program_, "ahead"), 0.0f);
   glUniform1i(glGetUniformLocation(program_, "color_mode"), 0);
@@ -2658,7 +2672,6 @@ void App::Frame() {
         if (req >= 0) {
           cfg_.tracking = uint32_t(req);
           ConfigureTracking(cfg_.tracking);
-          RememberGazeWanted(cfg_.tracking);
         }
         net_.Send(nlp::kTracking, &t, sizeof t);
         if (cfg_.tracking & nlp::kTrackGaze) SendGaze(target);
@@ -2699,6 +2712,7 @@ void App::Frame() {
     if (key_wanted && !key_program_tried_) {
       key_program_tried_ = true;
       key_program_ = LinkVideo("#define KEY 1\n");
+      key_disc_program_ = LinkVideo("#define KEY 1\n#define DISC 1\n");
     }
     const bool see = passthrough_.Show(home ? menu_settings_.passthrough : key_wanted && key_program_);
     const bool room = see && home, keyed = see && !home;
@@ -2744,48 +2758,78 @@ void App::Frame() {
         else layer_fov = {sent_info_.fov[e][0], sent_info_.fov[e][1], sent_info_.fov[e][2], sent_info_.fov[e][3]};
       }
       if (vr_video) {
-        const bool up = !keyed && upscale_program_ && cfg_.width && sc.width > int(cfg_.width) && upscale_on_ && !warp_.on;
-        const GLuint prog = keyed ? key_program_ : up ? upscale_program_ : program_;
-        glUseProgram(prog);
-        if (keyed) {
-          const ChromaKey k = ChromaKey::Make(menu_settings_.key_color, menu_settings_.key_tolerance);
-          glUniform3fv(glGetUniformLocation(prog, "key_rgb"), 1, k.rgb);
-          glUniform4f(glGetUniformLocation(prog, "key_ycc"), k.y, k.cb, k.cr, k.y_weight);
-          glUniform2f(glGetUniformLocation(prog, "key_range"), k.from, k.to);
-        }
-        glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_EXTERNAL_OES, video_[e].texture);
-        glUniform1i(glGetUniformLocation(prog, "tex"), 0);
-        glUniform2f(glGetUniformLocation(prog, "texel"), 1.0f / float(cfg_.width ? cfg_.width : sc.width),
-                    1.0f / float(cfg_.height ? cfg_.height : sc.height));
-        glUniform1f(glGetUniformLocation(prog, "sharp"), sharp_shown_);
-        glUniform1f(glGetUniformLocation(prog, "sharp_over"), kSharpOvershoot);
-        if (warp_.on) glUniform4f(glGetUniformLocation(prog, "warp"), warp_.h, warp_.k, warp_.q, 1.0f / warp_.r);
-        else glUniform4f(glGetUniformLocation(prog, "warp"), 0, 0, 0, 1);
-        // The centre zone aligned on whole pixels exactly as the PC did (EdgeWarp::Align).
-        const int full = int(cfg_.output_size ? cfg_.output_size : sc.width);
+        const bool up = !keyed && upscale_program_ && cfg_.width && sc.width > int(cfg_.width) && upscale_on_ && !warp_.on && !fovea_.on();
         const FramePose& shown = video_[e].pose;
-        const bool round = warp_.on && shown.round;
-        const auto align = [&](float c) { return round ? nlp::oval::Align(c, warp_.k, warp_.r, full) : warp_.Align(c, full); };
-        glUniform3f(glGetUniformLocation(prog, "fovea"), align(shown.fovea[0]), align(shown.fovea[1]), warp_.edge);
-        glUniform1f(glGetUniformLocation(prog, "oval"), round ? 1.0f : 0.0f);
-        glUniform1f(glGetUniformLocation(prog, "tint"), fovea_tint_ / 100.0f);
-        glUniform1i(glGetUniformLocation(prog, "color_mode"),
-                    menu_settings_.color >= 0 ? menu_settings_.color : int(cfg_.color_mode <= 2 ? cfg_.color_mode : 0));
-        glUniform1f(glGetUniformLocation(prog, "saturation"),
-                    cfg_.saturation ? float(std::min(300u, cfg_.saturation)) / 100.0f : 1.4f);
-        glUniform1i(glGetUniformLocation(prog, "moves"), 1);   // never the video's unit: another kind of sampler
-        glUniform1f(glGetUniformLocation(prog, "ahead"), moves ? nlw::Ahead(warp_again_[e]) : 0.0f);
-        if (moves) {
-          glActiveTexture(GL_TEXTURE1);
-          glBindTexture(GL_TEXTURE_2D, moves);
+        // Foveated: the low picture over the whole view, then the disc on top: 1.8 ms of GPU per eye on a PICO 4 Pro
+        // against 2.05 for one shader doing both. With that one the runtime kept switching its super resolution on and off.
+        for (int pass = 0; pass < (fovea_.on() ? 2 : 1); pass++) {
+          const bool disc = pass == 1;
+          const GLuint prog = keyed ? (disc ? key_disc_program_ : key_program_) : disc ? disc_program_ : up ? upscale_program_ : program_;
+          glUseProgram(prog);
+          if (keyed) {
+            const ChromaKey k = ChromaKey::Make(menu_settings_.key_color, menu_settings_.key_tolerance);
+            glUniform3fv(glGetUniformLocation(prog, "key_rgb"), 1, k.rgb);
+            glUniform4f(glGetUniformLocation(prog, "key_ycc"), k.y, k.cb, k.cr, k.y_weight);
+            glUniform2f(glGetUniformLocation(prog, "key_range"), k.from, k.to);
+          }
           glActiveTexture(GL_TEXTURE0);
-          if (e == 0) warp_frames_++;
+          glBindTexture(GL_TEXTURE_EXTERNAL_OES, video_[e].texture);
+          glUniform1i(glGetUniformLocation(prog, "tex"), 0);
+          const float* used = video_[e].used;
+          glUniform2fv(glGetUniformLocation(prog, "used"), 1, used);
+          glUniform2f(glGetUniformLocation(prog, "texel"), used[0] / float(cfg_.width ? cfg_.width : sc.width),
+                      used[1] / float(cfg_.height ? cfg_.height : sc.height));
+          glUniform1f(glGetUniformLocation(prog, "sharp"), fovea_.on() && !disc ? 0.0f : sharp_shown_);
+          glUniform1f(glGetUniformLocation(prog, "sharp_over"), kSharpOvershoot);
+          if (warp_.on) glUniform4f(glGetUniformLocation(prog, "warp"), warp_.h, warp_.k, warp_.q, 1.0f / warp_.r);
+          else glUniform4f(glGetUniformLocation(prog, "warp"), 0, 0, 0, 1);
+          // The centre zone aligned on whole pixels exactly as the PC did (EdgeWarp::Align).
+          const int full = int(cfg_.output_size ? cfg_.output_size : sc.width);
+          const bool round = warp_.on && shown.round;
+          const auto align = [&](float c) { return round ? nlp::oval::Align(c, warp_.k, warp_.r, full) : warp_.Align(c, full); };
+          glUniform3f(glGetUniformLocation(prog, "fovea"), align(shown.fovea[0]), align(shown.fovea[1]), warp_.edge);
+          glUniform1f(glGetUniformLocation(prog, "oval"), round ? 1.0f : 0.0f);
+          // Where this pass draws in the view (area), and where the view lies in the decoded picture (part).
+          float area[4] = {0, 0, 1, 1}, part[4] = {0, 0, 0, 0};
+          if (fovea_.on()) {
+            const float size = float(fovea_.full), w = float(fovea_.width()), h = float(fovea_.height()), side = float(fovea_.inset) / size;
+            const auto left = [&](int a) { return fovea_.Origin(uint8_t(std::lround(shown.fovea[a] * 255))); };
+            const int x = left(0), y = left(1);
+            const float low[4] = {float(fovea_.low) / w, float(fovea_.low) / h, 0, 0};
+            const float inset[4] = {size / w, size / h, float(fovea_.low + nlp::Fovea::kGap - x) / w, float(-y) / h};
+            std::copy_n(disc ? inset : low, 4, part);
+            if (disc) {
+              area[0] = float(x) / size; area[1] = 1 - float(y) / size - side; area[2] = area[3] = side;
+              glUniform4f(glGetUniformLocation(prog, "disc"), float(x) / size + side / 2, float(y) / size + side / 2,
+                          fovea_.Radius() / size, side / 2);
+            }
+          }
+          glUniform4fv(glGetUniformLocation(prog, "area"), 1, area);
+          glUniform4fv(glGetUniformLocation(prog, "part"), 1, part);
+          glUniform1f(glGetUniformLocation(prog, "tint"), fovea_tint_ / 100.0f);
+          glUniform1i(glGetUniformLocation(prog, "color_mode"),
+                      menu_settings_.color >= 0 ? menu_settings_.color : int(cfg_.color_mode <= 2 ? cfg_.color_mode : 0));
+          glUniform1f(glGetUniformLocation(prog, "saturation"),
+                      cfg_.saturation ? float(std::min(300u, cfg_.saturation)) / 100.0f : 1.4f);
+          glUniform1i(glGetUniformLocation(prog, "moves"), 1);   // never the video's unit: another kind of sampler
+          glUniform1f(glGetUniformLocation(prog, "ahead"),
+                      moves ? nlw::Ahead(warp_again_[e]) : 0.0f);
+          if (moves) {
+            glActiveTexture(GL_TEXTURE1);
+            glBindTexture(GL_TEXTURE_2D, moves);
+            glActiveTexture(GL_TEXTURE0);
+            if (e == 0 && !disc) warp_frames_++;
+          }
+          const int grid = warp_.on || moves ? kWarpGrid : disc ? 1 : 0;
+          glUniform1i(glGetUniformLocation(prog, "grid"), grid);
+          glBindVertexArray(vao_);
+          if (disc && !keyed) {   // its rim fades into the low picture; the layer's own alpha stays
+            glEnable(GL_BLEND);
+            glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
+          }
+          glDrawArrays(GL_TRIANGLES, 0, grid ? grid * grid * 6 : 3);
+          glDisable(GL_BLEND);
         }
-        const int grid = warp_.on || moves ? kWarpGrid : 0;
-        glUniform1i(glGetUniformLocation(prog, "grid"), grid);
-        glBindVertexArray(vao_);
-        glDrawArrays(GL_TRIANGLES, 0, grid ? grid * grid * 6 : 3);
         if (panel) scene_.DrawVeil(0.55f);
       } else if (room) {
         glClearColor(0, 0, 0, 0);
@@ -3050,8 +3094,8 @@ bool App::Init() {
     RequestPermissions(env_, app_->activity->clazz, {kMicPermission, kMetaFacePermission, kMetaEyePermission});
   else if (body_face_.face_available())
     RequestPermissions(env_, app_->activity->clazz, {kMicPermission, kPicoFacePermission, kPicoEyePermission});
-  else if (has_eye_gaze_)   // eye tracking without PICO's face data: the foveated encoding's gaze (Meta's permission)
-    RequestPermissions(env_, app_->activity->clazz, {kMicPermission, kPicoEyePermission, kMetaEyePermission});
+  else if (has_eye_gaze_)   // eye tracking without PICO's face data: the foveated encoding's gaze
+    RequestPermissions(env_, app_->activity->clazz, {kMicPermission, kPicoEyePermission, kMetaEyePermission, kAndroidXrEyePermission});
   else
     RequestPermissions(env_, app_->activity->clazz, {kMicPermission});
   panel_ok_ = scene_.Init() && panel_.Init(env_, app_->activity->clazz) && MakeSwapchain(panel_sc_, Panel::kWidth, Panel::kHeight);

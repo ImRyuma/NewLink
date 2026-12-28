@@ -165,7 +165,7 @@ int main(int argc, char** argv) {
       std::vector<uint8_t> out2;
       bool ok2 = true;
       for (auto& x : e.e)
-        if (x && e.zone) x->SetZone(0.3f, 0.3f, 0.7f, 0.7f);
+        if (x && e.zone) x->SetZone(0.3f, 0.3f, 0.7f, 0.7f, ec.zone_qp, ec.edge_qp);
       auto t0 = std::chrono::steady_clock::now();
       std::thread twin;
       if (e.e[1]) twin = std::thread([&] { ok2 = e.e[1]->Encode(nv12, int64_t(f) * 10'000'000 / 90, f == 0, out2); });

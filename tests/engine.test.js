@@ -174,7 +174,7 @@ module.exports = [
   ["turns the streaming tab into the NewLink driver's settings", () => {
     const game = { resolution: "hd", bitrate: { hd: 150 }, codec: "hevc", sharpenRate: 65, colorMode: "hsv1_4" };
     assert.deepStrictEqual(newlinkStreamSettings(game, RESOLUTIONS),
-      { eyeSize: 2208, encodeSize: 0, bitrateKbps: 75000, adaptiveBitrate: 1, frameSync: 1, spaceWarp: 0, videoBuffer: 1, foveaGaze: 0, codec: "hevc", tenBit: 1, colorMode: "hsv1_4", sharpenPercent: 65, saturationPercent: 140, superResolution: "ngsr" },
+      { eyeSize: 2208, encodeSize: 0, bitrateKbps: 75000, adaptiveBitrate: 1, frameSync: 1, spaceWarp: 0, videoBuffer: 1, foveaGaze: 0, foveaZone: 30, foveaOutside: 40, foveaShow: 0, codec: "hevc", tenBit: 1, colorMode: "hsv1_4", sharpenPercent: 65, saturationPercent: 140, superResolution: "ngsr" },
       "super resolution keeps the full picture and sharpens it in the headset");
     assert.strictEqual(newlinkStreamSettings(Object.assign({}, game, { edgeCompression: true }), RESOLUTIONS).encodeSize, 1888, "the recommended edges");
     assert.strictEqual(newlinkStreamSettings(Object.assign({}, game, { edgeCompression: true, edgePreset: "light", resolution: "ultra" }), RESOLUTIONS).encodeSize, 2000,
@@ -182,7 +182,7 @@ module.exports = [
     assert.strictEqual(newlinkStreamSettings(Object.assign({}, game, { edgeCompression: true, resolution: "uhd" }), RESOLUTIONS).encodeSize, 2208,
       "at most what the headset decodes");
     const plain = newlinkStreamSettings({ resolution: "sd", bitrate: {}, codec: "avc", colorMode: "weird" }, RESOLUTIONS);
-    assert.deepStrictEqual(plain, { eyeSize: 1920, encodeSize: 0, bitrateKbps: 30000, adaptiveBitrate: 1, frameSync: 1, spaceWarp: 0, videoBuffer: 1, foveaGaze: 0, codec: "h264", tenBit: 0, colorMode: "default", sharpenPercent: 0, saturationPercent: 140, superResolution: "ngsr" });
+    assert.deepStrictEqual(plain, { eyeSize: 1920, encodeSize: 0, bitrateKbps: 30000, adaptiveBitrate: 1, frameSync: 1, spaceWarp: 0, videoBuffer: 1, foveaGaze: 0, foveaZone: 30, foveaOutside: 40, foveaShow: 0, codec: "h264", tenBit: 0, colorMode: "default", sharpenPercent: 0, saturationPercent: 140, superResolution: "ngsr" });
     assert.strictEqual(newlinkStreamSettings({}, RESOLUTIONS).sharpenPercent, 0, "off unless set");
     assert.strictEqual(newlinkStreamSettings({ sharpenRate: 140 }, RESOLUTIONS).sharpenPercent, 100);
     assert.strictEqual(newlinkStreamSettings({ adaptiveBitrate: false }, RESOLUTIONS).adaptiveBitrate, 0, "adaptive bitrate turned off");
@@ -192,28 +192,22 @@ module.exports = [
     assert.strictEqual(newlinkStreamSettings({ superResolutionMode: "gsr" }, RESOLUTIONS).superResolution, "gsr");
     assert.strictEqual(newlinkStreamSettings({ superResolutionMode: "off" }, RESOLUTIONS).superResolution, "off");
     assert.strictEqual(newlinkStreamSettings({ superResolutionMode: "weird" }, RESOLUTIONS).superResolution, "ngsr", "NGSR unless GSR or off");
-    const fov = newlinkStreamSettings(Object.assign({}, game, { foveated: true }), RESOLUTIONS);
-    assert.deepStrictEqual([fov.encodeSize, fov.foveaGaze], [1904, 1], "the foveated encoder compresses like the edges, and follows the eyes");
-    assert.strictEqual(fov.warpEdgePercent, 60, "the border quality goes to the driver (at least 60 % following the eyes), which sizes the zone 1:1");
-    const light = newlinkStreamSettings(Object.assign({}, game, { edgeCompression: true, foveaPreset: "sharp", edgePreset: "light", edgeSize: 80 }), RESOLUTIONS);
-    assert.deepStrictEqual([light.encodeSize, light.warpEdgePercent], [1696, 15], "a preset ignores the sliders, and the foveated encoder's settings");
-    const lightGaze = newlinkStreamSettings(Object.assign({}, game, { foveated: true, foveaPreset: "light" }), RESOLUTIONS);
-    assert.deepStrictEqual([lightGaze.encodeSize, lightGaze.warpEdgePercent], [1856, 60], "following the eyes, the borders keep 60 %");
-    const lowGaze = newlinkStreamSettings(Object.assign({}, game, { foveated: true, foveaPreset: "custom", foveaSize: 30, foveaQuality: 10 }), RESOLUTIONS);
-    assert.strictEqual(lowGaze.warpEdgePercent, 60, "a custom border quality below 60 % is raised while following the eyes");
+    const fov = (g) => { const s = newlinkStreamSettings(Object.assign({}, game, { foveated: true }, g), RESOLUTIONS); return [s.foveaGaze, s.foveaZone, s.foveaOutside, s.foveaShow, s.encodeSize]; };
+    assert.deepStrictEqual(fov({ foveaShow: true }), [1, 30, 40, 1, 1888], "edge compression stands in on a headset app too old for it");
+    assert.deepStrictEqual(fov({ foveaZone: 5, foveaOutside: 99 }), [1, 15, 70, 0, 1888], "out-of-range sliders are clamped");
+    assert.deepStrictEqual(fov({ foveated: false, foveaZone: 40, foveaShow: true }), [0, 40, 40, 0, 0], "off unless turned on, its ring too");
+    const light = newlinkStreamSettings(Object.assign({}, game, { edgeCompression: true, edgePreset: "light", edgeSize: 80 }), RESOLUTIONS);
+    assert.deepStrictEqual([light.encodeSize, light.warpEdgePercent], [1696, 15], "a preset ignores the sliders");
     const sharp = newlinkStreamSettings(Object.assign({}, game, { edgeCompression: true, edgePreset: "sharp" }), RESOLUTIONS);
     assert.deepStrictEqual([sharp.encodeSize, sharp.warpEdgePercent], [2048, 25], "the sharpest preset encodes more");
     assert.strictEqual(newlinkStreamSettings(Object.assign({}, game, { edgeCompression: true, edgePreset: "nope" }), RESOLUTIONS).encodeSize, 1888,
       "an unknown preset is the recommended one");
-    assert.strictEqual(fov.warpCurve, undefined, "only the linear fall: no curve setting");
     const big = newlinkStreamSettings(Object.assign({}, game, { edgeCompression: true, edgePreset: "custom", edgeSize: 70, edgeQuality: 50 }), RESOLUTIONS);
     assert.deepStrictEqual([big.encodeSize, big.warpEdgePercent], [2048, 50], "a larger zone and more quality outside encode more pixels");
     const small = newlinkStreamSettings(Object.assign({}, game, { edgeCompression: true, edgePreset: "custom", edgeSize: 15, edgeQuality: 10 }), RESOLUTIONS);
     assert.deepStrictEqual([small.encodeSize, small.warpEdgePercent], [1472, 10], "a small zone (25 % at least) and little quality outside encode fewer");
     const odd = newlinkStreamSettings(Object.assign({}, game, { edgeCompression: true, resolution: "ultra", edgePreset: "custom", edgeSize: 500, edgeQuality: "x" }), RESOLUTIONS);
     assert.deepStrictEqual([odd.encodeSize, odd.warpEdgePercent], [2208, 25], "out-of-range sliders are clamped");
-    const half = newlinkStreamSettings(Object.assign({}, game, { foveated: true, foveaPreset: "custom", foveaSize: 17.5, foveaQuality: 60 }), RESOLUTIONS);
-    assert.strictEqual(half.encodeSize, 1856, "the zone keeps its half percent (35 % shown)");
     assert.strictEqual(plain.warpEdgePercent, undefined, "no border quality without compression");
     assert.strictEqual(newlinkStreamSettings({ codec: "av1" }, RESOLUTIONS).codec, "hevc", "an older AV1 choice falls back to HEVC");
     assert.strictEqual(newlinkStreamSettings({ codec: "hevc", tenBit: false }, RESOLUTIONS).tenBit, 0, "10-bit can be turned off");
@@ -245,7 +239,7 @@ module.exports = [
     const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "nl-live-")), "NewLink", "stream-live.txt");
     const v = newlinkStreamSettings({ colorMode: "hsv1_4", saturation: 165, sharpenRate: 70 }, RESOLUTIONS);
     assert.ok(writeStreamLive(v, file));
-    assert.strictEqual(fs.readFileSync(file, "utf8"), "colorMode=hsv1_4\nsaturationPercent=165\nsuperResolution=ngsr\nsharpenPercent=70\nadaptiveBitrate=1\nfoveaGaze=0\nbitrateKbps=50000\nencodeSize=0\nframeSync=1\nspaceWarp=0\nvideoBuffer=1\n");
+    assert.strictEqual(fs.readFileSync(file, "utf8"), "colorMode=hsv1_4\nsaturationPercent=165\nsuperResolution=ngsr\nsharpenPercent=70\nadaptiveBitrate=1\nfoveaGaze=0\nfoveaZone=30\nfoveaOutside=40\nfoveaShow=0\nbitrateKbps=50000\nencodeSize=0\nframeSync=1\nspaceWarp=0\nvideoBuffer=1\n");
     assert.ok(LIVE_KEYS.includes("game.bitrate") && LIVE_KEYS.includes("game.foveated") && !LIVE_KEYS.includes("game.resolution"), "presets apply live, the render resolution does not");
     assert.ok(LIVE_KEYS.includes("game.superResolutionMode") && LIVE_KEYS.includes("game.colorMode") && LIVE_KEYS.includes("audio.micVolume") && LIVE_KEYS.includes("game.adaptiveBitrate") && LIVE_KEYS.includes("game.frameSync") && LIVE_KEYS.includes("game.videoBuffer"));
     assert.ok(writeStreamLive({ faceTracking: 2, micDevice: "", bodyTrackers: "waist", refreshRate: 90 }, file));

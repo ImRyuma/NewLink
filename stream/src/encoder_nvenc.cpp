@@ -19,7 +19,6 @@ struct NvencEncoder::Api {
 namespace {
 
 constexpr UINT kNvidia = 0x10DE;
-constexpr int kCtb = 32;   // HEVC coding tree block: the QP map's granularity
 
 // Same rate control buffer as the Media Foundation encoder (encoder_mf.cpp VbvBits): two frames at the mean bitrate.
 uint32_t VbvBits(int kbps, int fps) { return uint32_t(double(kbps) * 1000.0 * 2.0 / double(fps > 1 ? fps : 90)); }
@@ -159,8 +158,8 @@ bool NvencEncoder::Init(ID3D11Device* device, const EncoderConfig& c, std::strin
   ir_cap.capsToQuery = NV_ENC_CAPS_SUPPORT_INTRA_REFRESH;
   int intra_refresh = 0;
   if (api_->f.nvEncGetEncodeCaps(enc_, codec, &ir_cap, &intra_refresh) != NV_ENC_SUCCESS) intra_refresh = 0;
+  rc.qpMapMode = NV_ENC_QP_MAP_DELTA;   // all zeros (no zone): the rate control's own QP
   if (c.hevc) {
-    rc.qpMapMode = NV_ENC_QP_MAP_DELTA;   // all zeros (no zone): the rate control's own QP
     NV_ENC_CONFIG_HEVC& h = cfg.encodeCodecConfig.hevcConfig;
     if (intra_refresh) {
       h.enableIntraRefresh = 1;
@@ -220,8 +219,9 @@ bool NvencEncoder::Init(ID3D11Device* device, const EncoderConfig& c, std::strin
   bb.version = NV_ENC_CREATE_BITSTREAM_BUFFER_VER;
   if (!Check(api_->f.nvEncCreateBitstreamBuffer(enc_, &bb), "bitstream buffer", error)) return false;
   bitstream_ = bb.bitstreamBuffer;
-  map_w_ = (c.width + kCtb - 1) / kCtb;
-  map_h_ = (c.height + kCtb - 1) / kCtb;
+  map_block_ = c.hevc ? 32 : 16;   // the HEVC coding tree block set above, H.264's macroblock
+  map_w_ = (c.width + map_block_ - 1) / map_block_;
+  map_h_ = (c.height + map_block_ - 1) / map_block_;
   qp_map_.assign(size_t(map_w_) * size_t(map_h_), 0);
   zone_dirty_ = true;
   name_ = std::string("NVIDIA NVENC ") + (c.hevc ? (ten ? "HEVC Main10" : "HEVC") : "H.264") + " P" +
@@ -230,8 +230,10 @@ bool NvencEncoder::Init(ID3D11Device* device, const EncoderConfig& c, std::strin
   return true;
 }
 
-void NvencEncoder::SetZone(float x0, float y0, float x1, float y1) {
-  if (x0 == zone_[0] && y0 == zone_[1] && x1 == zone_[2] && y1 == zone_[3]) return;
+void NvencEncoder::SetZone(float x0, float y0, float x1, float y1, int zone_qp, int edge_qp) {
+  if (x0 == zone_[0] && y0 == zone_[1] && x1 == zone_[2] && y1 == zone_[3] && zone_qp == c_.zone_qp && edge_qp == c_.edge_qp) return;
+  c_.zone_qp = zone_qp;
+  c_.edge_qp = edge_qp;
   zone_[0] = x0; zone_[1] = y0; zone_[2] = x1; zone_[3] = y1;
   zone_dirty_ = true;
 }
@@ -275,14 +277,12 @@ bool NvencEncoder::Encode(ID3D11Texture2D* frame, int64_t time_100ns, bool key_f
   pp.pictureStruct = NV_ENC_PIC_STRUCT_FRAME;
   pp.inputTimeStamp = uint64_t(time_100ns);
   if (key_frame) pp.encodePicFlags = NV_ENC_PIC_FLAG_FORCEIDR | NV_ENC_PIC_FLAG_OUTPUT_SPSPPS;
-  if (c_.hevc) {
-    if (zone_dirty_) {
-      BuildZoneQpMap(c_, zone_, kCtb, map_w_, map_h_, qp_map_.data());
-      zone_dirty_ = false;
-    }
-    pp.qpDeltaMap = qp_map_.data();
-    pp.qpDeltaMapSize = uint32_t(qp_map_.size());
+  if (zone_dirty_) {
+    BuildZoneQpMap(c_, zone_, map_block_, map_w_, map_h_, qp_map_.data());
+    zone_dirty_ = false;
   }
+  pp.qpDeltaMap = qp_map_.data();
+  pp.qpDeltaMapSize = uint32_t(qp_map_.size());
   pp.completionEvent = done_event_;
   bool ok = f.nvEncEncodePicture(enc_, &pp) == NV_ENC_SUCCESS;
   if (ok && done_event_ && on_queued) on_queued();

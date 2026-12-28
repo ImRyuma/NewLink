@@ -76,7 +76,8 @@ headset touches. Most steps are a table entry, not new code.
 
 Meta Quest Pro (`body_face.cpp`): the face's 70 weights are sent as Meta gives them (`nlp::kFaceFb`), with each
 eye's direction, and NewLink's VRCFaceTracking module maps them to Unified Expressions; the eye tracker also gives the
-foveated encoder its gaze without restarting the app. Left to do for Quest: a stream worn on the headset (face, eyes,
+foveated encoder its gaze. A headset whose runtime tracks the standard `XR_EXT_eye_gaze_interaction` needs no code of its
+own for that encoder (`App::SendGaze`). Left to do for Quest: a stream worn on the headset (face, eyes,
 hands, foveated encoder), and the grip offset of the Touch controllers (`GripToTouchPose()` was measured on PICO's).
 For VIVE, written without a headset to check it: HTC's eye and lip trackers are made before `xrBeginSession` and
 never destroyed (destroying one crashes the runtime, found by ALVR), and their 14 eye and 37 lip weights go to the PC as

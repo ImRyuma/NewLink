@@ -9,6 +9,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include "nl_protocol.h"
+
 namespace nlp::oval {
 using std::abs;
 using std::max;
@@ -62,5 +64,11 @@ NL_INLINE float OvalScale(float dx, float dy, float cx, float cy, float h, float
 inline float Align(float c, float k, float r, int px) {
   const float step = 2.0f / (float(px) * (1 - r));
   return k == 1 ? std::round(c / step) * step : c;
+}
+
+// Where the point `u` of the full picture is in the encoded one (both 0..1), the edge compression's middle at `c`.
+inline void ToEncoded(const EdgeWarp& w, bool round, const float c[2], const float u[2], float out[2]) {
+  const float s = w.on && round ? OvalScale(u[0] - c[0], u[1] - c[1], c[0], c[1], w.h, w.k, w.edge, w.r, false) : 1;
+  for (int a = 0; a < 2; a++) out[a] = w.on && !round ? w.Forward(u[a], c[a]) : c[a] + (u[a] - c[a]) * s;
 }
 }  // namespace nlp::oval

@@ -123,6 +123,7 @@ enum HeadsetInfoFlags : uint16_t {
   // work grows: the PC sharpens before encoding instead of the headset's shader. Older headsets send 0.
   kInfoSharpenOnPc = 1u << 0,
   kInfoRoundWarp = 1u << 1,   // undoes the round edge compression (kVideoRound)
+  kInfoFovea = 1u << 2,       // shows the foveated encoder's picture (StreamConfig.fovea_low)
   // With kInfoSharpenOnPc, bits 8..15: the strength the headset's menu asks for, 1 + percent (0: not chosen, full).
   kInfoSharpenShift = 8,
 };
@@ -168,6 +169,10 @@ struct StreamConfig {
   uint32_t tracking;            // TrackingFlags the PC wants (Face, Body messages); 0 from older PCs
   uint32_t super_resolution;    // SuperResolution: PICO's compositor super resolution; 0 from older PCs (headset's default)
   uint32_t video_buffer;        // decoded pictures the headset lets wait for their turn, 1..kMaxVideoBuffer; 0 from older PCs (1)
+  // Foveated encoder (fovea.h), only for a headset that says kInfoFovea: the px per side of the low picture and of the
+  // inset, side by side in width x height; the view is output_size. 0: not used.
+  uint32_t fovea_low;
+  uint32_t fovea_inset;
 };
 
 // PICO's compositor super resolution of the video (XR_PICO_layer_settings), chosen in the PC app's video tab.
@@ -245,8 +250,8 @@ enum ColorMode : uint32_t { kColorNatural = 0, kColorVivid = 1, kColorSaturated 
 // With k = 1 and the centre zone placed by Align, the centre is copied pixel for pixel (both resamplings land on pixel
 // centres, so it stays as sharp as the render): CenterForOneToOne gives the centre size that makes k = 1 for a size ratio and border density.
 //
-// Foveated encoding: the centre zone can sit anywhere along the axis (c, 0..1 of the full picture) instead of the
-// middle, where the eyes look. Each side keeps the centre's density over h, then falls to the border density over its
+// The centre zone can sit anywhere along the axis (c, 0..1 of the full picture) instead of the middle: straight ahead.
+// Each side keeps the centre's density over h, then falls to the border density over its
 // own length a_side = (c or 1 - c) - h, with q_side = (e*k - k) / (2 a_side). The sides add up to the same encoded
 // size wherever c is, so k does not change. Forward and Inverse with c = 0.5 are the mirrored mapping above.
 struct EdgeWarp {
@@ -311,9 +316,9 @@ struct EdgeWarp {
   float Middle(float c) const { return k * h + k * (c - h) * (1 + edge) / 2; }
 };
 
-// Foveated encoding: VideoHeader.flags bit 1 says the centre zone of this frame sits at
-// (reserved & 0xFF, reserved >> 8) / 255 of the full picture (x from the left, y from the top) instead of the
-// middle. Only sent to a headset that sends Gaze messages.
+// VideoHeader.flags bit 1 says that the edge compression's centre zone, or the foveated encoder's inset, sits at
+// (reserved & 0xFF, reserved >> 8) / 255 of the full picture for this frame (x from the left, y from the top) instead
+// of the middle: straight ahead, or where the eyes look.
 constexpr uint8_t kVideoFovea = 1u << 1;
 // Bit 2: this frame's edge compression has the round shape (oval_warp.h), only for a headset that says kInfoRoundWarp.
 constexpr uint8_t kVideoRound = 1u << 2;

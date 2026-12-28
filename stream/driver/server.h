@@ -19,6 +19,7 @@
 #include "../src/audio.h"
 #include "../src/encoder_mf.h"
 #include "../src/video_encoder.h"
+#include "../src/fovea.h"
 #include "../src/frame_pacer.h"
 #include "../src/newlink_link.h"
 #include "../src/thread_qos.h"
@@ -50,7 +51,11 @@ struct ServerSettings {
   // border relative to the centre (0: plain scaling), and percent of the picture kept at the centre's density (0: as
   // much as keeps the centre exactly 1:1 with the render, the sharpest; at least 10 %).
   int warp_center_pct = 0, warp_edge_pct = 25;
-  bool fovea_gaze = true;    // with edge compression, the centre zone follows the eyes (Gaze messages), changed live
+  // Foveated encoder (setting foveaGaze; fovea.h): a disc at full resolution where the eyes look (Gaze messages), the rest
+  // at a low one, in place of edge compression. The disc's width and the rest's resolution, percent of the view's.
+  bool fovea = false;
+  int fovea_zone = 30, fovea_outside = 40;
+  bool fovea_show = false;   // setting foveaShow: a green ring in the picture around the disc. Changed live.
   nlp::EdgeWarp Warp() const {
     if (EncodeSize() >= eye_size || warp_edge_pct <= 0) return {};
     const float r = float(EncodeSize()) / float(eye_size), e = warp_edge_pct / 100.0f;
@@ -84,7 +89,7 @@ struct ServerSettings {
   // Video encoder (encoderApi): "auto" (NVIDIA's own API, NVENC, on NVIDIA GPUs, else Media Foundation), "nvenc",
   // "d3d12" (Direct3D 12 video encoding, any vendor) or "mf". Any of them falls back to Media Foundation when it fails.
   std::string encoder_api = "auto";
-  // Encoders with a QP map (NVENC, D3D12, HEVC only): quantizer offset of the sharp zone (encoderZoneQp) and of the
+  // Encoders with a QP map (NVENC; D3D12, HEVC only): quantizer offset of the sharp zone (encoderZoneQp) and of the
   // picture's borders (encoderEdgeQp). Negative: more detail. Both 0: the same quality everywhere.
   int zone_qp = -3, edge_qp = 3;
   int nvenc_preset = 1;   // EncoderConfig::nvenc_preset (setting encoderPreset)
@@ -303,19 +308,28 @@ class StreamServer {
   std::atomic<bool> vive_{false};   // the headset is an HTC VIVE (its controllers' grip pose differs from PICO's)
   std::atomic<uint64_t> headset_gen_{0};
   std::array<TrackedPose, 128> history_{};  // head poses received, to match the render pose
-  // Foveated encoding: gaze samples received (under track_mu_), and the centre zone of each eye's picture now.
-  std::array<nlp::Gaze, 32> gaze_{};
-  size_t gaze_pos_ = 0;
-  int64_t gaze_ms_ = 0, gaze_valid_ms_ = 0;   // last Gaze message, last valid direction
-  float fovea_[2][2] = {{0.5f, 0.5f}, {0.5f, 0.5f}};   // per eye: x, y (0..1), as sent
-  float gaze_smooth_[2][2] = {{0.5f, 0.5f}, {0.5f, 0.5f}};   // the gaze with the eye tracker's jitter smoothed out
-  std::atomic<bool> fovea_on_{true};
-  std::atomic<bool> resize_pending_{false};   // pending_* under gpu_mu_
-  int pending_encode_size_ = 0, pending_warp_edge_pct_ = 0;
-  int fovea_moves_ = 0;   // centre jumps since the last statistics
-  float fovea_goal_[2][2] = {{0.5f, 0.5f}, {0.5f, 0.5f}};   // where the zone glides to (fovea_: where it is now)
-  int64_t fovea_step_ms_ = 0;   // last glide step
-  void FoveaFor(const TrackedPose& render, uint8_t out[2][2], bool* moved);
+  // Foveated encoder: the last valid gaze and when it came, and where each eye's disc is, 0..1 of the view (under track_mu_).
+  nlp::Gaze gaze_{};
+  int64_t gaze_ms_ = 0;
+  float fovea_at_[2][2] = {{0.5f, 0.5f}, {0.5f, 0.5f}};
+  std::atomic<bool> fovea_show_{false};
+  // What is sent of the picture: as set now or, while resize_pending_, for the next frame (under gpu_mu_).
+  struct Sizes {
+    int encode, edge_pct;
+    bool fovea;
+    int zone, outside;
+    bool operator==(const Sizes& o) const {
+      return encode == o.encode && edge_pct == o.edge_pct && fovea == o.fovea && zone == o.zone && outside == o.outside;
+    }
+  };
+  Sizes sizes_{};
+  std::atomic<bool> resize_pending_{false};
+  std::atomic<bool> headset_fovea_{false};   // from HeadsetInfo (kInfoFovea)
+  nlp::Fovea fovea_;                         // the foveated encoder's picture, off without one; written while both encoders are idle
+  nlp::EdgeWarp Warp() const { return fovea_.on() ? nlp::EdgeWarp{} : s_.Warp(); }
+  int EncodeWidth() const { return fovea_.on() ? fovea_.width() : s_.EncodeSize(); }
+  int EncodeHeight() const { return fovea_.on() ? fovea_.height() : s_.EncodeSize(); }
+  void PlaceZones(uint8_t out[2][2]);   // the middle of each eye's sharp zone, in 1/255 of the view
   size_t history_pos_ = 0;
 
   // GPU and encoding.
@@ -346,8 +360,8 @@ class StreamServer {
   struct EyePipe {
     Microsoft::WRL::ComPtr<ID3D11Texture2D> copy;  // composited eye image (RGBA)
     Microsoft::WRL::ComPtr<ID3D11RenderTargetView> rtv;
-    // Edge compression: copy (with mipmaps, so the squeezed borders do not alias) drawn warped into `warped`, which
-    // is what the encoder gets.
+    // Edge compression, foveated encoder: copy (with mipmaps, so what is made smaller does not alias) drawn into
+    // `warped`, which is what the encoder gets.
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> copy_srv;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> warped;
     Microsoft::WRL::ComPtr<ID3D11RenderTargetView> warped_rtv;
@@ -379,12 +393,14 @@ class StreamServer {
     int enc_kbps = 0;   // bitrate the encoder was last given
     BitrateCalibration calib;   // how many times more the encoder makes than it is given (bitrate_calibration.h)
     float calib_logged = 1.0f;  // gain last logged
-    bool fovea = false;          // this frame's centre zone follows the eyes
-    uint8_t fovea_xy[2] = {128, 128};   // its position (nl_protocol.h, kVideoFovea)
+    uint8_t fovea_xy[2] = {128, 128};   // the middle of this frame's edge compression (nl_protocol.h, kVideoFovea)
   } eye_[2];
   bool InitWarp(std::string* err);
-  void DrawWarp(EyePipe& p, float cx, float cy, bool round);   // centre zone at (cx, cy), 0.5 without foveated encoding
+  void DrawWarp(EyePipe& p, float cx, float cy, bool round);   // centre zone at (cx, cy)
   Microsoft::WRL::ComPtr<ID3D11Buffer> fovea_cb_;   // the warp's centre zone, per draw
+  // The foveated encoder's picture (fovea.h), the inset's left and top at `at` in the view.
+  void DrawFovea(EyePipe& p, const int at[2]);
+  Microsoft::WRL::ComPtr<ID3D11PixelShader> fovea_ps_;
   bool InitSharpen(std::string* err);
   // Sharpens src (w x h) into dst. Edge compression: the full-size picture, centre of the sharp zone at (cx, cy),
   // edges kept within their neighbours. Otherwise the picture as encoded, edges overshooting a little (overshoot).
