@@ -331,6 +331,7 @@ select.select option { color: #111; }
 /* Reset buttons, update check */
 .btn.subtle { padding: 8px 16px; font-weight: 550; font-size: 13.5px; }
 .reset-wrap { display: flex; justify-content: flex-end; margin: -8px 4px 22px; }
+.note + .reset-wrap { margin-top: 12px; }   /* a note has no margin below it, unlike a group */
 .segmented button:disabled { opacity: .4; cursor: not-allowed; }
 .update-result.available .title { color: var(--accent); }
 .update-result.error .title { color: var(--warn); }
