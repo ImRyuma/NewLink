@@ -1625,12 +1625,8 @@ void App::SendInfoIfChanged(const XrView* views, const XrFrameState& fs) {
   info.codecs = kDecoderCodecs;
   // When the runtime sharpens the video (PICO's super resolution, Meta's compositor filter), our shader stays light:
   // the PC sharpens instead.
-  // The menu's sharpness then sets the PC's strength (its "Auto": full strength).
-  if (RuntimeSharpens()) {
-    info.flags |= nlp::kInfoSharpenOnPc;
-    if (menu_settings_.sharpen >= 0)
-      info.flags |= uint16_t(uint16_t(std::min(100, menu_settings_.sharpen) + 1) << nlp::kInfoSharpenShift);
-  }
+  // The PC's own setting gives the strength: the menu's is greyed then.
+  if (RuntimeSharpens()) info.flags |= nlp::kInfoSharpenOnPc;
   std::strncpy(info.name, device_name_.c_str(), sizeof info.name - 1);
   bool changed = !info_sent_ || resend_info_.exchange(false) || info.refresh_hz != sent_info_.refresh_hz ||
                  info.flags != sent_info_.flags;
@@ -1957,9 +1953,8 @@ bool App::UpdatePanel(nlp::Tracking& t, const XrSpaceLocation& head, bool stream
   m.mbps = stat_mbps_;
   m.decode_ms = stat_decode_ms_;
   m.sharpen = menu_settings_.sharpen;
-  // Under PICO's super resolution "Auto" is full strength (see where sharpen_ is chosen); the menu stays usable.
-  m.pc_sharpen = sharpen_by_runtime_ ? 100 : int(pc_sharpen_);   // under PICO's super resolution: the PC's default
-  m.sharpen_by_runtime = false;
+  m.pc_sharpen = int(pc_sharpen_);
+  m.sharpen_by_runtime = RuntimeSharpens();   // our sharpening does not run: its row is greyed, on "Off"
   m.color = menu_settings_.color;
   m.pc_color = int(cfg_.color_mode <= 2 ? cfg_.color_mode : 0);
   m.volume = menu_settings_.volume;
