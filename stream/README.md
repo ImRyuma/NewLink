@@ -69,7 +69,7 @@ each frame; 0: fixed; changed live), `codec` (`hevc` or `h264`), `gpuPriority`
 default), `encoderMinQp` (lowest encoder quantizer, default 10, 0: the encoder's own; keeps still pictures from
 getting frames the headset is slow to decode), `encoderApi` (`auto`, default: NVIDIA's own encoder API, NVENC, on
 NVIDIA GPUs and Media Foundation on the others; `nvenc`; `d3d12`, Direct3D 12 video encoding, HEVC only; `mf`; any of them
-falls back to Media Foundation when it cannot start), `encoderZoneQp` and `encoderEdgeQp` (NVENC and D3D12, HEVC: quantizer
+falls back to Media Foundation when it cannot start), `encoderZoneQp` and `encoderEdgeQp` (NVENC, and D3D12: quantizer
 offsets of the sharp zone, default -3, and of the picture's borders, default 3, with a smooth ramp over almost half of
 the picture between them; the zone is the edge compression's 1:1 centre, else the middle of
 the picture; both 0: the same quality everywhere; `foveaGaze` takes their place while the eyes are tracked), `encoderPreset` (NVENC preset, 1 to 7, default 1, the fastest), `fovMarginPercent` (rendered field of view widened by this percent on each edge so fast head turns show no black edges, 0 to 20, default 0: each percent costs about a percent of sharpness), `sharpenPercent` (sharpening on the PC before encoding, 0 to 100, without edge compression done after a Lanczos-3 downscale, at the

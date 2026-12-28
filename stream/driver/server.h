@@ -86,7 +86,7 @@ struct ServerSettings {
   // Video encoder (encoderApi): "auto" (NVIDIA's own API, NVENC, on NVIDIA GPUs, else Media Foundation), "nvenc",
   // "d3d12" (Direct3D 12 video encoding, any vendor) or "mf". Any of them falls back to Media Foundation when it fails.
   std::string encoder_api = "auto";
-  // Encoders with a QP map (NVENC, D3D12, HEVC only): quantizer offset of the sharp zone (encoderZoneQp) and of the
+  // Encoders with a QP map (NVENC; D3D12, HEVC only): quantizer offset of the sharp zone (encoderZoneQp) and of the
   // picture's borders (encoderEdgeQp). Negative: more detail. Both 0: the same quality everywhere.
   int zone_qp = -3, edge_qp = 3;
   int nvenc_preset = 1;   // EncoderConfig::nvenc_preset (setting encoderPreset)

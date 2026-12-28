@@ -1,6 +1,6 @@
 // NVIDIA's hardware encoder through its own API (NVENC), loaded from the display driver (nvEncodeAPI64.dll) at run
 // time, so NewLink ships no NVIDIA binary. Media Foundation's NVIDIA encoder lists a region of interest but refuses to
-// turn it on; NVENC takes a QP offset per coding tree block, which gives the foveated sharp zone more of the bitrate.
+// turn it on; NVENC takes a QP offset per block, which gives the foveated sharp zone more of the bitrate.
 #pragma once
 #include <windows.h>
 #include <d3d11.h>
@@ -24,7 +24,7 @@ class NvencEncoder : public VideoEncoder {
   bool Encode(ID3D11Texture2D* frame, int64_t time_100ns, bool key_frame, std::vector<uint8_t>& out) override;
   bool SetBitrate(int kbps) override;
   std::string name() const override { return name_; }
-  bool HasQualityZone() const override { return c_.hevc; }
+  bool HasQualityZone() const override { return true; }
   void SetZone(float x0, float y0, float x1, float y1, int zone_qp, int edge_qp) override;
 
   static bool IsNvidia(ID3D11Device* device);
@@ -44,8 +44,8 @@ class NvencEncoder : public VideoEncoder {
   Microsoft::WRL::ComPtr<ID3D11DeviceContext> ctx_;
   EncoderConfig c_;
   std::string name_;
-  // QP map: one offset per 32 px coding tree block
-  int map_w_ = 0, map_h_ = 0;
+  // QP map: one offset per block of map_block_ pixels
+  int map_block_ = 0, map_w_ = 0, map_h_ = 0;
   std::vector<int8_t> qp_map_;
   float zone_[4] = {0, 0, 0, 0};
   bool zone_dirty_ = true;
