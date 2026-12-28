@@ -106,7 +106,7 @@
 
 **Sound**
 - The PC sound in the headset (all outputs, or only the ones you pick).
-- A performance overlay in the headset: frame rate, latency and its parts, bitrate, Wi-Fi, battery (NewLink's menu over the game).
+- A performance overlay beside your left hand: frame rate, latency and its parts, bitrate, Wi-Fi, battery (NewLink's menu over the game).
 - The headset microphone in Windows, through a free virtual audio cable that NewLink finds by itself.
 
 **Ease of use**

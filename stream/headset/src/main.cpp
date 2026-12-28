@@ -428,6 +428,7 @@ class App {
   void UpdateVideoPair();
   bool UpdateVideo(int eye, uint32_t min_frame, uint32_t keep);
   void CountSlack(int64_t ready_ns);
+  bool LeftHand(const nlp::Tracking& t, XrTime time, XrVector3f* at);
   void AddPerformance(const nlp::Stats& s, float secs, float display_ms);
   void ReleaseVideo(int eye);
   void RetireVideo(int eye);     // ReleaseVideo once the GPU is done with the picture
@@ -1417,6 +1418,23 @@ void App::CountSlack(int64_t ready_ns) {
   slack_n_++;
   slacks_.push_back(float(slack));
   if (slack < slack_min_) slack_min_ = slack;
+}
+
+// The left hand: its controller, else the bare hand (tracked when the PC or a home in VR asks for hands).
+bool App::LeftHand(const nlp::Tracking& t, XrTime time, XrVector3f* at) {
+  constexpr XrSpaceLocationFlags kPosition = XR_SPACE_LOCATION_POSITION_VALID_BIT;
+  if (t.hand[0].flags & 1) {   // located again: the pose in t is the PC's, further ahead
+    XrSpaceLocation l{XR_TYPE_SPACE_LOCATION};
+    if (XR_FAILED(xrLocateSpace(grip_space_[0], base_space_, time, &l)) || !(l.locationFlags & kPosition)) return false;
+    *at = l.pose.position;
+    return true;
+  }
+  nlp::Hands hands;
+  if (!body_face_.ReadHands(base_space_, time, &hands) || !hands.flags[0]) return false;
+  const nlp::HandJoint& palm = hands.joints[0][XR_HAND_JOINT_PALM_EXT];
+  if (!(palm.flags & kPosition)) return false;
+  *at = GetPose(palm.pose).position;
+  return true;
 }
 
 // The overlay's next second. Counted whether or not it is shown: turned on, it has its last minute at once.
@@ -2990,7 +3008,9 @@ void App::Frame() {
         layers[layer_count++] = reinterpret_cast<XrCompositionLayerBaseHeader*>(&bar);
       }
     }
-    if (menu_settings_.performance && panel_ok_ && streaming && !desktop && !panel) {
+    XrVector3f left_hand;
+    if (menu_settings_.performance && panel_ok_ && streaming && !desktop && !panel &&
+        LeftHand(t, fs.predictedDisplayTime, &left_hand)) {
       if (panel_.UpdatePerformance(performance_)) {   // once a second: the runtime shows the last image meanwhile
         uint32_t idx = 0;
         XrSwapchainImageAcquireInfo ai{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
@@ -3005,15 +3025,14 @@ void App::Frame() {
         XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
         xrReleaseSwapchainImage(panel_sc_.handle, &ri);
       }
-      // It follows the head, low on the left: 21 degrees wide, clear of the centre.
       static XrCompositionLayerQuad overlay{XR_TYPE_COMPOSITION_LAYER_QUAD};
       overlay.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
-      overlay.space = view_space_;
+      overlay.space = base_space_;
       overlay.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
       overlay.subImage.swapchain = panel_sc_.handle;
       overlay.subImage.imageRect = {{0, panel_sc_.height - Panel::kPerfHigh}, {Panel::kPerfWide, Panel::kPerfHigh}};
-      overlay.pose = {{0, 0, 0, 1}, {-0.42f, -0.34f, -1.5f}};
-      overlay.size = {0.56f, 0.56f * Panel::kPerfHigh / Panel::kPerfWide};
+      overlay.pose = OverlayByHand(head.pose.position, left_hand);
+      overlay.size = {0.18f, 0.18f * Panel::kPerfHigh / Panel::kPerfWide};
       layers[layer_count++] = reinterpret_cast<XrCompositionLayerBaseHeader*>(&overlay);
     }
     if (panel) {
