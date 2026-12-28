@@ -286,7 +286,7 @@ def texture_file(d, name, g, textures):
         img.save(filepath=os.path.join(d, png))
     else:
         img = bpy.data.images.new(png, 4, 4, alpha=False)
-        r, gg, b = g["colour"][:3]
+        r, gg, b = (srgb(c) for c in g["colour"][:3])   # glTF colours are linear
         img.pixels = [r, gg, b, 1.0] * 16
         img.filepath_raw = os.path.join(d, png)
         img.file_format = "PNG"

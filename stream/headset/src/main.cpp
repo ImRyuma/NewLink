@@ -2916,7 +2916,10 @@ void App::Frame() {
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
         if (ray) scene_.DrawRay(ray_eye_[e], ray_fov_[e], ray_from_, ray_to_);
         for (int h = 0; h < 2; h++)
-          if (hands[h]) scene_.DrawController(ray_eye_[e], ray_fov_[e], h, htc_ ? Compose(GetPose(t.hand[h].pose), kViveGripFix) : GetPose(t.hand[h].pose), inputs[h]);
+          if (hands[h]) {
+            scene_.DrawController(ray_eye_[e], ray_fov_[e], h, htc_ ? Compose(GetPose(t.hand[h].pose), kViveGripFix) : GetPose(t.hand[h].pose), inputs[h]);
+            scene_.DrawBattery(ray_eye_[e], ray_fov_[e], h, GetPose(t.hand[h].pose), controller_battery_[h].percent);
+          }
         const GLenum depth = GL_DEPTH_ATTACHMENT;   // never written back to memory
         glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &depth);
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
