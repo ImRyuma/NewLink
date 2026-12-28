@@ -1,7 +1,7 @@
 // NewLink streaming server: finds the headset, keeps the link up, encodes the eye images and turns the headset's
 // tracking and controller events into plain structures for the SteamVR devices.
 #pragma once
-#include <d3d11.h>
+#include <d3d11_4.h>
 #include <wrl/client.h>
 
 #include <array>
@@ -311,6 +311,12 @@ class StreamServer {
   Microsoft::WRL::ComPtr<ID3D11Device> device_;
   Microsoft::WRL::ComPtr<ID3D11DeviceContext> ctx_;
   std::mutex gpu_mu_;
+  // Where the left eye's encode time goes (the "video:" line): the GPU signals fence_ once the eye images are drawn,
+  // which waits for the game's own picture, then once the left one is ready for the encoder. Null before Windows 10 1703.
+  Microsoft::WRL::ComPtr<ID3D11DeviceContext4> fence_ctx_;
+  Microsoft::WRL::ComPtr<ID3D11Fence> fence_;
+  uint64_t fence_value_ = 0;   // last value signalled, under gpu_mu_
+  uint64_t SignalGpu() { return fence_ && SUCCEEDED(fence_ctx_->Signal(fence_.Get(), fence_value_ + 1)) ? ++fence_value_ : 0; }
   Microsoft::WRL::ComPtr<ID3D11VertexShader> vs_;
   Microsoft::WRL::ComPtr<ID3D11PixelShader> ps_;
   Microsoft::WRL::ComPtr<ID3D11Buffer> cb_;
@@ -355,6 +361,7 @@ class StreamServer {
     bool copy_free = true;   // the encoder has read the eye image: the next frame may be drawn into it
     bool encoding = false;   // a job taken, its encode and send not finished
     uint32_t frame = 0;
+    uint64_t drawn = 0;   // fence_ value once this frame's eye images are drawn (0: not timed)
     TrackedPose pose;
     bool key = false;
     double encode_ms = 0;
@@ -423,6 +430,9 @@ class StreamServer {
   int64_t last_stats_ms_ = 0, last_snapshot_check_ms_ = 0;
   double enc_sum_ = 0;
   int enc_n_ = 0;
+  double split_ms_[4] = {};   // left eye's encoder thread: hand over, picture drawn, own passes, encoder
+  int split_n_ = 0;
+  std::atomic<int> present_us_{0}, present_max_us_{0};   // time SubmitFrame held SteamVR's Present, frames taken only
   size_t bytes_ = 0;
   // SubmitFrame: longest wait for the previous encode inside SteamVR's Present, and frames left out after it.
   static constexpr int kEncoderWaitMs = 3;
