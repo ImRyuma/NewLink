@@ -311,9 +311,9 @@ struct EdgeWarp {
   float Middle(float c) const { return k * h + k * (c - h) * (1 + edge) / 2; }
 };
 
-// Foveated encoding: VideoHeader.flags bit 1 says the centre zone of this frame sits at
+// Edge compression: VideoHeader.flags bit 1 says the centre zone of this frame sits at
 // (reserved & 0xFF, reserved >> 8) / 255 of the full picture (x from the left, y from the top) instead of the
-// middle. Only sent to a headset that sends Gaze messages.
+// middle: straight ahead.
 constexpr uint8_t kVideoFovea = 1u << 1;
 // Bit 2: this frame's edge compression has the round shape (oval_warp.h), only for a headset that says kInfoRoundWarp.
 constexpr uint8_t kVideoRound = 1u << 2;

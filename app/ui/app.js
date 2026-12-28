@@ -169,22 +169,6 @@
 
   // A switch that cannot be on with `other`: turning it on while `other` is on asks first (warnKey), then turns
   // `other` off.
-  function exclusiveToggle(key, other, title, desc, warnKey) {
-    const r = toggle(key, title, desc);
-    const old = r.querySelector("input");
-    const input = old.cloneNode(true);   // without toggle()'s own listener
-    old.replaceWith(input);
-    input.checked = !!get(key);
-    input.addEventListener("change", async () => {
-      if (input.checked && get(other)) {
-        if (!(await ask(t(warnKey)))) { input.checked = false; return; }
-        apply({ [key]: true, [other]: false });
-      } else {
-        apply({ [key]: input.checked });
-      }
-    });
-    return r;
-  }
 
   function segmented(key, options, onPick, current) {
     const seg = el("div", "segmented");
@@ -374,38 +358,26 @@
     "game.resolution": "sd", "game.bitrate.smooth": 20, "game.bitrate.sd": 60, "game.bitrate.hd": 100, "game.bitrate.ultra": 150,
     "game.bitrate.uhd": 150, "game.bitrate.uhdplus": 150, "game.adaptiveBitrate": true, "game.frameSync": true, "game.spaceWarp": false, "game.videoBuffer": "1", "game.codec": "hevc", "game.tenBit": true,
     "game.sharpenRate": 0, "game.edgeCompression": false, "game.foveated": false, "game.saturation": 140,
-    "game.foveaPreset": "balanced", "game.foveaSize": 30, "game.foveaQuality": 25,
+    "game.foveaStrength": "balanced",
     "game.edgePreset": "recommended", "game.edgeSize": 65, "game.edgeQuality": 15,
     "game.colorMode": "default", "game.superResolutionMode": "ngsr", "engine.refreshRate": 90,
   };
 
-  // Edge compression and the foveated encoder: three presets from the lightest to the sharpest, and a custom mode with
-  // the two sliders, under an advanced section. Changing one in a preset starts the custom mode from that preset. Keep
-  // in step with src/service/engine.js FOVEA_PRESETS, warpEncodeSize and ENCODE_MAX.
-  const FOVEA_PRESETS = {
-    light: { size: 20, quality: 15 }, balanced: { size: 30, quality: 25 }, sharp: { size: 45, quality: 45 },
-  };
-  // Edge compression alone: a zone that covers most of the view (engine.js EDGE_PRESETS).
+  // Edge compression: three presets from the lightest to the sharpest, and a custom mode with the two sliders, under an
+  // advanced section. Changing one in a preset starts the custom mode from that preset. Keep in step with
+  // src/service/engine.js EDGE_PRESETS, warpEncodeSize and ENCODE_MAX.
   const EDGE_PRESETS = {
     light: { size: 45, quality: 15 }, recommended: { size: 65, quality: 15 }, sharp: { size: 80, quality: 25 },
   };
-  /** The settings of the one that is on: its presets, its keys, its slider (shown: what a size reads as). */
-  const zoneKind = () => (get("game.foveated")
-    ? { key: "game.fovea", presets: FOVEA_PRESETS, def: "balanced", min: 15, max: 50, step: 2.5, shown: 2, text: "app.streaming.fovea" }
-    : { key: "game.edge", presets: EDGE_PRESETS, def: "recommended", min: 25, max: 85, step: 5, shown: 1, text: "app.streaming.edge" });
   function zoneValues() {
-    const kind = zoneKind(), set = get(kind.key + "Preset"), def = kind.presets[kind.def];
-    const preset = kind.presets[set] || set === "custom" ? set : kind.def;
-    const base = preset === "custom"
-      ? { size: Number(get(kind.key + "Size")) || def.size, quality: Number(get(kind.key + "Quality")) || def.quality }
-      : kind.presets[preset];
-    return { kind, preset, size: base.size, quality: Math.max(foveaMinQuality(), base.quality) };
+    const set = get("game.edgePreset"), def = EDGE_PRESETS.recommended;
+    if (set === "custom") return { preset: set, size: Number(get("game.edgeSize")) || def.size, quality: Number(get("game.edgeQuality")) || def.quality };
+    const preset = EDGE_PRESETS[set] ? set : "recommended";
+    return Object.assign({ preset }, EDGE_PRESETS[preset]);
   }
   const RENDER_WIDTH = { smooth: 1728, sd: 1920, hd: 2208, ultra: 2592, uhd: 3120, uhdplus: 3480 };   // resolutions.js
   // The picture sent per eye (engine.js warpEncodeSize): the zone plus the linearly falling sides, at most 2208 px.
   const sentSize = (width, f) => Math.min(2208, Math.ceil(width * (f.size / 100 + (1 - f.size / 100) * (1 + f.quality / 100) / 2) / 16) * 16);
-  // Following the eyes, the borders keep at least 60 % (engine.js FOVEA_GAZE_MIN_QUALITY).
-  const foveaMinQuality = () => (get("game.foveated") ? 60 : 10);
   let foveaAdvancedOpen = false;   // the advanced section stays open across re-renders
 
   // Preview of the sharp zone and the borders (src/config/fovea-preview.js): a picture drawn here, squeezed and
@@ -474,19 +446,17 @@
     };
     const update = (v) => { values = Object.assign({}, values, v); if (!frame) frame = requestAnimationFrame(draw); };
     update({});
-    const desc = t("app.fovea.preview.desc") + (get("game.foveated") ? " " + t("app.fovea.preview.gaze") : "");
-    return { row: row(t("app.fovea.preview"), desc, wrap, { stack: true }), update };
+    return { row: row(t("app.fovea.preview"), t("app.fovea.preview.desc"), wrap, { stack: true }), update };
   }
 
   function foveaRows() {
-    const { kind, preset, size, quality } = zoneValues();
-    const minQuality = foveaMinQuality(), cur = { size, quality };
-    const [presetKey, sizeKey, qualityKey] = ["Preset", "Size", "Quality"].map((k) => kind.key + k);
+    const { preset, size, quality } = zoneValues(), cur = { size, quality };
+    const [presetKey, sizeKey, qualityKey] = ["game.edgePreset", "game.edgeSize", "game.edgeQuality"];
     const asCustom = (change) => apply(Object.assign({ [presetKey]: "custom", [sizeKey]: cur.size, [qualityKey]: cur.quality }, change));
     const render = RENDER_WIDTH[get("game.resolution")] || RENDER_WIDTH.hd;
     const sent = sentSize(render, cur);
     const sentRow = row(t("app.fovea.sent"), t("app.fovea.sent.desc", { render }), el("span", "value-out", sent + " × " + sent + " px"));
-    const pick = row(t("app.streaming.foveaPreset"), t("app.streaming.foveaPreset.desc"), segmented(presetKey, Object.keys(kind.presets).concat("custom").map((v) => ({ v, label: t("app.fovea." + v) })),
+    const pick = row(t("app.streaming.foveaPreset"), t("app.streaming.foveaPreset.desc"), segmented(presetKey, Object.keys(EDGE_PRESETS).concat("custom").map((v) => ({ v, label: t("app.fovea." + v) })),
     (v) => (v === "custom" && get(sizeKey) == null
       ? asCustom({})   // first time: from what is used now
       : apply({ [presetKey]: v })), preset), { stack: true });   // custom again: the user's own values
@@ -498,10 +468,9 @@
     const change = (key) => (v) => asCustom({ [key]: v });
     const preview = foveaPreview(cur, render);
     const sliders = [
-      // The foveated encoder's is shown doubled: 100 % is a zone of half the picture (engine.js FOVEA_SIZE).
-      slider(sizeKey, kind.min, kind.max, kind.step, (v) => Math.round(v * kind.shown) + " %", t("app.streaming.foveaSize"), t(kind.text + "Size.desc"),
+      slider(sizeKey, 25, 85, 5, (v) => v + " %", t("app.streaming.foveaSize"), t("app.streaming.edgeSize.desc"),
         { value: cur.size, onChange: change(sizeKey), onInput: (v) => preview.update({ size: v }) }),
-      slider(qualityKey, minQuality, 70, 5, (v) => v + " %", t("app.streaming.foveaQuality"), t("app.streaming.foveaQuality.desc"),
+      slider(qualityKey, 10, 70, 5, (v) => v + " %", t("app.streaming.foveaQuality"), t("app.streaming.foveaQuality.desc"),
         { value: cur.quality, onChange: change(qualityKey), onInput: (v) => preview.update({ quality: v }) }),
     ];
     sliders.forEach((s) => { s.style.display = foveaAdvancedOpen ? "" : "none"; });
@@ -584,14 +553,13 @@
         r.querySelector("input").checked = get("game.tenBit") !== false;
         return r;
       })(),
-      // Edge compression keeps the sharp zone in the middle; the foveated encoder moves it where the eyes look
-      // (headsets with eye tracking). One or the other.
-      needs("edgeWarp", t("app.streaming.edges"), exclusiveToggle("game.edgeCompression", "game.foveated",
-        t("app.streaming.edges"), t("app.streaming.edges.desc"), "app.streaming.edges.confirm")),
-      needs("edgeWarp", t("app.streaming.foveated"), needs("eyeGaze", t("app.streaming.foveated"), exclusiveToggle("game.foveated",
-        "game.edgeCompression", t("app.streaming.foveated"), t("app.streaming.foveated.desc"), "app.streaming.foveated.confirm"))),
-      // Their sharp zone's size and the quality left at the borders: presets, or the sliders (foveaRows).
-      ...(get("game.edgeCompression") || get("game.foveated") ? foveaRows() : []),
+      // Edge compression sends the picture's rim smaller, with presets or sliders (foveaRows); the foveated encoder spends
+      // the bitrate where the eyes look (headsets with eye tracking, HEVC only). They add up.
+      needs("edgeWarp", t("app.streaming.edges"), toggle("game.edgeCompression", t("app.streaming.edges"), t("app.streaming.edges.desc"))),
+      ...(get("game.edgeCompression") ? foveaRows() : []),
+      get("game.codec") === "avc" ? null : needs("eyeGaze", t("app.streaming.foveated"), toggle("game.foveated", t("app.streaming.foveated"), t("app.streaming.foveated.desc"))),
+      get("game.codec") === "avc" || !get("game.foveated") ? null : row(t("app.streaming.foveaStrength"), t("app.streaming.foveaStrength.desc"),
+        segmented("game.foveaStrength", ["light", "balanced", "strong"].map((v) => ({ v, label: t("app.fovea." + v) })), undefined, get("game.foveaStrength") || "balanced")),
     ];
     const streamLeft = left.length;
     // PICO's compositor super resolution (headset app 0.1.49+): NGSR, GSR or off, each with what it brings and costs.
@@ -1307,9 +1275,9 @@
     if (q) return t("app.perf.step.quality", { size: q[1] });
     return t("app.perf.step.start");
   }
-  // The size sent per eye for a render width, with the foveated encoding as it is set now.
+  // The size sent per eye for a render width, with the edge compression as it is set now.
   function perfEncodeSize(width) {
-    if (!get("game.foveated") && !get("game.edgeCompression")) return width;
+    if (!get("game.edgeCompression")) return width;
     return sentSize(width, zoneValues());
   }
   const perfPresets = () => Object.fromEntries(RES.map(([id, w]) => [id, { width: w }]));

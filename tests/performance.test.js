@@ -20,8 +20,8 @@ const ANALYSIS = {
   system: { gpus: [{ name: "NVIDIA GeForce RTX 4070 Laptop GPU", tested: true }, { name: "AMD Radeon 610M", tested: false }] },
 };
 const PRESETS = { smooth: { width: 1728 }, sd: { width: 1920 }, hd: { width: 2208 }, ultra: { width: 2592 } };
-// Foveated, balanced (engine.js warpEncodeSize): 1728 -> 1280, 1920 -> 1424, 2208 -> 1632, 2592 -> 1920.
-const foveated = (w) => require("../src/service/engine").warpEncodeSize(w, { foveaPreset: "balanced" });
+// Edges compressed (engine.js warpEncodeSize): 1728 -> 1280, 1920 -> 1424, 2208 -> 1632, 2592 -> 1920.
+const foveated = (w) => require("../src/service/engine").warpEncodeSize(w, { edgePreset: "custom", edgeSize: 30, edgeQuality: 25 });
 
 module.exports = [
   ["verdict: room to spare, tight, too heavy, not measured", () => {

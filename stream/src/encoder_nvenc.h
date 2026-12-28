@@ -25,7 +25,7 @@ class NvencEncoder : public VideoEncoder {
   bool SetBitrate(int kbps) override;
   std::string name() const override { return name_; }
   bool HasQualityZone() const override { return c_.hevc; }
-  void SetZone(float x0, float y0, float x1, float y1) override;
+  void SetZone(float x0, float y0, float x1, float y1, int zone_qp, int edge_qp) override;
 
   static bool IsNvidia(ID3D11Device* device);
 

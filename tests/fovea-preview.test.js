@@ -5,10 +5,10 @@ const { warpEncodeSize } = require("../src/service/engine");
 
 module.exports = [
   ["the preview's warp is the driver's: a 1:1 zone, and the PC and headset mappings undo each other", () => {
-    const sent = warpEncodeSize(2208, { foveaPreset: "balanced" });
+    const sent = warpEncodeSize(2208, { edgePreset: "custom", edgeSize: 30, edgeQuality: 25 });
     const w = fp.warp(sent, 2208, 25);
     assert.strictEqual(w.k, 1, "the zone is kept 1:1");
-    assert.ok(Math.abs(w.center - 0.3) < 0.01, "the balanced preset's 30 % zone, got " + w.center);
+    assert.ok(Math.abs(w.center - 0.3) < 0.01, "a 30 % zone, got " + w.center);
     for (const c of [0.3, 0.5, 0.7])
       for (let x = 0.01; x < 1; x += 0.07)
         for (let y = 0.01; y < 1; y += 0.07) {

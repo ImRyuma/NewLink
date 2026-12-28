@@ -115,6 +115,7 @@ constexpr const char* kPicoEyePermission = "com.picovr.permission.EYE_TRACKING";
 // Meta's (Quest Pro face cameras and eye tracker), runtime permissions too.
 constexpr const char* kMetaFacePermission = "com.oculus.permission.FACE_TRACKING";
 constexpr const char* kMetaEyePermission = "com.oculus.permission.EYE_TRACKING";
+constexpr const char* kAndroidXrEyePermission = "android.permission.EYE_TRACKING_FINE";
 bool HasMicPermission(JNIEnv* env, jobject activity) { return HasPermission(env, activity, kMicPermission); }
 
 // Edge compression is undone per vertex of a grid (uniform grid = n, n x n quads) instead of per pixel: the picture
@@ -610,17 +611,11 @@ class App {
            a_btn_b_ = XR_NULL_HANDLE, a_menu_ = XR_NULL_HANDLE, a_haptic_ = XR_NULL_HANDLE,
            a_battery_ = XR_NULL_HANDLE;   // PICO
   XrSpace grip_space_[2] = {}, aim_space_[2] = {};
-  // Eye gaze (XR_EXT_eye_gaze_interaction), for the foveated encoding: sent while the PC asks (kTrackGaze). Kept in an
-  // action set of its own, made only when the last stream asked for the gaze (GazeFile): the controllers' set stays
-  // exactly as it was without the foveated encoder. Action sets are attached once per session, so a change applies at
-  // the app's next start.
+  // Eye gaze (XR_EXT_eye_gaze_interaction), for the foveated encoding: read and sent while the PC asks (kTrackGaze). In
+  // an action set of its own, on headsets where nothing else gives the gaze: the controllers' set stays as it is.
   bool has_eye_gaze_ = false;
   XrActionSet gaze_set_ = XR_NULL_HANDLE;
   XrAction a_gaze_ = XR_NULL_HANDLE;
-  std::string GazeFile() const {
-    return std::string(app_->activity->internalDataPath ? app_->activity->internalDataPath : ".") + "/gaze-wanted";
-  }
-  void RememberGazeWanted(uint32_t tracking);
   XrSpace gaze_space_ = XR_NULL_HANDLE;
   int gaze_log_state_ = -100;
   uint32_t gaze_log_n_ = 0;
@@ -911,6 +906,7 @@ bool App::InitXr() {
     caps_.vendor_id = sp.vendorId;
   }
   has_eye_gaze_ = has_eye_gaze_ && gaze_props.supportsEyeGazeInteraction;
+  if (!has_eye_gaze_) caps_.features &= ~nlc::kFeatEyeGaze;   // listed by headsets without eye tracking too
   LOGI("eye gaze: %s", has_eye_gaze_ ? "yes" : "no");
   PFN_xrGetOpenGLESGraphicsRequirementsKHR gles_req = nullptr;
   xrGetInstanceProcAddr(instance_, "xrGetOpenGLESGraphicsRequirementsKHR", reinterpret_cast<PFN_xrVoidFunction*>(&gles_req));
@@ -972,7 +968,7 @@ bool App::InitXr() {
   if (body_face_.meta_body_inside_out()) caps_.features |= nlc::kFeatBodyTrackingInsideOut;
   if (body_face_.pico_face_available()) caps_.features |= nlc::kFeatFaceTrackingPico;
   if (!body_face_.fb_face_available()) caps_.features &= ~nlc::kFeatFaceTrackingFb;   // listed but not usable
-  if (body_face_.fb_eyes_available()) caps_.features |= nlc::kFeatEyeGaze;
+  if (body_face_.fb_eyes_available() || body_face_.pico_face_available()) caps_.features |= nlc::kFeatEyeGaze;
   // HTC: the face needs HTC's face or eye tracker plugged in; its eye weights also give the foveated encoder a gaze.
   if (!body_face_.htc_face_available()) caps_.features &= ~nlc::kFeatFaceTrackingHtc;   // listed but no tracker
   if (body_face_.htc_eye_available()) caps_.features |= nlc::kFeatEyeGaze;
@@ -1091,12 +1087,12 @@ void App::InitActions() {
   // A runtime refuses the whole list for one path it does not know: then without the touch paths.
   for (const auto& p : nlv::ControllerProfiles(xr_))
     if (!suggest(p, true)) suggest(p, false);
-  const bool gaze_wanted = has_eye_gaze_ && access(GazeFile().c_str(), F_OK) == 0;
-  LOGI("eye gaze action: %s", gaze_wanted ? "made (foveated encoder)" : has_eye_gaze_ ? "not made (foveated encoder off)" : "unavailable");
+  // Meta's eye tracker and PICO's face data give the gaze without it (SendGaze).
+  const bool gaze_action = has_eye_gaze_ && !body_face_.fb_eyes_available() && !body_face_.pico_face_available();
   XrActionSetCreateInfo gsi{XR_TYPE_ACTION_SET_CREATE_INFO};
   std::strcpy(gsi.actionSetName, "newlink_gaze");
   std::strcpy(gsi.localizedActionSetName, "NewLink gaze");
-  if (gaze_wanted && XrOk(xrCreateActionSet(instance_, &gsi, &gaze_set_), "gaze action set")) {
+  if (gaze_action && XrOk(xrCreateActionSet(instance_, &gsi, &gaze_set_), "gaze action set")) {
     // Its own set and profile, on /user/eyes_ext: the controllers' bindings stay as they are.
     XrActionCreateInfo ai{XR_TYPE_ACTION_CREATE_INFO};
     ai.actionType = XR_ACTION_TYPE_POSE_INPUT;
@@ -1135,28 +1131,14 @@ void App::InitActions() {
   XrOk(xrAttachSessionActionSets(session_, &at), "xrAttachSessionActionSets");
 }
 
-// The PC wants the gaze (foveated encoder) or not: remembered for the next start, when the gaze action set is made.
-void App::RememberGazeWanted(uint32_t tracking) {
-  if (!has_eye_gaze_) return;
-  const bool want = (tracking & nlp::kTrackGaze) != 0, have = access(GazeFile().c_str(), F_OK) == 0;
-  if (want == have) return;
-  if (want) {
-    if (FILE* f = std::fopen(GazeFile().c_str(), "w")) std::fclose(f);
-  } else {
-    std::remove(GazeFile().c_str());
-  }
-  LOGI("eye gaze %s from the next start (foveated encoder %s)", want ? "on" : "off", want ? "on" : "off");
-}
-
-// Where the eyes look for the frame at `time`, in the head's space: the PC moves the sharp zone of the edge
-// compression there. Sent even when the eyes are not tracked (flags 0), so the PC knows to wait rather than give up.
-// Sources, best first:
-//   - XR_EXT_eye_gaze_interaction, when the runtime tracks it (orientation tracked bit: Meta Quest Pro, ...);
-//   - Meta's per-eye tracker (XR_FB_eye_tracking_social), both eyes averaged: works at once, without the gaze action
-//     set, so without restarting the app;
+// Where the eyes look for the frame at `time`, in the head's space: the PC spends the bitrate there. Sent even when the
+// eyes are not tracked (flags 0). Sources, best first:
+//   - XR_EXT_eye_gaze_interaction, when the runtime tracks it (orientation tracked bit): HTC, PICO Neo3 Pro Eye, Android
+//     XR and any other headset with the standard extension;
+//   - Meta's per-eye tracker (XR_FB_eye_tracking_social), both eyes averaged;
 //   - PICO's face data: its eye-look weights (EyeLookUp/Down/In/Out of each eye), from the eye tracker. On a PICO 4
 //     Pro the EXT gaze is only a fixed placeholder (identity, valid but never tracked), while these weights follow
-//     the eyes. Works without the gaze action set, so without restarting the app.
+//     the eyes. HTC's eye weights the same way, when its standard gaze is not tracked.
 void App::SendGaze(XrTime time) {
   nlp::Gaze g{};
   g.time = time;
@@ -1185,10 +1167,10 @@ void App::SendGaze(XrTime time) {
   float lx, ly;
   if (!source && body_face_.ReadEyeLook(&lx, &ly)) {
     // Angles calibrated on PICO's own gaze (BodyFace::ReadEyeLook). `setprop debug.newlink.gaze_gain <percent>` scales
-    // both. PICO renews them some 20 times a second: followed smoothly (time constant 60 ms) rather than in jumps.
+    // both. PICO renews them some 20 times a second: followed smoothly (time constant 30 ms) rather than in jumps.
     const float gain = gaze_gain_ / 100.0f;
     const float tx = std::max(-1.0f, std::min(1.0f, lx * gain)), ty = std::max(-1.0f, std::min(1.0f, ly * gain));
-    const float a = look_init_ ? 1.0f - std::exp(-1.0f / (std::max(30.0f, refresh_hz_) * 0.06f)) : 1.0f;
+    const float a = look_init_ ? 1.0f - std::exp(-1.0f / (std::max(30.0f, refresh_hz_) * 0.03f)) : 1.0f;
     look_init_ = true;
     look_x_ += (tx - look_x_) * a;
     look_y_ += (ty - look_y_) * a;
@@ -1432,7 +1414,6 @@ void App::ApplyPendingConfig() {
     cfg_ = c;
     want_audio_ = c.audio;
     ConfigureTracking(c.tracking);
-    RememberGazeWanted(c.tracking);
     return;
   }
   video_ready_ = false;
@@ -1501,7 +1482,6 @@ void App::ApplyPendingConfig() {
   cfg_ = c;
   want_audio_ = c.audio;
   ConfigureTracking(c.tracking);
-  RememberGazeWanted(c.tracking);
   video_ready_ = ok;
   if (ok) net_.Send(nlp::kKeyFrameRequest, nullptr, 0);
 }
@@ -1759,7 +1739,8 @@ nlp::Tracking App::ReadTracking(XrTime target, XrTime display, const XrSpaceLoca
   if (state_ == XR_SESSION_STATE_FOCUSED && action_set_) {
     XrActiveActionSet aas[2] = {{action_set_, XR_NULL_PATH}, {gaze_set_, XR_NULL_PATH}};
     XrActionsSyncInfo si{XR_TYPE_ACTIONS_SYNC_INFO};
-    si.countActiveActionSets = gaze_set_ ? 2 : 1;
+    si.countActiveActionSets = 1;
+    if (gaze_set_ && (cfg_.tracking & nlp::kTrackGaze)) aas[si.countActiveActionSets++] = {gaze_set_, XR_NULL_PATH};
     si.activeActionSets = aas;
     xrSyncActions(session_, &si);
     for (int h = 0; h < 2; h++) {
@@ -2663,7 +2644,6 @@ void App::Frame() {
         if (req >= 0) {
           cfg_.tracking = uint32_t(req);
           ConfigureTracking(cfg_.tracking);
-          RememberGazeWanted(cfg_.tracking);
         }
         net_.Send(nlp::kTracking, &t, sizeof t);
         if (cfg_.tracking & nlp::kTrackGaze) SendGaze(target);
@@ -3055,8 +3035,8 @@ bool App::Init() {
     RequestPermissions(env_, app_->activity->clazz, {kMicPermission, kMetaFacePermission, kMetaEyePermission});
   else if (body_face_.face_available())
     RequestPermissions(env_, app_->activity->clazz, {kMicPermission, kPicoFacePermission, kPicoEyePermission});
-  else if (has_eye_gaze_)   // eye tracking without PICO's face data: the foveated encoding's gaze (Meta's permission)
-    RequestPermissions(env_, app_->activity->clazz, {kMicPermission, kPicoEyePermission, kMetaEyePermission});
+  else if (has_eye_gaze_)   // eye tracking without PICO's face data: the foveated encoding's gaze
+    RequestPermissions(env_, app_->activity->clazz, {kMicPermission, kPicoEyePermission, kMetaEyePermission, kAndroidXrEyePermission});
   else
     RequestPermissions(env_, app_->activity->clazz, {kMicPermission});
   panel_ok_ = scene_.Init() && panel_.Init(env_, app_->activity->clazz) && MakeSwapchain(panel_sc_, Panel::kWidth, Panel::kHeight);

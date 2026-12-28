@@ -326,8 +326,10 @@ bool D3d12Encoder::SetBitrate(int kbps) {
   return true;
 }
 
-void D3d12Encoder::SetZone(float x0, float y0, float x1, float y1) {
-  if (x0 == zone_[0] && y0 == zone_[1] && x1 == zone_[2] && y1 == zone_[3]) return;
+void D3d12Encoder::SetZone(float x0, float y0, float x1, float y1, int zone_qp, int edge_qp) {
+  if (x0 == zone_[0] && y0 == zone_[1] && x1 == zone_[2] && y1 == zone_[3] && zone_qp == c_.zone_qp && edge_qp == c_.edge_qp) return;
+  c_.zone_qp = zone_qp;
+  c_.edge_qp = edge_qp;
   zone_[0] = x0; zone_[1] = y0; zone_[2] = x1; zone_[3] = y1;
   zone_dirty_ = true;
 }

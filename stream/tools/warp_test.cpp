@@ -83,6 +83,21 @@ int main() {
   float same = 0;
   for (int i = 0; i <= 1000; i++) same = std::fmax(same, std::fabs(w.Forward(i / 1000.0f, 0.5f) - Mirrored(w, i / 1000.0f)));
   Check(same < 1e-5f, "centred, it is the mirrored mapping of before");
+  // The gaze put in the encoded picture is what the headset shows where the eyes look.
+  bool look = true;
+  for (float x : {0.05f, 0.4f, 0.55f, 0.9f})
+    for (float y : {0.1f, 0.5f, 0.8f}) {
+      const float c[2] = {0.55f, 0.48f}, u[2] = {x, y};
+      float v[2];
+      nlp::oval::ToEncoded(w, true, c, u, v);
+      const float back = nlp::oval::OvalScale(v[0] - c[0], v[1] - c[1], c[0], c[1], w.h, w.k, w.edge, w.r, true);
+      look = look && std::fabs(c[0] + (v[0] - c[0]) * back - x) < 1e-3f && std::fabs(c[1] + (v[1] - c[1]) * back - y) < 1e-3f;
+      nlp::oval::ToEncoded(w, false, c, u, v);
+      look = look && std::fabs(w.Inverse(v[0], c[0]) - x) < 1e-3f && std::fabs(w.Inverse(v[1], c[1]) - y) < 1e-3f;
+      nlp::oval::ToEncoded(EdgeWarp(), true, c, u, v);
+      look = look && std::fabs(v[0] - x) < 1e-5f && std::fabs(v[1] - y) < 1e-5f;
+    }
+  Check(look, "the gaze lands on the same point of the encoded picture, round, square and without edge compression");
   bool ends = true, monotonic = true, one_to_one = true, density = true;
   float worst = 0, min_slope = 1e9f;
   for (float c0 : {0.0f, 0.2f, 0.35f, 0.5f, 0.6f, 0.75f, 1.0f}) {

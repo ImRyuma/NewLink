@@ -386,7 +386,8 @@ function summary(d, o = {}) {
     `SteamVR: ${sv.version || "?"} (build ${sv.build || "?"}${sv.beta ? `, beta ${sv.beta}` : ""}); ` +
       `other drivers on: ${Object.entries(sv.drivers || {}).filter(([k, on]) => on && k !== "newlink").map(([k]) => k).join(", ") || "none"}`,
     `Stream: render ${s.eyeSize || "?"} px, encode ${Number(s.encodeSize) > 0 ? s.encodeSize + " px" : "full size"}` +
-      (Number(s.encodeSize) > 0 ? ` (foveated ${s.foveaGaze === "1" ? "following the eyes" : "centred"}, borders ${s.warpEdgePercent || "?"} %)` : "") +
+      (Number(s.encodeSize) > 0 ? ` (borders ${s.warpEdgePercent || "?"} %)` : "") +
+      (Number(s.foveaGaze) ? `, foveated (${s.foveaGaze} steps)` : "") +
       `, ${s.codec || "?"}, ${Math.round(Number(s.bitrateKbps || 0) * 2 / 1000) || "?"} Mb/s ${s.adaptiveBitrate === "0" ? "fixed" : "adaptive"}, ${s.refreshRate || "?"} Hz` +
       `, sharpening ${s.sharpenPercent || 0} %, colours ${s.colorMode || "?"}`,
     live.encoder ? `Last stream: ${live.encoder} on ${live.gpu}, ${live.encode_px || "?"} of ${live.render_px || "?"} px, ` +
