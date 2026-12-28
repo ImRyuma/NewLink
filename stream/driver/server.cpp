@@ -1502,9 +1502,18 @@ static const char kWarpHlsl[] =
     "}\n"
     "float4 ps(V i) : SV_Target {\n"
     "  float2 at, d = i.uv - fc;\n"
-    "  if (oval > 0.5) at = fc + d * OvalScale(d.x, d.y, fc.x, fc.y, h, k, e, r, true);\n"
-    "  else at = float2(unwarp(i.uv.x, fc.x), unwarp(i.uv.y, fc.y));\n"
-    "  return float4(t.Sample(s, at).rgb, 1);\n"
+    "  if (oval <= 0.5) return float4(t.Sample(s, float2(unwarp(i.uv.x, fc.x), unwarp(i.uv.y, fc.y))).rgb, 1);\n"
+    "  at = fc + d * OvalScale(d.x, d.y, fc.x, fc.y, h, k, e, r, true);\n"
+    // The zone is copied pixel for pixel; past it both ends interpolate, which took a third of the finest detail at once
+    // and showed as a circle. So once the pixels no longer line up, the difference with the neighbours counts double and
+    // a sharper mip is read: 0.93 of the detail is left there instead of 0.55, falling slowly from then on.
+    "  float2 size;\n"
+    "  t.GetDimensions(size.x, size.y);\n"
+    "  float lift = smoothstep(0, 0.2, length((at - fc - d * r) * size));\n"
+    "  float2 x = ddx(at), y = ddy(at);\n"
+    "  float3 c = t.SampleBias(s, at, -0.5).rgb;\n"
+    "  float3 near = t.SampleBias(s, at - x, -0.5).rgb + t.SampleBias(s, at + x, -0.5).rgb + t.SampleBias(s, at - y, -0.5).rgb + t.SampleBias(s, at + y, -0.5).rgb;\n"
+    "  return float4(saturate(c + lift * (c - near / 4)), 1);\n"
     "}\n";
 
 // Sharpening before encoding, on the brightness of the encoded (sRGB) values: an unsharp mask (the pixel minus a 3 x 3
