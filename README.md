@@ -101,7 +101,8 @@
 **Tracking**
 - Face and eye tracking sent to VRCFaceTracking through NewLink's own module.
 - Hand tracking with fingers when the controllers are put down.
-- PICO Motion Tracker body points as SteamVR trackers.
+- PICO Motion Tracker body points as SteamVR trackers; on Quest, Meta's body tracking gives the same points (the legs are
+  generated, not tracked; not yet tried in a headset).
 
 **Sound**
 - The PC sound in the headset (all outputs, or only the ones you pick).

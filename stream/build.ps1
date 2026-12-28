@@ -22,6 +22,7 @@ foreach ($t in $Targets) {
     }
     "audio_probe" { $srcs = @("`"$(Join-Path $here 'tools/audio_probe.cpp')`""); $libs = "ole32.lib" }
     "hand_test" { $srcs = @("`"$(Join-Path $here 'tools/hand_test.cpp')`""); $libs = ""; $extra = "/I`"$(Join-Path $repo 'third_party/openvr')`"" }
+    "body_fb_test" { $srcs = @("`"$(Join-Path $here 'tools/body_fb_test.cpp')`""); $libs = ""; $extra = "/I`"$(Join-Path $repo 'third_party\openxr\include')`"" }
     "audio_dsp_test" { $srcs = @("`"$(Join-Path $here 'tools/audio_dsp_test.cpp')`"", "`"$(Join-Path $here 'src/audio.cpp')`""); $libs = "ole32.lib" }
     "mic_gain_test" { $srcs = @("`"$(Join-Path $here 'tools/mic_gain_test.cpp')`"", "`"$(Join-Path $here 'src/audio.cpp')`""); $libs = "ole32.lib" }
     "audio_test" { $srcs = @("`"$(Join-Path $here 'tools/audio_test.cpp')`"", "`"$(Join-Path $here 'src/audio.cpp')`""); $libs = "ole32.lib" }
