@@ -82,9 +82,10 @@ hands, foveated encoder), and the grip offset of the Touch controllers (`GripToT
 For VIVE, written without a headset to check it: HTC's eye and lip trackers are made before `xrBeginSession` and
 never destroyed (destroying one crashes the runtime, found by ALVR), and their 14 eye and 37 lip weights go to the PC as
 they are (`nlp::kFaceHtc`), mapped by NewLink's VRCFaceTracking module; the eye weights also give the foveated encoder
-a gaze. HTC's runtime reports velocities in another frame than the poses, so the headset app works them out from two
-poses 10 ms apart, as ALVR does. The driver moves the controllers' grip 2 cm forward (ALVR's VIVE offset) instead of
-PICO's. The stream activity carries `com.htc.intent.category.VRAPP`. Left to do for VIVE: a run on a headset (library,
+a gaze. HTC's runtime reports velocities in another frame than the poses, so the headset app works them out from the
+controller's poses at the last two frames (they came from a pose asked for 10 ms later, but the runtime apparently
+does not predict that far, and a Focus Vision tester saw the controllers lag). The driver moves the controllers' grip
+2 cm forward (ALVR's VIVE offset) instead of PICO's. The stream activity carries `com.htc.intent.category.VRAPP`. Left to do for VIVE: a run on a headset (library,
 2D window, stream, controllers against the hands, hands, eyes on Focus Vision, face with HTC's tracker) and NewLink's
 own Focus 3 render models, whose placement must be fitted in the headset. For Galaxy XR: its controller profile and manifest entries.
 
