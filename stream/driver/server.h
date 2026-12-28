@@ -278,6 +278,7 @@ class StreamServer {
   void SendFace(const uint8_t* d, size_t n);
   ControllerInput input_[2];
   nlp::Battery battery_{{-1, -1, -1}, {-1, -1, -1}};   // under track_mu_
+  int64_t tracking_ms_ = 0;         // PC clock of the last Tracking message, under track_mu_
   Fov fov_[2];
   Fov render_fov_[2];
   bool render_fov_set_ = false;
