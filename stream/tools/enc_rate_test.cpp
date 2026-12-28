@@ -33,12 +33,14 @@ static bool Cavlc(const std::vector<uint8_t>& au) {
 }
 
 int main(int argc, char** argv) {
-  int size = 2208;
+  int size = 0;
   bool hevc = true;
   for (int i = 1; i < argc; i++) {
     if (!std::strcmp(argv[i], "--size") && i + 1 < argc) size = std::atoi(argv[++i]);
     else if (!std::strcmp(argv[i], "--h264")) hevc = false;
   }
+  // In CAVLC, 2208 px of pure noise take 27 Mb/s at the least. A game's picture does not: it follows down to 10 at that size.
+  if (!size) size = hevc ? 2208 : 1888;
   CoInitializeEx(nullptr, COINIT_MULTITHREADED);
   ComPtr<ID3D11Device> dev;
   ComPtr<ID3D11DeviceContext> ctx;
