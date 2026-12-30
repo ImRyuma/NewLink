@@ -25,6 +25,10 @@ const HEADSET_MAGIC = 0x53484c4e;  // "NLHS"
 const VERSION = 2;
 const ANNOUNCE_PORT = 9946;
 const MAX_PAYLOAD = 4096;
+
+/** Closes a headset's connection, `why` for the session log. */
+function drop(peer, why) { peer.why = peer.why || why; peer.socket.destroy(); }
+
 const T = { keepAlive: 0, hello: 1, status: 2, launch: 3, launchResult: 4, capabilities: 5, telemetry: 6,
   auth: 7, authReply: 8, authConfirm: 9, pairStart: 10, pairChallenge: 11, pairConfirm: 12, pairResult: 13,
   libraryList: 14, launchGame: 15, quitGame: 16, libraryCover: 17, librarySettings: 18, remote: 19, linkMode: 20,
@@ -243,7 +247,7 @@ class HeadsetControl extends EventEmitter {
     clearInterval(this.timer);
     this.timer = null;
     if (this.sock) { try { this.sock.close(); } catch (_) { /* closed */ } this.sock = null; }
-    if (this.peer) this.peer.socket.destroy();
+    if (this.peer) drop(this.peer, "stopped");
   }
 
   announce() {
@@ -275,12 +279,13 @@ class HeadsetControl extends EventEmitter {
     const peer = { socket, key: r.address + ":" + r.port, name: r.name, headsetId: r.headsetId, flags: -1, buf: Buffer.alloc(0), ready: false,
       address: String(r.address).replace(/^::ffff:/, ""), link: r.link || null, pcNonce: null, hsNonce: null, pairing: null };
     this.peer = peer;
+    const since = Date.now();
     // Paired or not, a headset is done within minutes: a peer still unproven after 5 does not keep the only slot.
-    const unproven = setTimeout(() => { if (!peer.ready) socket.destroy(); }, 300000);
+    const unproven = setTimeout(() => { if (!peer.ready) drop(peer, "not paired"); }, 300000);
     unproven.unref();
     socket.on("close", () => clearTimeout(unproven));
     socket.setNoDelay(true);
-    socket.setTimeout(10000, () => socket.destroy());   // the headset sends nothing for long only if it is gone
+    socket.setTimeout(10000, () => drop(peer, "silent for 10 s"));   // the headset sends nothing for long only if it is gone
     socket.on("connect", () => {
       this.o.log({ kind: "control-connected", headset: r.name });
       const hello = Buffer.alloc(68);
@@ -294,10 +299,11 @@ class HeadsetControl extends EventEmitter {
       socket.write(frame(this.o.pairing.get(r.headsetId) ? T.auth : T.pairStart, peer.pcNonce));
     });
     socket.on("data", (d) => this.onData(peer, d));
-    socket.on("error", () => {});
+    socket.on("error", (e) => { peer.why = peer.why || e.code; });
+    socket.on("end", () => { peer.why = peer.why || "closed by the headset"; });
     socket.on("close", () => {
       if (this.peer === peer) this.peer = null;
-      this.o.log({ kind: "control-disconnected", headset: r.name });
+      this.o.log({ kind: "control-disconnected", headset: r.name, why: peer.why || "unknown", seconds: Math.round((Date.now() - since) / 100) / 10 });
       if (peer.ready) this.emit("headset", { name: r.name, headsetId: r.headsetId, connected: false });
       else if (peer.pairing) this.emit("pairing", { name: r.name, headsetId: r.headsetId, state: "ended" });
     });
@@ -326,7 +332,7 @@ class HeadsetControl extends EventEmitter {
 
   /** Closes the connection of this headset (hex id), if it is the one connected (after it was forgotten). */
   disconnect(headsetId) {
-    if (this.peer && this.peer.headsetId === headsetId) this.peer.socket.destroy();
+    if (this.peer && this.peer.headsetId === headsetId) drop(this.peer, "forgotten");
   }
 
   /**
@@ -438,7 +444,7 @@ class HeadsetControl extends EventEmitter {
       }
       if (!sameMac(proof(key, "nlc-hs", this.o.pcId, hs, peer.pcNonce, peer.hsNonce), payload.subarray(20, 52))) {
         this.o.log({ kind: "control-error", where: "auth", message: "the headset failed the pairing check" });
-        peer.socket.destroy();
+        drop(peer, "pairing check");
         return;
       }
       peer.socket.write(frame(T.authConfirm, proof(key, "nlc-pc", this.o.pcId, hs, peer.pcNonce, peer.hsNonce)));
@@ -458,7 +464,7 @@ class HeadsetControl extends EventEmitter {
         this.setPairing(peer, "wrong", tries);
       } else if (result === PAIR.paired) {
         this.o.log({ kind: "control-error", where: "pairing", message: "the headset's confirmation did not match" });
-        peer.socket.destroy();
+        drop(peer, "pairing check");
       }
       // PAIR.newCode: a PairChallenge follows
     }
@@ -486,7 +492,7 @@ class HeadsetControl extends EventEmitter {
     peer.buf = Buffer.concat([peer.buf, d]);
     while (peer.buf.length >= 5) {
       const n = peer.buf.readUInt32LE(1);
-      if (n > MAX_PAYLOAD) { peer.socket.destroy(); return; }
+      if (n > MAX_PAYLOAD) { drop(peer, "message too long"); return; }
       if (peer.buf.length < 5 + n) return;
       const type = peer.buf[0], payload = peer.buf.subarray(5, 5 + n);
       peer.buf = peer.buf.subarray(5 + n);

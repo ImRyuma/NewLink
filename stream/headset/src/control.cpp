@@ -12,6 +12,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <algorithm>
@@ -33,6 +34,7 @@ bool RecvAll(int s, void* buf, size_t n) {
   uint8_t* p = static_cast<uint8_t*>(buf);
   while (n) {
     ssize_t r = recv(s, p, n, 0);
+    if (r == 0) errno = 0;   // closed by the other side
     if (r <= 0) return false;
     p += r;
     n -= size_t(r);
@@ -90,7 +92,7 @@ void Control::Stop() {
   if (l >= 0) { shutdown(l, SHUT_RDWR); close(l); }
   {
     std::lock_guard<std::mutex> g(mu_);
-    if (client_ >= 0) shutdown(client_, SHUT_RDWR);
+    CloseLocked("the app ends");
   }
   if (udp_thread_.joinable()) udp_thread_.join();
   if (tcp_thread_.joinable()) tcp_thread_.join();
@@ -156,7 +158,7 @@ void Control::SetLinkModeLocked(int mode) {
   const uint32_t v = uint32_t(mode);
   if (authed_) SendLocked(nlc::kLinkMode, &v, sizeof v);
   LOGI("control: link mode %d, connected over %d", mode, client_ >= 0 ? client_link_ : 0);
-  if (client_ >= 0 && !LinkAllowed(client_link_)) shutdown(client_, SHUT_RDWR);
+  if (!LinkAllowed(client_link_)) CloseLocked("this link is not allowed any more");
 }
 
 void Control::FollowRemote() {
@@ -195,7 +197,7 @@ void Control::FollowRemote() {
 void Control::CallAddress(const std::string& host) {
   std::lock_guard<std::mutex> g(mu_);
   wanting_ = false;
-  if (client_ >= 0) shutdown(client_, SHUT_RDWR);
+  CloseLocked("another address is called");
   call_host_ = host;
   call_ = Snapshot::kCalling;
   call_new_ = true;
@@ -317,7 +319,7 @@ Control::Snapshot Control::Get() {
 void Control::Choose(const Id& id) {
   std::lock_guard<std::mutex> g(mu_);
   if (client_ >= 0 && wanting_ && wanted_ == id) return;
-  if (client_ >= 0) shutdown(client_, SHUT_RDWR);
+  CloseLocked("another PC was chosen");
   call_ = Snapshot::kNoCall;
   wanting_ = true;
   wanted_ = id;
@@ -328,7 +330,7 @@ void Control::ShowList() {
   std::lock_guard<std::mutex> g(mu_);
   call_ = Snapshot::kNoCall;
   wanting_ = false;
-  if (client_ >= 0) shutdown(client_, SHUT_RDWR);
+  CloseLocked("back to the list");
 }
 
 // The end of Android's log for this app (it can read no other's): NewLink's lines and any error.
@@ -345,6 +347,13 @@ static std::string OwnLog() {
   pclose(p);
   if (s.size() > kKept) s.erase(0, s.size() - kKept);
   return s;
+}
+
+// Ends the connection; Serve says why. Under mu_.
+void Control::CloseLocked(const char* why) {
+  if (client_ < 0) return;
+  closed_why_ = why;
+  shutdown(client_, SHUT_RDWR);
 }
 
 bool Control::SendLocked(uint8_t type, const void* data, size_t size) {
@@ -489,7 +498,7 @@ void Control::UdpLoop() {
     // The cable is preferred: a Wi-Fi connection moves to it, unless SteamVR or a game runs on it.
     if (wired && client_ >= 0 && authed_ && client_link_ != link && !(flags_ & (nlc::kSteamVrRunning | nlc::kGameRunning))) {
       LOGI("control: %s is there over a cable, leaving the other connection", pc->name.c_str());
-      shutdown(client_, SHUT_RDWR);
+      CloseLocked("a cable is there");
     }
     if (client_ < 0 && (wired || link_mode_ || now - wired_seen_ns_ > kCableNs) && now - last_request_ns > 1000000000) {
       last_request_ns = now;
@@ -554,6 +563,7 @@ void Control::Serve(int c) {
       return;
     }
     client_ = c;
+    closed_why_ = nullptr;
     sockaddr_in peer{};
     socklen_t pl = sizeof peer;
     client_link_ = getpeername(c, reinterpret_cast<sockaddr*>(&peer), &pl) == 0 ? links::LinkOf(peer.sin_addr) : 0;
@@ -570,12 +580,15 @@ void Control::Serve(int c) {
     has_lib_settings_ = false;
   }
   LOGI("control: connected to %s, checking the pairing", connected_name_.c_str());
+  const int64_t since = NowNs();
+  std::string why = "the pairing check failed";   // the only way out below that does not say
+  const auto lost = [&] { why = errno == 0 ? "closed by the PC" : errno == EAGAIN ? "nothing heard for 10 s" : std::strerror(errno); };
   for (;;) {
-    if (!RecvAll(c, head, 5)) break;
+    if (!RecvAll(c, head, 5)) { lost(); break; }
     std::memcpy(&n, head + 1, 4);
-    if (n > nlc::kMaxPayload) break;
+    if (n > nlc::kMaxPayload) { why = "message too long"; break; }
     buf.resize(n);
-    if (n && !RecvAll(c, buf.data(), n)) break;
+    if (n && !RecvAll(c, buf.data(), n)) { lost(); break; }
     if (head[0] == nlc::kLogRequest && authed_) {
       const std::string log = OwnLog();   // read without the lock, which the display takes
       for (size_t at = 0;; at += nlc::kMaxPayload) {
@@ -672,7 +685,8 @@ void Control::Serve(int c) {
   if (update_ != kUpdateReady && update_ != kUpdateInstalling) update_ = kNoUpdate;   // offered again by the next connection
   NoteDriverLink();
   code_.clear();
-  LOGI("control: disconnected from %s", connected_name_.c_str());
+  LOGI("control: disconnected from %s after %.1f s: %s", connected_name_.c_str(), double(NowNs() - since) / 1e9,
+       closed_why_ ? closed_why_ : why.c_str());
 }
 
 void Control::NewCode() {   // under mu_
