@@ -77,7 +77,7 @@ class Panel {
   PanelAction Update(const PanelModel& m, float u, float v, bool click);
   // Draws the panel and the cursor into the bound framebuffer (the quad layer's swapchain image).
   // blend: over what is already drawn (the window's desktop bar, at the bottom; the rest of the panel transparent).
-  void Draw(bool blend = false);
+  void Draw(bool blend = false, bool light = true);   // light: the backdrop's, drifting
   void set_cursor(bool shown) { cursor_shown_ = shown; }
   // Desktop mode's keyboard, next to the bar: shown by the bar's button until it is pressed again or HideKeyboard.
   bool keyboard() const { return keyboard_open_; }
