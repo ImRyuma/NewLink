@@ -415,6 +415,7 @@ class StreamServer {
                 int w, int h);
   int SharpenPct() const { return SharpenOf(s_.sharpen_pct, headset_sharpen_pct_); }
   bool PcSharpen() const { return SharpenPct() > 0; }
+  bool EnsureSharp(EyePipe& p);
   std::atomic<bool> headset_round_{false};   // from HeadsetInfo (kInfoRoundWarp)
   std::atomic<int> headset_sharpen_pct_{0};   // from HeadsetInfo, or kSharpenAuto; 0 when the headset sharpens the video itself
   Microsoft::WRL::ComPtr<ID3D11PixelShader> sharpen_ps_;

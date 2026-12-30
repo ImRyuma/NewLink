@@ -1421,7 +1421,9 @@ class Provider : public IServerTrackedDeviceProvider {
   void TrackingLoop() {
     uint64_t gen = ~0ull;
     while (running_) {
-      gen = server_->WaitTracking(gen, 10);   // on each tracking update, or every 10 ms without one
+      // On each tracking update. Without one, only to notice what went away: sent again, a pose passes for a new one, and
+      // the hands step back until the next (one comes every 11.1 ms at 90 Hz, 13.9 at 72, and Wi-Fi delays some).
+      gen = server_->WaitTracking(gen, 30);
       if (hmd_) hmd_->UpdatePose();
       for (Controller* c : Controllers()) c->Update();
       for (BodyTracker* b : BodyTrackers()) b->Update();

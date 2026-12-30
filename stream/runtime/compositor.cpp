@@ -82,6 +82,9 @@ float4 pixelAt(float2 uv) {
     const float2 p = warped ? unwarp(uv) : uv;
     const float2 covered = warped ? unwarp(uv + pixel / 2) - unwarp(uv - pixel / 2) : pixel;
     const float2 s = max(covered - sourcePixel, 0) / 3;
+    if (all(s < sourcePixel * 0.01)) {   // the compressed picture's middle, one for one: four times the same texel
+        return layerAt(p);
+    }
     return (layerAt(p + s) + layerAt(p - s) + layerAt(p + float2(s.x, -s.y)) + layerAt(p + float2(-s.x, s.y))) / 4;
 }
 

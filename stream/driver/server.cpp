@@ -1388,16 +1388,14 @@ bool StreamServer::EnsureEyePipeline(int e, std::string* err) {
     return false;
   }
   {
-    // Sharpened copy of the eye image, same size: with edge compression or the foveated encoder `sharp`, which their
-    // shaders read (mipmaps included), else `warped`, which the colour converter takes instead. Made even while sharpening is off, so that
-    // it can start when the headset asks for it (kInfoSharpenOnPc) or the setting changes, without a new pipeline.
+    // Sharpened copy of the eye image, same size: with edge compression or the foveated encoder `sharp` (EnsureSharp), else
+    // `warped`, which the colour converter takes instead, made even while sharpening is off, so that it can start when the
+    // headset asks for it (kInfoSharpenOnPc) or the setting changes, without a new pipeline.
     D3D11_TEXTURE2D_DESC wd = cd;
     if (!drawn && enc < s_.eye_size) wd.Width = wd.Height = UINT(enc);   // sharpened once scaled (ScaleSharpen)
-    ComPtr<ID3D11Texture2D>& tex = drawn ? p.sharp : p.warped;
-    ComPtr<ID3D11RenderTargetView>& rtv = drawn ? p.sharp_rtv : p.warped_rtv;
-    if ((!sharpen_ps_ && !InitSharpen(err)) || FAILED(device_->CreateTexture2D(&wd, nullptr, &tex)) ||
-        FAILED(device_->CreateRenderTargetView(tex.Get(), nullptr, &rtv)) ||
-        (drawn && FAILED(device_->CreateShaderResourceView(p.sharp.Get(), nullptr, &p.sharp_srv)))) {
+    if ((!sharpen_ps_ && !InitSharpen(err)) ||
+        (!drawn && (FAILED(device_->CreateTexture2D(&wd, nullptr, &p.warped)) ||
+                    FAILED(device_->CreateRenderTargetView(p.warped.Get(), nullptr, &p.warped_rtv))))) {
       if (err->empty()) *err = "sharpening textures";
       return false;
     }
@@ -1738,9 +1736,20 @@ bool StreamServer::InitWarp(std::string* err) {
   return true;
 }
 
+// Call with gpu_mu_ held. The sharpened copy that edge compression and the foveated encoder read, made at the first picture to
+// sharpen: with its mipmaps it takes 36 MB per eye at 2592 px. False: no memory for it, the picture goes unsharpened.
+bool StreamServer::EnsureSharp(EyePipe& p) {
+  if (p.sharp_srv) return true;
+  D3D11_TEXTURE2D_DESC d;
+  p.copy->GetDesc(&d);
+  return SUCCEEDED(device_->CreateTexture2D(&d, nullptr, p.sharp.ReleaseAndGetAddressOf())) &&
+         SUCCEEDED(device_->CreateRenderTargetView(p.sharp.Get(), nullptr, p.sharp_rtv.ReleaseAndGetAddressOf())) &&
+         SUCCEEDED(device_->CreateShaderResourceView(p.sharp.Get(), nullptr, &p.sharp_srv));
+}
+
 // Call with gpu_mu_ held.
 void StreamServer::DrawFovea(EyePipe& p, const int at[2]) {
-  ID3D11ShaderResourceView* src = PcSharpen() ? p.sharp_srv.Get() : p.copy_srv.Get();   // sharpened first, if so
+  ID3D11ShaderResourceView* src = PcSharpen() && p.sharp_srv ? p.sharp_srv.Get() : p.copy_srv.Get();   // sharpened first, if so
   ctx_->GenerateMips(src);
   struct { float low, inset, left, lod; int at[2], pad[2]; } c{
       float(fovea_.low), float(fovea_.inset), float(fovea_.low + nlp::Fovea::kGap),
@@ -1753,7 +1762,7 @@ void StreamServer::DrawFovea(EyePipe& p, const int at[2]) {
 
 // Call with gpu_mu_ held.
 void StreamServer::DrawWarp(EyePipe& p, float cx, float cy, bool round) {
-  ID3D11ShaderResourceView* src = PcSharpen() ? p.sharp_srv.Get() : p.copy_srv.Get();   // sharpened first, if so
+  ID3D11ShaderResourceView* src = PcSharpen() && p.sharp_srv ? p.sharp_srv.Get() : p.copy_srv.Get();   // sharpened first, if so
   ctx_->GenerateMips(src);
   D3D11_TEXTURE2D_DESC d;
   p.warped->GetDesc(&d);
@@ -2123,7 +2132,7 @@ void StreamServer::EncoderThread(int e) {
       std::lock_guard<std::mutex> g(gpu_mu_);
       if (fovea_.on()) {
         const int at[2] = {fovea_.Origin(fovea_xy[0]), fovea_.Origin(fovea_xy[1])};
-        if (PcSharpen())
+        if (PcSharpen() && EnsureSharp(p))
           DrawSharpen(p.copy_srv.Get(), p.sharp_rtv.Get(), s_.eye_size, s_.eye_size, (at[0] + fovea_.inset / 2.0f) / fovea_.full,
                       (at[1] + fovea_.inset / 2.0f) / fovea_.full, kSharpenOvershoot, true);
         DrawFovea(p, at);
@@ -2137,7 +2146,7 @@ void StreamServer::EncoderThread(int e) {
         nv12 = p.conv.Convert(p.warped.Get());
       } else if (warp.on) {
         // Edge compression: sharpened at full size (into `sharp`), then squeezed.
-        if (PcSharpen()) {
+        if (PcSharpen() && EnsureSharp(p)) {
           DrawSharpen(p.copy_srv.Get(), p.sharp_rtv.Get(), s_.eye_size, s_.eye_size, mid[0], mid[1], kSharpenOvershoot, round);
         }
         DrawWarp(p, mid[0], mid[1], round);
