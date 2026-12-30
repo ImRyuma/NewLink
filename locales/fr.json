@@ -665,5 +665,14 @@
   "app.library.options": "Options de {name}",
   "app.library.removeConfirm": "Retirer {name} de la Bibliothèque ? Une analyse ne le remettra pas ; ajoutez son .exe pour le retrouver.",
   "app.library.coverError": "Cette image ne peut pas être lue. Choisissez une image PNG ou JPEG.",
-  "app.library.coverReset": "Remettre l'image d'origine"
+  "app.library.coverReset": "Remettre l'image d'origine",
+  "app.logger.update.idle": "Rechercher des mises à jour",
+  "app.logger.update.checking": "Recherche…",
+  "app.logger.update.latest": "Vous avez déjà la dernière version",
+  "app.logger.update.available": "Mettre à jour vers la {v}",
+  "app.logger.update.updating": "Mise à jour…",
+  "app.logger.update.confirm": "Mettre à jour VRPL vers la version {v} ?",
+  "app.logger.update.confirm.running": "Mettre à jour VRPL vers la version {v} ? L'enregistrement de la session en cours s'arrête, puis un nouveau démarre tout seul. Votre jeu et le stream continuent.",
+  "app.logger.update.done": "VRPL est maintenant en version {v}",
+  "app.logger.update.failed": "La mise à jour de VRPL a échoué ; la version que vous aviez est toujours là"
 }

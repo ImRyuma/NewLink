@@ -665,5 +665,14 @@
   "app.library.options": "Options of {name}",
   "app.library.removeConfirm": "Remove {name} from the Library? A scan will not bring it back; add its .exe to get it back.",
   "app.library.coverError": "This image cannot be read. Pick a PNG or JPEG image.",
-  "app.library.coverReset": "Use the original image"
+  "app.library.coverReset": "Use the original image",
+  "app.logger.update.idle": "Check for updates",
+  "app.logger.update.checking": "Checking…",
+  "app.logger.update.latest": "You already have the latest version",
+  "app.logger.update.available": "Update to {v}",
+  "app.logger.update.updating": "Updating…",
+  "app.logger.update.confirm": "Update VRPL to version {v}?",
+  "app.logger.update.confirm.running": "Update VRPL to version {v}? The recording of the current session stops, then a new one starts by itself. Your game and the stream go on.",
+  "app.logger.update.done": "VRPL is now version {v}",
+  "app.logger.update.failed": "The VRPL update failed; the version you had is still there"
 }

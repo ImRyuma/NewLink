@@ -76,11 +76,14 @@ const { LiveStats } = require(path.join(ROOT, "src", "stats", "live.js"));
 const live = new LiveStats({ onUpdate: (s) => sendToWindow("newlink:stats", s),
   headset: () => (service.appHeadset ? { address: service.appHeadset.address, telemetry: appTelemetry() } : null) });
 const { LoggerControl } = require(path.join(ROOT, "src", "service", "logger.js"));
+const loggerUpdate = require(path.join(ROOT, "src", "service", "logger-update.js"));
 const logger = new LoggerControl({ appDir: path.dirname(process.execPath), isRunning: async () => loggerProcessIn(await processes()) });
 // "VR Session Logger" was the logger's previous name: a separate install of it may still run.
 function loggerProcessIn(p) { return p.has("vrperformancelogger.exe") || p.has("vrsessionlogger.exe"); }
 /** Starts or stops the VR Performance Logger to match the "record my sessions" option. */
+let loggerUpdating = false;
 async function syncLogger() {
+  if (loggerUpdating) return { ok: true };   // done once it is updated
   try {
     // Written before a start, so a logger NewLink starts reads it at once; a running one picks it up within 10 s.
     try { logger.writeOptions({ sampleSec: settings.logger && settings.logger.sampleSec }); }
@@ -1083,6 +1086,26 @@ function registerIpc(win) {
   ipcMain.handle("newlink:check-update", (_e, opts) =>
     checkForUpdate({ current: APP_INFO.version, repository: APP_INFO.repository, includePrereleases: !!(opts && opts.includePrereleases) }));
   ipcMain.handle("newlink:open-viewer", () => logger.openViewer());
+  // VRPL's version (VRPL tab): GitHub is asked only when the user clicks, and what the check found is what gets installed.
+  let loggerFound = null;
+  ipcMain.handle("newlink:logger-check-update", async () => {
+    loggerFound = await loggerUpdate.check({ current: loggerUpdate.versionOf(logger.bundledExe()) });
+    return { status: loggerFound.status, error: loggerFound.error, version: (loggerFound.latest || {}).version };
+  });
+  ipcMain.handle("newlink:logger-update", async () => {
+    if (loggerUpdating || !loggerFound || !loggerFound.archive) return { ok: false };
+    const { latest: { version }, archive, current } = loggerFound;
+    loggerUpdating = true;
+    let error;
+    try { await loggerUpdate.install({ dir: path.dirname(logger.bundledExe()), version, archive, stop: () => logger.stopForUpdate() }); }
+    catch (e) { error = String((e && e.message) || e); }
+    finally { loggerUpdating = false; }
+    sessionLog({ kind: "logger-update", from: current, to: version, ok: !error, error });
+    if (!error) loggerFound = null;
+    await syncLogger();   // records again, with the new version or the old one
+    sendToWindow("newlink:logger", loggerState());
+    return { ok: !error, version };
+  });
   // The recorded sessions in Explorer (created when empty, so the button always opens something).
   ipcMain.handle("newlink:open-sessions-folder", async () => {
     const dir = logger.sessionsDir();
@@ -1251,7 +1274,8 @@ function loggerState() {
   const last = sessions.length ? readJson(path.join(sessions[sessions.length - 1].dir, "session.json")) : null;
   return {
     running: !!service.loggerRunning, enabled: !!(settings && settings.logger && settings.logger.enabled),
-    available: !!logger.exe(), sessions: sessions.length,
+    available: !!logger.exe(), version: loggerUpdate.versionOf(logger.exe() || ""), updatable: fs.existsSync(logger.bundledExe()),
+    sessions: sessions.length,
     lastSession: last ? { durationMin: last.duration_s ? Math.round(last.duration_s / 60) : undefined,
       freezes: (last.counts || {}).freeze_suspects, crashes: (last.counts || {}).process_crashes } : undefined,
   };
