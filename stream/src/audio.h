@@ -5,6 +5,7 @@
 //   audio cable, so that apps can use the headset microphone as their input.
 #pragma once
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -96,10 +97,12 @@ class AudioCapture {
   void SetSource(const std::string& source);  // while running
   void SetMicDevice(const std::string& match);  // AudioPlayback's device for the microphone, never captured; any time
   void Stop();
+  void ChooseAgain();   // the outputs changed
   struct Device;
 
  private:
   void Run();
+  void Pick();
   void Choose(void* enumerator, const std::string& source, const std::string& mic, bool force);
   std::mutex source_mu_;
   std::string source_, mic_;
@@ -107,8 +110,10 @@ class AudioCapture {
   SourcesFn on_sources_;
   std::function<void(const std::string&)> log_;
   std::atomic<bool> running_{false};
-  std::atomic<bool> changed_{false};  // set by device notifications and SetSource: choose again now
+  bool changed_ = false;              // choose again now (ChooseAgain, SetSource); under source_mu_
+  std::condition_variable wake_;      // with source_mu_: changed_, or the end
   std::thread th_;
+  std::mutex devices_mu_;             // Pick's thread changes the list, Run's mixes from it
   std::vector<std::unique_ptr<Device>> devices_;
   std::string chosen_;                // names last reported
   bool mic_skipped_ = false;          // the microphone's output was wanted and left out (logged once per source)

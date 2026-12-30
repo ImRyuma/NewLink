@@ -365,9 +365,9 @@ namespace {
 // Device-change notifications (outputs plugged, removed, default changed): the capture chooses again at once.
 class Notifier : public IMMNotificationClient {
  public:
-  explicit Notifier(std::atomic<bool>* flag) : flag_(flag) {}
+  explicit Notifier(AudioCapture* capture) : capture_(capture) {}
   ULONG STDMETHODCALLTYPE AddRef() override { return ULONG(++refs_); }
-  ULONG STDMETHODCALLTYPE Release() override { return ULONG(--refs_); }  // lives on AudioCapture::Run's stack
+  ULONG STDMETHODCALLTYPE Release() override { return ULONG(--refs_); }  // lives on AudioCapture::Pick's stack
   HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
     if (iid == __uuidof(IUnknown) || iid == __uuidof(IMMNotificationClient)) {
       *out = static_cast<IMMNotificationClient*>(this);
@@ -377,17 +377,17 @@ class Notifier : public IMMNotificationClient {
     *out = nullptr;
     return E_NOINTERFACE;
   }
-  HRESULT STDMETHODCALLTYPE OnDeviceStateChanged(LPCWSTR, DWORD) override { *flag_ = true; return S_OK; }
-  HRESULT STDMETHODCALLTYPE OnDeviceAdded(LPCWSTR) override { *flag_ = true; return S_OK; }
-  HRESULT STDMETHODCALLTYPE OnDeviceRemoved(LPCWSTR) override { *flag_ = true; return S_OK; }
+  HRESULT STDMETHODCALLTYPE OnDeviceStateChanged(LPCWSTR, DWORD) override { capture_->ChooseAgain(); return S_OK; }
+  HRESULT STDMETHODCALLTYPE OnDeviceAdded(LPCWSTR) override { capture_->ChooseAgain(); return S_OK; }
+  HRESULT STDMETHODCALLTYPE OnDeviceRemoved(LPCWSTR) override { capture_->ChooseAgain(); return S_OK; }
   HRESULT STDMETHODCALLTYPE OnDefaultDeviceChanged(EDataFlow flow, ERole role, LPCWSTR) override {
-    if (flow == eRender && role == eConsole) *flag_ = true;
+    if (flow == eRender && role == eConsole) capture_->ChooseAgain();
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE OnPropertyValueChanged(LPCWSTR, const PROPERTYKEY) override { return S_OK; }
 
  private:
-  std::atomic<bool>* flag_;
+  AudioCapture* capture_;
   std::atomic<long> refs_{1};
 };
 
@@ -480,11 +480,18 @@ bool AudioCapture::Start(const std::string& source, BlockFn fn, std::function<vo
   return true;
 }
 
+void AudioCapture::ChooseAgain() {
+  std::lock_guard<std::mutex> l(source_mu_);
+  changed_ = true;
+  wake_.notify_one();
+}
+
 void AudioCapture::SetSource(const std::string& source) {
   std::lock_guard<std::mutex> l(source_mu_);
   if (source == source_) return;
   source_ = source;
   changed_ = true;
+  wake_.notify_one();
 }
 
 void AudioCapture::SetMicDevice(const std::string& match) {
@@ -492,10 +499,15 @@ void AudioCapture::SetMicDevice(const std::string& match) {
   if (match == mic_) return;
   mic_ = match;
   changed_ = true;
+  wake_.notify_one();
 }
 
 void AudioCapture::Stop() {
-  running_ = false;
+  {
+    std::lock_guard<std::mutex> l(source_mu_);
+    running_ = false;
+    wake_.notify_one();
+  }
   if (th_.joinable()) th_.join();
 }
 
@@ -535,6 +547,7 @@ void AudioCapture::Choose(void* enumerator, const std::string& source, const std
     d->log = log_;
     Device* raw = d.get();
     d->th = std::thread([raw] { raw->Run(); });
+    std::lock_guard<std::mutex> l(devices_mu_);
     devices_.push_back(std::move(d));
   }
   for (auto it = devices_.begin(); it != devices_.end();) {
@@ -543,9 +556,14 @@ void AudioCapture::Choose(void* enumerator, const std::string& source, const std
     const bool keep = present && (*it)->wanted_ms == now ? true
                     : present && source.empty() && !force && now - (*it)->wanted_ms < 10'000;
     if (keep) { ++it; continue; }
-    (*it)->running = false;
-    if ((*it)->th.joinable()) (*it)->th.join();
-    it = devices_.erase(it);
+    std::unique_ptr<Device> gone;
+    {
+      std::lock_guard<std::mutex> l(devices_mu_);
+      gone = std::move(*it);
+      it = devices_.erase(it);
+    }
+    gone->running = false;
+    if (gone->th.joinable()) gone->th.join();
   }
   std::vector<std::string> names;
   std::string joined;
@@ -570,12 +588,39 @@ void AudioCapture::Choose(void* enumerator, const std::string& source, const std
   }
 }
 
-void AudioCapture::Run() {
+// Chooses the outputs, in a thread of its own: listing them and asking what plays keeps Windows busy for milliseconds, and
+// the sound goes out every 10.
+void AudioCapture::Pick() {
   CoInitializeEx(nullptr, COINIT_MULTITHREADED);
   ComPtr<IMMDeviceEnumerator> en;
   CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&en));
-  Notifier notifier(&changed_);
+  Notifier notifier(this);
   if (en) en->RegisterEndpointNotificationCallback(&notifier);
+  bool first = true;
+  std::string last_source;
+  while (running_) {
+    std::string source, mic;
+    {
+      std::lock_guard<std::mutex> l(source_mu_);
+      source = source_;
+      mic = mic_;
+      changed_ = false;
+    }
+    if (en) Choose(en.Get(), source, mic, !first && source != last_source);
+    last_source = source;
+    first = false;
+    // Automatic: a program may start to play at any time. Picked by hand: Windows tells when the outputs change.
+    std::unique_lock<std::mutex> l(source_mu_);
+    wake_.wait_for(l, std::chrono::seconds(source.empty() ? 1 : 10), [&] { return changed_ || !running_; });
+  }
+  if (en) en->UnregisterEndpointNotificationCallback(&notifier);
+  en.Reset();
+  CoUninitialize();
+}
+
+void AudioCapture::Run() {
+  CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+  std::thread pick([this] { Pick(); });
   // The 10 ms clock: a high-resolution waitable timer where Windows has one (Windows 10 1803 and later).
   HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, 0x00000002 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */,
                                         TIMER_ALL_ACCESS);
@@ -583,28 +628,15 @@ void AudioCapture::Run() {
   LARGE_INTEGER freq, t0;
   QueryPerformanceFrequency(&freq);
   QueryPerformanceCounter(&t0);
-  int64_t blocks = 0, next_choice = 0;
-  bool first = true;
-  std::string last_source;
+  int64_t blocks = 0;
   std::vector<float> mix(kBlock * 2);
   std::vector<int16_t> pcm(kBlock * 2);
   while (running_) {
-    const int64_t now_ms = NowMs();
-    std::string source, mic;
-    {
-      std::lock_guard<std::mutex> l(source_mu_);
-      source = source_;
-      mic = mic_;
-    }
-    const bool force = !first && source != last_source;
-    if (en && (changed_.exchange(false) || force || first || now_ms >= next_choice)) {
-      Choose(en.Get(), source, mic, force);
-      last_source = source;
-      first = false;
-      next_choice = now_ms + 1000;
-    }
     std::fill(mix.begin(), mix.end(), 0.0f);
-    for (auto& d : devices_) d->buffer.MixInto(mix.data(), kBlock);
+    {
+      std::lock_guard<std::mutex> l(devices_mu_);
+      for (auto& d : devices_) d->buffer.MixInto(mix.data(), kBlock);
+    }
     for (size_t i = 0; i < mix.size(); i++) pcm[i] = ToS16(mix[i]);
     fn_(pcm.data(), kBlock);
     blocks++;
@@ -621,12 +653,11 @@ void AudioCapture::Run() {
       else Sleep(DWORD(wait_100ns / 10'000));
     }
   }
+  pick.join();
   for (auto& d : devices_) { d->running = false; if (d->th.joinable()) d->th.join(); }
   devices_.clear();
   chosen_.clear();
-  if (en) en->UnregisterEndpointNotificationCallback(&notifier);
   if (timer) CloseHandle(timer);
-  en.Reset();
   CoUninitialize();
 }
 
