@@ -656,7 +656,7 @@ function run(file, args, timeoutMs = 15000) {
  * as the driver names them ("Speakers (Realtek(R) Audio)"), for the manual choice. `cable`: the virtual audio cable
  * the driver picks by itself (FindVirtualCable: Voicemeeter's spare input, Steam Streaming Microphone, VB-Audio
  * Virtual Cable, Virtual Audio Cable), with `mic`, the recording device apps should then choose, and `voicemeeter`
- * when that input must still be routed to a B bus in Voicemeeter. Read from the registry; cached 10 s.
+ * when that input must still be routed to a B bus in Voicemeeter. Read from the registry; cached 3 s.
  * `cableDisabled`: VB-Cable is installed but disabled in Windows (0x10000000 in its state), and no other cable works.
  */
 const AUDIO_DEVICES_SCRIPT = [
