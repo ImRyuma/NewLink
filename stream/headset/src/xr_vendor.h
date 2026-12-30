@@ -54,6 +54,8 @@ struct XrSupport {
   bool refresh_rate = false;          // XR_FB_display_refresh_rate
   bool local_dimming = false;         // XR_META_local_dimming: Quest Pro's mini-LED backlight zones
   bool color_space = false;           // XR_FB_color_space
+  bool battery_state = false;         // XR_EXT_interaction_profile_battery_state_display: the controllers' battery
+  bool space_warp = false;            // XR_FB_space_warp: the runtime makes every other frame (space_warp.h)
 };
 
 // Reads the runtime's extension list: fills the support flags and appends the extensions to enable.
@@ -61,11 +63,19 @@ XrSupport PickExtensions(const std::vector<XrExtensionProperties>& exts, std::ve
 
 // A controller interaction profile to suggest bindings for. Every profile here has the same inputs (grip and aim
 // poses, trigger, squeeze, thumbstick, A/B/X/Y); menu_right says whether the right controller has a menu button that
-// apps may bind (on most, the right one is the reserved system button).
+// apps may bind (on most, the right one is the reserved system button). button_touch and thumbrest_touch: the profile
+// defines .../a/touch (b, x, y) and .../thumbrest/touch; a path it does not define makes the runtime refuse them all.
 struct ControllerProfile {
   const char* path;
   bool menu_right;
+  bool button_touch;
+  bool thumbrest_touch;
+  bool battery;   // has PICO's "/input/battery/value"
 };
+
+// PICO's battery input gives a level from 1 to 5; -1 for anything else.
+constexpr int PicoBatteryPercent(float level) { return level >= 0.5f && level < 5.5f ? int(level + 0.5f) * 20 : -1; }
+static_assert(PicoBatteryPercent(1) == 20 && PicoBatteryPercent(5) == 100 && PicoBatteryPercent(0) == -1 && PicoBatteryPercent(80) == -1);
 
 // The profiles the runtime can use, most specific first. The Oculus Touch profile is always included: most runtimes
 // map their own controllers to it.

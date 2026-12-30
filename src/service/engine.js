@@ -309,10 +309,10 @@ function applyEngine(on, o = {}) {
 }
 
 // Settings the NewLink driver reads when SteamVR starts.
-const NEWLINK_KEYS = ["game.resolution", "game.bitrate", "game.adaptiveBitrate", "game.frameSync", "game.foveated", "game.foveaPreset", "game.foveaSize", "game.foveaQuality", "game.codec", "game.tenBit", "game.sharpenRate",
+const NEWLINK_KEYS = ["game.resolution", "game.bitrate", "game.adaptiveBitrate", "game.frameSync", "game.spaceWarp", "game.videoBuffer", "game.foveated", "game.foveaZone", "game.foveaOutside", "game.foveaShow", "game.edgePreset", "game.edgeSize", "game.edgeQuality", "game.codec", "game.tenBit", "game.sharpenRate",
   "game.edgeCompression", "game.colorMode", "game.saturation", "game.superResolutionMode", "audio.headsetVolume", "audio.micVolume", "audio.micDenoise",
-  "audio.micEnabled", "audio.micBoostFix", "audio.source", "game.handTracking", "game.handSmoothing", "game.handSeparateRing",
-  "lab.faceTrackingMode", "lab.bodyTracking", "bodyPoints"];
+  "audio.micEnabled", "audio.micBoostFix", "audio.source", "game.handTracking", "game.handSmoothing", "game.handSeparateRing", "game.handFastMotion", "game.handWideMotion",
+  "game.controllerPrediction", "game.controllerSkeleton", "game.controllerFingers", "lab.faceTrackingMode", "lab.bodyTracking", "bodyPoints"];
 
 /**
  * The driver_newlink values that follow the streaming tab: per-eye render size from the resolution preset, the
@@ -323,46 +323,35 @@ const NEWLINK_KEYS = ["game.resolution", "game.bitrate", "game.adaptiveBitrate",
  * @param {object} game     settings.game
  * @param {object} widths   resolution preset -> per-eye width (resolutions.js RESOLUTIONS)
  */
-// Edge compression and the foveated encoder (nl_protocol.h, EdgeWarp): the sharp zone covers FOVEA_SIZE percent of
-// each axis at the render's density (1:1), and the density falls linearly to FOVEA_QUALITY percent of it at the
-// picture's borders. Three presets set both (FOVEA_PRESETS, from the lightest to the sharpest); the custom one takes
-// the sliders. The encoded size follows from them, the zone plus the falling sides at half their fall on average:
-// size * (zone + (1 - zone) * (1 + quality) / 2), rounded up to 16 px for the decoders and at most ENCODE_MAX. Above it
-// the driver shrinks the sharp zone to keep it 1:1. The defaults are the tuned ones: 2208 px renders encode 1632 px, a
-// 30 % zone.
-// Only the linear fall: compared in a PICO 4 Pro (2026-12-01), smoother curves (S, fast or late drop) hid the zone's
-// edge better but made blocky noise whenever the zone followed the eyes, at any border quality, as each move bent
-// their steep middle part in a way the encoder could not predict from the last picture.
-// The app shows the size doubled: its slider's 100 % is a zone of half the picture, the largest worth having (a 47 %
-// zone already looked like most of the view in a PICO 4 Pro).
-const FOVEA_SIZE = { def: 30, min: 15, max: 50 };
-const FOVEA_QUALITY = { def: 25, min: 10, max: 70 };
-// While the zone follows the eyes, the borders keep at least this quality: as the zone moves, what it leaves turns
-// blurred and what it reaches sharp, and PICO's coarse gaze never puts it exactly where one looks. Below 60 % that
-// showed as the view sliding or being resized (PICO 4 Pro, eye-look weights, zone gliding with the eyes, 2026-12-11).
-const FOVEA_GAZE_MIN_QUALITY = 60;
-// Keep in step with app/ui/app.js FOVEA_PRESETS. "balanced" is the tuned default.
-const FOVEA_PRESETS = {
-  light: { size: 20, quality: 15 },
-  balanced: { size: 30, quality: 25 },
-  sharp: { size: 45, quality: 45 },
+// Edge compression (nl_protocol.h, EdgeWarp): the sharp zone stays in the middle and covers EDGE_SIZE percent of each
+// axis at the render's density (1:1), and the density falls to EDGE_QUALITY percent of it at the picture's borders, so
+// that only what the eyes seldom reach gets blurred. Three presets set both (keep in step with app/ui/app.js
+// EDGE_PRESETS); the custom one takes the sliders. The encoded size follows from them, the zone plus the falling sides at
+// half their fall on average: size * (zone + (1 - zone) * (1 + quality) / 2), rounded up to 16 px for the decoders and at
+// most ENCODE_MAX. Above it the driver shrinks the sharp zone to keep it 1:1.
+const EDGE_SIZE = { def: 65, min: 25, max: 85 };
+const EDGE_QUALITY = { def: 25, min: 10, max: 70 };
+const EDGE_PRESETS = {
+  recommended: { size: 65, quality: 15 },
+  light: { size: 45, quality: 15 },
+  sharp: { size: 80, quality: 25 },
 };
+// The foveated encoder (stream/src/fovea.h): the width of the disc kept at full resolution where one looks, and the
+// resolution of the rest, percent of the view's. A 2592 px render at 30 and 40 % is sent as 2000 x 1040 px.
+const FOVEA_ZONE = { def: 30, min: 15, max: 60 };
+const FOVEA_OUTSIDE = { def: 40, min: 20, max: 70 };
 // The largest encoded size: what a PICO 4 Pro decodes for both eyes at 90 Hz (about 8 ms a frame at 2208 px, measured
 // 2026-12-01) and an RTX 4070 laptop GPU encodes in time (at 2592 px it fell to 63-79 pictures a second).
 const ENCODE_MAX = 2208;
 const pctIn = (v, r) => { const n = Number(v); return Number.isFinite(n) ? Math.round(Math.min(r.max, Math.max(r.min, n))) : r.def; };
 /** The sharp zone's size and the border quality in percent: the preset's, or the custom mode's. */
-function foveaValues(game = {}) {
-  const f = game.foveaPreset === "custom"
-    // The size to the half percent: the app's slider moves by 2.5 (5 % shown).
-    ? { size: Math.round(Math.min(FOVEA_SIZE.max, Math.max(FOVEA_SIZE.min, Number(game.foveaSize))) * 2) / 2 || FOVEA_SIZE.def,
-      quality: pctIn(game.foveaQuality, FOVEA_QUALITY) }
-    : Object.assign({}, FOVEA_PRESETS[game.foveaPreset] || FOVEA_PRESETS.balanced);
-  if (game.foveated) f.quality = Math.max(f.quality, FOVEA_GAZE_MIN_QUALITY);
-  return f;
+function edgeValues(game = {}) {
+  return game.edgePreset === "custom"
+    ? { size: pctIn(game.edgeSize, EDGE_SIZE), quality: pctIn(game.edgeQuality, EDGE_QUALITY) }
+    : EDGE_PRESETS[game.edgePreset] || EDGE_PRESETS.recommended;
 }
 function warpEncodeSize(eyeSize, game = {}) {
-  const f = foveaValues(game), zone = f.size / 100, quality = f.quality / 100;
+  const f = edgeValues(game), zone = f.size / 100, quality = f.quality / 100;
   return Math.min(ENCODE_MAX, Math.ceil(eyeSize * (zone + (1 - zone) * (1 + quality) / 2) / 16) * 16);
 }
 
@@ -373,23 +362,25 @@ function newlinkStreamSettings(game = {}, widths = {}) {
   const rate = Number(game.sharpenRate);
   const out = {
     eyeSize,
-    // Edge compression and the foveated encoder both squeeze the picture; the foveated one moves the sharp zone.
+    // With the foveated encoder too: a headset app too old for it gets edge compression.
     encodeSize: game.edgeCompression || game.foveated ? warpEncodeSize(eyeSize, game) : 0,
     bitrateKbps: Math.round(mbps * 1000 / 2),
     adaptiveBitrate: game.adaptiveBitrate === false ? 0 : 1,   // up to bitrateKbps, on unless turned off, applied at once
     // SteamVR's vsync follows the headset's frames while the game keeps up; on unless turned off, applied at once.
     frameSync: game.frameSync === false ? 0 : 1,
-    foveaGaze: game.foveated ? 1 : 0,   // the sharp zone follows the eyes; live while the size stays
+    spaceWarp: game.spaceWarp ? 1 : 0,   // half of the frames made by the headset, experimental, applied at once
+    videoBuffer: [2, 3].includes(Number(game.videoBuffer)) ? Number(game.videoBuffer) : 1,   // pictures, applied at once
+    foveaGaze: game.foveated ? 1 : 0,   // the foveated encoder and its two sizes, applied at once
+    foveaZone: pctIn(game.foveaZone, FOVEA_ZONE),
+    foveaOutside: pctIn(game.foveaOutside, FOVEA_OUTSIDE),
+    foveaShow: game.foveated && game.foveaShow ? 1 : 0,   // a ring around the zone in the picture, applied at once
     codec: game.codec === "avc" ? "h264" : "hevc",
     // HEVC Main10: smoother gradients in dark scenes at the same cost; on unless turned off, 8-bit if the GPU refuses.
     tenBit: game.codec !== "avc" && game.tenBit !== false ? 1 : 0,
     colorMode: ["default", "rec2020", "hsv1_4"].includes(game.colorMode) ? game.colorMode : "default",
   };
   // The border's density: the driver sizes the sharp zone from it and the encoded size, keeping the zone 1:1.
-  if (out.encodeSize) {
-    const f = foveaValues(game);
-    out.warpEdgePercent = f.quality;
-  }
+  if (out.encodeSize) out.warpEdgePercent = edgeValues(game).quality;
   out.sharpenPercent = Number.isFinite(rate) ? Math.round(Math.min(100, Math.max(0, rate))) : 0;
   // Saturated colour mode: the HSV saturation factor in percent (140 unless set).
   const sat = Number(game.saturation);
@@ -437,6 +428,17 @@ function readHeadsetAudio(file = path.join(process.env.LOCALAPPDATA || "", "NewL
   } catch (_) { return null; }
 }
 
+/**
+ * The refresh rate the headset is asked for: the streaming tab's when the headset offers it, else the default. offered:
+ * the rates it reported (null or empty: not known yet).
+ */
+const DEFAULT_RATE = 90;
+function streamRate(wanted, offered) {
+  const hz = Math.round(Number(wanted) || 0);
+  if (hz <= 0 || hz > 180) return DEFAULT_RATE;
+  return !offered || !offered.length || offered.some((x) => Math.round(x) === hz) ? hz : DEFAULT_RATE;
+}
+
 function audioDevice(source) {
   if (typeof source !== "string" || source === "" || source === "auto") return "";
   if (source === "off") return "off";
@@ -453,13 +455,22 @@ const BODY_POINTS = ["waist", "chest", "hips", "knees", "ankles", "shoulders", "
  * @param {object} settings  the settings ({lab, bodyPoints})
  */
 const smoothing = (v) => { const n = Number(v); return Number.isFinite(n) ? Math.round(Math.min(100, Math.max(0, n))) : 30; };
+// Milliseconds added to (or taken from) the automatic prediction of the controllers: the same limit as in the driver
+// (headset_feedback.h kMaxControllerPredictionMs).
+const CONTROLLER_PREDICTION_MAX = 50;
+const controllerPrediction = (v) => Math.round(Math.min(CONTROLLER_PREDICTION_MAX, Math.max(-CONTROLLER_PREDICTION_MAX, Number(v) || 0)));
 function newlinkTrackingSettings(settings = {}) {
   const lab = settings.lab || {}, points = settings.bodyPoints || {}, game = settings.game || {};
   const mode = Number(lab.faceTrackingMode);
   return {
-    handTracking: game.handTracking ? 1 : 0,   // controllers put down become the tracked hands
+    handTracking: game.handTracking === false ? 0 : 1,   // on unless turned off: controllers put down become the tracked hands
     handSmoothing: smoothing(game.handSmoothing),   // 0..100 %, applied at once
     handSeparateRing: game.handSeparateRing === false ? 0 : 1,   // on unless turned off, applied at once
+    controllerPrediction: controllerPrediction(game.controllerPrediction),   // applied at once
+    controllerSkeleton: game.controllerSkeleton ? 1 : 0,   // fingers guessed from the buttons, or Quest's own; when SteamVR starts
+    handFastMotion: game.handFastMotion ? 1 : 0,   // Quest's modes, applied at once
+    handWideMotion: game.handWideMotion ? 1 : 0,
+    controllerFingers: game.controllerFingers === "controller" ? "controller" : "natural",   // Quest's, applied at once
     faceTracking: [1, 2, 4].includes(mode) ? mode : 0,
     faceProtocol: 1,
     bodyTrackers: lab.bodyTracking ? BODY_POINTS.filter((p) => points[p]).join(",") : "",
@@ -482,15 +493,15 @@ function setStreamStopped(stopped, file = streamStopFile()) {
 // Settings the running NewLink driver applies at once (StreamServer::ApplyLive): colours, sharpening, super resolution,
 // bitrate, the encoded size and sharp zone (so the streaming presets), volumes, microphone output, hands, face and body
 // tracking. The others (render resolution, codec, 10-bit, refresh rate) need SteamVR to restart.
-const LIVE_KEYS = ["game.colorMode", "game.saturation", "game.superResolutionMode", "game.adaptiveBitrate", "game.frameSync", "game.sharpenRate",
-  "game.bitrate", "game.foveated", "game.edgeCompression", "game.foveaPreset", "game.foveaSize", "game.foveaQuality",
+const LIVE_KEYS = ["game.colorMode", "game.saturation", "game.superResolutionMode", "game.adaptiveBitrate", "game.frameSync", "game.spaceWarp", "game.videoBuffer", "game.sharpenRate",
+  "game.bitrate", "game.foveated", "game.edgeCompression", "game.foveaZone", "game.foveaOutside", "game.foveaShow", "game.edgePreset", "game.edgeSize", "game.edgeQuality",
   "audio.headsetVolume", "audio.micVolume", "audio.micDenoise", "audio.micEnabled", "audio.micBoostFix", "audio.source", "game.handTracking", "game.handSmoothing",
-  "game.handSeparateRing", "lab.faceTrackingMode", "lab.bodyTracking", "bodyPoints", "engine.micAuto", "engine.micDevice"];
+  "game.handSeparateRing", "game.controllerPrediction", "game.handFastMotion", "game.handWideMotion", "game.controllerFingers", "lab.faceTrackingMode", "lab.bodyTracking", "bodyPoints", "engine.micAuto", "engine.micDevice"];
 // The same in the driver's own names: the values written to the live file (writeStreamLive). A change to any other
 // driver value waits for SteamVR to restart.
 const LIVE_DRIVER_KEYS = ["colorMode", "saturationPercent", "superResolution", "sharpenPercent", "headsetVolume", "micVolume",
-  "micNoiseSuppression", "micEnabled", "micBoostCompensation", "audioSource", "handTracking", "handSmoothing", "handSeparateRing", "adaptiveBitrate",
-  "foveaGaze", "bitrateKbps", "encodeSize", "warpEdgePercent", "faceTracking", "bodyTrackers", "micDevice", "frameSync"];
+  "micNoiseSuppression", "micEnabled", "micBoostCompensation", "audioSource", "handTracking", "handSmoothing", "handSeparateRing", "controllerPrediction", "handFastMotion", "handWideMotion", "controllerFingers", "adaptiveBitrate",
+  "foveaGaze", "foveaZone", "foveaOutside", "foveaShow", "bitrateKbps", "encodeSize", "warpEdgePercent", "faceTracking", "bodyTrackers", "micDevice", "frameSync", "spaceWarp", "videoBuffer"];
 
 /**
  * Hands the stream settings to the running NewLink driver: SteamVR rewrites its own settings file when it exits, so
@@ -534,5 +545,5 @@ function removeOldFingersDriver(o = {}) {
 
 module.exports = {
   writeDriverSettings, writeSession, readDriverActive, requestSteamVRQuit, parseKeyValues, driverSettingsFile, sessionFile, driverStatusFile,
-  removeOldFingersDriver, applyEngine, driverState, readDriverState, installDir, backupFile, NAME, NEWLINK_KEYS, LIVE_KEYS, LIVE_DRIVER_KEYS, newlinkStreamSettings, warpEncodeSize, newlinkAudioSettings, newlinkTrackingSettings, setStreamStopped, writeStreamLive, readHeadsetAudio,
+  removeOldFingersDriver, applyEngine, driverState, readDriverState, installDir, backupFile, NAME, NEWLINK_KEYS, LIVE_KEYS, LIVE_DRIVER_KEYS, streamRate, newlinkStreamSettings, warpEncodeSize, newlinkAudioSettings, newlinkTrackingSettings, setStreamStopped, writeStreamLive, readHeadsetAudio,
 };

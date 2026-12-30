@@ -37,8 +37,8 @@
 - **Plug and play.** Install NewLink on the PC and the NewLink app on the headset, type the 6-digit code shown in the
   headset once, and play. No developer mode, no cable, no command line.
 - **A sharp picture.** HEVC or H.264 up to 300 Mb/s with an adaptive bitrate, sharpening before encoding, and
-  **foveated encoding**: full detail where you look, lighter edges. On headsets with eye tracking, the sharp zone
-  follows your eyes.
+  **edge compression**: a sharp picture, lighter at the rim. On headsets with eye tracking, **foveated encoding**
+  sends at full resolution only what you look at, for a higher resolution at the same cost.
 - **Tuned for each headset.** Every headset model gets its own presets and remembers its own settings. Options a
   headset cannot use are left out.
 - **Made to find problems.** A built-in performance analysis tells you which resolution your PC can carry, and the
@@ -82,7 +82,8 @@
 
 **Streaming**
 - HEVC or H.264, up to 300 Mb/s, with an adaptive bitrate that follows the Wi-Fi link.
-- Foveated encoding (following your eyes on headsets with eye tracking) or edge compression around a sharp centre.
+- Edge compression around a sharp centre, and foveated encoding: with eye tracking, a circle at full resolution
+  follows your eyes and the rest is sent at a lower one, so the resolution can go up.
 - Sharpening on the PC before encoding, colour modes, and the headset's own quality filters when it has them.
 - Desktop mode: your PC screen in the headset, with the mouse following the pointer.
 
@@ -101,7 +102,8 @@
 **Tracking**
 - Face and eye tracking sent to VRCFaceTracking through NewLink's own module.
 - Hand tracking with fingers when the controllers are put down.
-- PICO Motion Tracker body points as SteamVR trackers.
+- PICO Motion Tracker body points as SteamVR trackers; on Quest, Meta's body tracking gives the same points (the legs are
+  generated, not tracked; not yet tried in a headset).
 
 **Sound**
 - The PC sound in the headset (all outputs, or only the ones you pick).

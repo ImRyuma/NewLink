@@ -128,10 +128,17 @@
   // played on an output device picked by hand.
   function micRows() {
     const a = state.audio || {};
+    const onDemand = () => {
+      const r = toggle("engine.cableOnDemand", t("app.engine.mic.onDemand"), t("app.engine.mic.onDemand.desc"));
+      r.querySelector("input").checked = get("engine.cableOnDemand") !== false;   // on unless turned off
+      return r;
+    };
     const rows = [toggle("engine.micAuto", t("app.engine.mic.auto"), t("app.engine.mic.auto.desc"))];
     rows[0].querySelector("input").checked = get("engine.micAuto") !== false;  // on unless turned off
     if (get("engine.micAuto") !== false) {
+      if (a.cableDisabled) rows.push(onDemand());
       if (a.cable) rows.push(row(t("app.engine.mic"), t(a.voicemeeter ? "app.engine.mic.found.voicemeeter" : "app.engine.mic.found", { cable: a.cable, mic: a.mic })));
+      else if (a.cableDisabled) rows.push(row(t("app.engine.mic"), t(a.cableFailed ? "app.engine.mic.onDemand.failed" : "app.engine.mic.disabled")));
       else {
         const b = el("button", "btn subtle", t("app.engine.mic.download"));
         b.type = "button";
@@ -146,6 +153,7 @@
     const pick = select("engine.micDevice", options, t("app.engine.mic.device"), t("app.engine.mic.device.desc"));
     pick.querySelector(".dd").value = cur;  // "" (never chosen) shows as Off
     rows.push(pick);
+    if (a.cableDisabled && cur.includes("VB-Audio Virtual Cable")) rows.push(onDemand());
     return rows;
   }
 
@@ -161,22 +169,6 @@
 
   // A switch that cannot be on with `other`: turning it on while `other` is on asks first (warnKey), then turns
   // `other` off.
-  function exclusiveToggle(key, other, title, desc, warnKey) {
-    const r = toggle(key, title, desc);
-    const old = r.querySelector("input");
-    const input = old.cloneNode(true);   // without toggle()'s own listener
-    old.replaceWith(input);
-    input.checked = !!get(key);
-    input.addEventListener("change", async () => {
-      if (input.checked && get(other)) {
-        if (!(await ask(t(warnKey)))) { input.checked = false; return; }
-        apply({ [key]: true, [other]: false });
-      } else {
-        apply({ [key]: input.checked });
-      }
-    });
-    return r;
-  }
 
   function segmented(key, options, onPick, current) {
     const seg = el("div", "segmented");
@@ -364,23 +356,28 @@
   // Default values used by the reset buttons.
   const GAME_DEFAULTS = {
     "game.resolution": "sd", "game.bitrate.smooth": 20, "game.bitrate.sd": 60, "game.bitrate.hd": 100, "game.bitrate.ultra": 150,
-    "game.bitrate.uhd": 150, "game.bitrate.uhdplus": 150, "game.adaptiveBitrate": true, "game.frameSync": true, "game.codec": "hevc", "game.tenBit": true,
+    "game.bitrate.uhd": 150, "game.bitrate.uhdplus": 150, "game.adaptiveBitrate": true, "game.frameSync": true, "game.spaceWarp": false, "game.videoBuffer": "1", "game.codec": "hevc", "game.tenBit": true,
     "game.sharpenRate": 0, "game.edgeCompression": false, "game.foveated": false, "game.saturation": 140,
-    "game.foveaPreset": "balanced", "game.foveaSize": 30, "game.foveaQuality": 25,
-    "game.colorMode": "default", "game.superResolutionMode": "ngsr",
+    "game.foveaZone": 30, "game.foveaOutside": 40, "game.foveaShow": false,
+    "game.edgePreset": "recommended", "game.edgeSize": 65, "game.edgeQuality": 15,
+    "game.colorMode": "default", "game.superResolutionMode": "ngsr", "engine.refreshRate": 90,
   };
 
-  // Edge compression and the foveated encoder: three presets from the lightest to the sharpest, and a custom mode with
-  // the two sliders, under an advanced section. Changing one in a preset starts the custom mode from that preset. Keep
-  // in step with src/service/engine.js FOVEA_PRESETS, warpEncodeSize and ENCODE_MAX.
-  const FOVEA_PRESETS = {
-    light: { size: 20, quality: 15 }, balanced: { size: 30, quality: 25 }, sharp: { size: 45, quality: 45 },
+  // Edge compression: three presets from the lightest to the sharpest, and a custom mode with the two sliders, under an
+  // advanced section. Changing one in a preset starts the custom mode from that preset. Keep in step with
+  // src/service/engine.js EDGE_PRESETS, warpEncodeSize and ENCODE_MAX.
+  const EDGE_PRESETS = {
+    light: { size: 45, quality: 15 }, recommended: { size: 65, quality: 15 }, sharp: { size: 80, quality: 25 },
   };
+  function zoneValues() {
+    const set = get("game.edgePreset"), def = EDGE_PRESETS.recommended;
+    if (set === "custom") return { preset: set, size: Number(get("game.edgeSize")) || def.size, quality: Number(get("game.edgeQuality")) || def.quality };
+    const preset = EDGE_PRESETS[set] ? set : "recommended";
+    return Object.assign({ preset }, EDGE_PRESETS[preset]);
+  }
   const RENDER_WIDTH = { smooth: 1728, sd: 1920, hd: 2208, ultra: 2592, uhd: 3120, uhdplus: 3480 };   // resolutions.js
   // The picture sent per eye (engine.js warpEncodeSize): the zone plus the linearly falling sides, at most 2208 px.
   const sentSize = (width, f) => Math.min(2208, Math.ceil(width * (f.size / 100 + (1 - f.size / 100) * (1 + f.quality / 100) / 2) / 16) * 16);
-  // Following the eyes, the borders keep at least 60 % (engine.js FOVEA_GAZE_MIN_QUALITY).
-  const foveaMinQuality = () => (get("game.foveated") ? 60 : 10);
   let foveaAdvancedOpen = false;   // the advanced section stays open across re-renders
 
   // Preview of the sharp zone and the borders (src/config/fovea-preview.js): a picture drawn here, squeezed and
@@ -443,33 +440,39 @@
       canvas.getContext("2d").putImageData(new ImageData(FP.simulate(previewScene(), w), PREVIEW_SIZE, PREVIEW_SIZE), 0, 0);
       const z = w ? w.center * 100 : 100;
       Object.assign(zone.style, { left: (100 - z) / 2 + "%", top: (100 - z) / 2 + "%", width: z + "%", height: z + "%" });
+      // Rounded so that the outline meets the zone (oval_warp.h) on its diagonals too: a circle, squarer when large.
+      zone.style.borderRadius = w ? 50 * (1 - Math.sqrt(1 - Math.sqrt(1 - w.center ** 2)) / w.center) / (1 - Math.SQRT1_2) + "%" : "";
       legend.textContent = t("app.fovea.preview.legend", { quality: values.quality });
     };
     const update = (v) => { values = Object.assign({}, values, v); if (!frame) frame = requestAnimationFrame(draw); };
     update({});
-    const desc = t("app.fovea.preview.desc") + (get("game.foveated") ? " " + t("app.fovea.preview.gaze") : "");
-    return { row: row(t("app.fovea.preview"), desc, wrap, { stack: true }), update };
+    return { row: row(t("app.fovea.preview"), t("app.fovea.preview.desc"), wrap, { stack: true }), update };
+  }
+
+  // The foveated encoder: what is sent, its two sliders and the ring that shows the sharp part.
+  const gazeSize = (render) => window.NewLinkFoveaPreview.inset(render, Number(get("game.foveaZone")) || 30, Number(get("game.foveaOutside")) || 40) ||
+    { width: render, height: render };
+  function gazeRows() {
+    const render = RENDER_WIDTH[get("game.resolution")] || RENDER_WIDTH.hd, sent = gazeSize(render);
+    return [
+      row(t("app.fovea.sent"), t("app.fovea.sent.desc", { render }), el("span", "value-out", sent.width + " × " + sent.height + " px")),
+      slider("game.foveaZone", 15, 60, 5, (v) => v + " %", t("app.streaming.foveaZone"), t("app.streaming.foveaZone.desc"), { fallback: 30, rerender: true }),
+      slider("game.foveaOutside", 20, 70, 5, (v) => v + " %", t("app.streaming.foveaOutside"), t("app.streaming.foveaOutside.desc"), { fallback: 40, rerender: true }),
+      toggle("game.foveaShow", t("app.streaming.foveaShow"), t("app.streaming.foveaShow.desc")),
+    ];
   }
 
   function foveaRows() {
-    const preset = (FOVEA_PRESETS[get("game.foveaPreset")] || get("game.foveaPreset") === "custom") ? get("game.foveaPreset") : "balanced";
-    const custom = preset === "custom";
-    const minQuality = foveaMinQuality();
-    const base = custom
-      ? { size: Number(get("game.foveaSize")) || 30, quality: Number(get("game.foveaQuality")) || 25 }
-      : FOVEA_PRESETS[preset];
-    const cur = { size: base.size, quality: Math.max(minQuality, base.quality) };
-    const asCustom = (change) => apply(Object.assign({ "game.foveaPreset": "custom", "game.foveaSize": cur.size,
-      "game.foveaQuality": cur.quality }, change));
+    const { preset, size, quality } = zoneValues(), cur = { size, quality };
+    const [presetKey, sizeKey, qualityKey] = ["game.edgePreset", "game.edgeSize", "game.edgeQuality"];
+    const asCustom = (change) => apply(Object.assign({ [presetKey]: "custom", [sizeKey]: cur.size, [qualityKey]: cur.quality }, change));
     const render = RENDER_WIDTH[get("game.resolution")] || RENDER_WIDTH.hd;
     const sent = sentSize(render, cur);
     const sentRow = row(t("app.fovea.sent"), t("app.fovea.sent.desc", { render }), el("span", "value-out", sent + " × " + sent + " px"));
-    const pick = row(t("app.streaming.foveaPreset"), t("app.streaming.foveaPreset.desc"), segmented("game.foveaPreset", [
-      { v: "light", label: t("app.fovea.light") }, { v: "balanced", label: t("app.fovea.balanced") },
-      { v: "sharp", label: t("app.fovea.sharp") }, { v: "custom", label: t("app.fovea.custom") },
-    ], (v) => (v === "custom" && get("game.foveaSize") == null
+    const pick = row(t("app.streaming.foveaPreset"), t("app.streaming.foveaPreset.desc"), segmented(presetKey, Object.keys(EDGE_PRESETS).concat("custom").map((v) => ({ v, label: t("app.fovea." + v) })),
+    (v) => (v === "custom" && get(sizeKey) == null
       ? asCustom({})   // first time: from what is used now
-      : apply({ "game.foveaPreset": v })), preset), { stack: true });   // custom again: the user's own values
+      : apply({ [presetKey]: v })), preset), { stack: true });   // custom again: the user's own values
     const toggleBtn = el("button", "btn subtle", t(foveaAdvancedOpen ? "app.fovea.advanced.hide" : "app.fovea.advanced.show"));
     toggleBtn.type = "button";
     toggleBtn.setAttribute("aria-expanded", String(foveaAdvancedOpen));
@@ -478,11 +481,10 @@
     const change = (key) => (v) => asCustom({ [key]: v });
     const preview = foveaPreview(cur, render);
     const sliders = [
-      // Shown doubled: 100 % is a zone of half the picture (engine.js FOVEA_SIZE).
-      slider("game.foveaSize", 15, 50, 2.5, (v) => Math.round(v * 2) + " %", t("app.streaming.foveaSize"), t("app.streaming.foveaSize.desc"),
-        { value: cur.size, onChange: change("game.foveaSize"), onInput: (v) => preview.update({ size: v }) }),
-      slider("game.foveaQuality", minQuality, 70, 5, (v) => v + " %", t("app.streaming.foveaQuality"), t("app.streaming.foveaQuality.desc"),
-        { value: cur.quality, onChange: change("game.foveaQuality"), onInput: (v) => preview.update({ quality: v }) }),
+      slider(sizeKey, 25, 85, 5, (v) => v + " %", t("app.streaming.foveaSize"), t("app.streaming.edgeSize.desc"),
+        { value: cur.size, onChange: change(sizeKey), onInput: (v) => preview.update({ size: v }) }),
+      slider(qualityKey, 10, 70, 5, (v) => v + " %", t("app.streaming.foveaQuality"), t("app.streaming.foveaQuality.desc"),
+        { value: cur.quality, onChange: change(qualityKey), onInput: (v) => preview.update({ quality: v }) }),
     ];
     sliders.forEach((s) => { s.style.display = foveaAdvancedOpen ? "" : "none"; });
     toggleBtn.addEventListener("click", () => {
@@ -496,6 +498,17 @@
 
   // ------------------------------------------------------------ settings tabs
   const RES = [["smooth", 1728], ["sd", 1920], ["hd", 2208], ["ultra", 2592], ["uhd", 3120], ["uhdplus", 3480]];
+
+  // The display's refresh rate, among those the headset reported (none reported: nothing to choose from).
+  function rateRow() {
+    const rates = offeredRates();
+    if (rates.length < 2) return null;
+    const cur = chosenRate();
+    const dd = dropdown(rates.map((hz) => ({ v: String(hz), label: hz + " Hz" })), String(cur), t("app.streaming.rate"));
+    dd.addEventListener("change", () => apply({ "engine.refreshRate": Number(dd.value) }));
+    return row(t("app.streaming.rate"), t("app.streaming.rate.desc") + (cur > DEFAULT_RATE ? " " + t("app.streaming.rate.cost") : "")
+      + (cur > 120 ? " " + t("app.streaming.rate.high") : ""), dd);
+  }
 
   function renderStreaming(panel, part = "streaming") {
     const res = get("game.resolution") || "hd";
@@ -525,6 +538,7 @@
     // The picture as encoded and sent (stream rows, streaming tab) and what is done to it (picture rows, video tab).
     const streamRows = [
       select("game.resolution", RES.map(([id, w]) => ({ v: id, label: t("app.res." + id) + " · " + w + " px" + perfOptionNote(w) })), t("app.streaming.resolution"), t("app.streaming.resolution.desc")),
+      rateRow(),
       perfWarningRow(),
       bitrateRow,
       (() => {
@@ -537,6 +551,14 @@
         r.querySelector("input").checked = get("game.frameSync") !== false;   // on unless turned off
         return r;
       })(),
+      // Only for headsets that report it: a Snapdragon that measures motion.
+      caps && (caps.features || []).includes("spaceWarp") ? (() => {
+        const r = toggle("game.spaceWarp", t("app.streaming.spaceWarp"), t("app.streaming.spaceWarp.desc"));
+        r.querySelector(".title").appendChild(el("span", "badge", t("app.streaming.spaceWarp.badge")));
+        return r;
+      })() : null,
+      row(t("app.streaming.videoBuffer"), t("app.streaming.videoBuffer.desc"),
+        segmented("game.videoBuffer", ["1", "2", "3"].map((n) => ({ v: n, label: t("app.streaming.videoBuffer." + n) })), undefined, get("game.videoBuffer") || "1")),
       row(t("app.streaming.codec"), t("app.streaming.codec.desc"), segmented("game.codec", codecs)),
       // HEVC only: Main10, on unless turned off (engine.js newlinkStreamSettings).
       get("game.codec") === "avc" ? null : (() => {
@@ -544,14 +566,12 @@
         r.querySelector("input").checked = get("game.tenBit") !== false;
         return r;
       })(),
-      // Edge compression keeps the sharp zone in the middle; the foveated encoder moves it where the eyes look
-      // (headsets with eye tracking). One or the other.
-      needs("edgeWarp", t("app.streaming.edges"), exclusiveToggle("game.edgeCompression", "game.foveated",
-        t("app.streaming.edges"), t("app.streaming.edges.desc"), "app.streaming.edges.confirm")),
-      needs("edgeWarp", t("app.streaming.foveated"), needs("eyeGaze", t("app.streaming.foveated"), exclusiveToggle("game.foveated",
-        "game.edgeCompression", t("app.streaming.foveated"), t("app.streaming.foveated.desc"), "app.streaming.foveated.confirm"))),
-      // Their sharp zone's size and the quality left at the borders: presets, or the sliders (foveaRows).
-      ...(get("game.edgeCompression") || get("game.foveated") ? foveaRows() : []),
+      // Both send part of the picture smaller: edge compression its rim (foveaRows), the foveated encoder all that the
+      // eyes do not look at (headsets with eye tracking), in place of edge compression.
+      needs("eyeGaze", t("app.streaming.foveated"), toggle("game.foveated", t("app.streaming.foveated"), t("app.streaming.foveated.desc"))),
+      ...(get("game.foveated") ? gazeRows() : [
+        needs("edgeWarp", t("app.streaming.edges"), toggle("game.edgeCompression", t("app.streaming.edges"), t("app.streaming.edges.desc"))),
+        ...(get("game.edgeCompression") ? foveaRows() : [])]),
     ];
     const streamLeft = left.length;
     // PICO's compositor super resolution (headset app 0.1.49+): NGSR, GSR or off, each with what it brings and costs.
@@ -617,6 +637,10 @@
         { count: (k) => t("app.audio.source.count", { n: k }) });
       dd.addEventListener("change", () => apply({ "audio.source": dd.value.join("|") }));
       rows.push(row(t("app.audio.source.outputs"), t("app.audio.source.pick.desc"), dd));
+      // The microphone leaves an output picked here (ChooseMicDevice, stream/src/audio.cpp), or the user would hear themselves.
+      const mic = get("engine.micAuto") !== false ? a.cable : get("engine.micDevice");
+      const both = picked.find((n) => mic && n.includes(mic));
+      if (both) rows.push(row(t("app.audio.source.isMic"), t("app.audio.source.isMic.desc", { name: both })));
     }
     if (mode !== "off") {
       const now = a.capturing || [];
@@ -633,7 +657,7 @@
     const pct = (v) => v + " %";
     // No microphone on the PC (no virtual cable found, or turned off by hand): its volume does nothing.
     const auto = get("engine.micAuto") !== false;
-    const micOff = auto ? !(state.audio || {}).cable : (get("engine.micDevice") || "off") === "off";
+    const micOff = auto ? !(state.audio || {}).cable && !((state.audio || {}).cableDisabled && get("engine.cableOnDemand") !== false) : (get("engine.micDevice") || "off") === "off";
     const micVol = slider("audio.micVolume", 0, 200, 5, pct, t("app.audio.micVolume"), t("app.audio.micVolume.desc"), { fallback: 100 });
     if (micOff) { micVol.style.opacity = ".45"; micVol.style.pointerEvents = "none"; }
     panel.append(...[
@@ -668,6 +692,8 @@
 
   function renderTrackingList(box) {
     box.innerHTML = "";
+    const reports = (f) => ((viewedCaps() || {}).features || []).includes(f);   // only on headsets known to have it
+    const capsense = ((viewedCaps() || {}).features || []).includes("capsense");   // Quest: real fingers around the controllers
     const mdl = model();
     // The chosen mode is sent as is: the model comes from the name the headset reports, and a headset with face
     // sensors may report a plain "PICO 4", so a model without sensors only gets a note, never locked settings.
@@ -686,14 +712,30 @@
     box.append(...[
       faceGroup,
       group(t("app.tracking.hands.title"), [
-        toggle("game.handTracking", t("app.tracking.hands"), t("app.tracking.hands.newlink.desc")),
+        (() => {
+          const r = toggle("game.handTracking", t("app.tracking.hands"), t("app.tracking.hands.newlink.desc"));
+          r.querySelector("input").checked = get("game.handTracking") !== false;   // on unless turned off
+          return r;
+        })(),
         // Smoothing of the tracked hands against tremor (HandSmoother in the driver), applied at once.
-        get("game.handTracking")
+        get("game.handTracking") !== false
           ? slider("game.handSmoothing", 0, 100, 5, (v) => v + " %", t("app.tracking.hands.smoothing"), t("app.tracking.hands.smoothing.desc"), { fallback: 30 })
           : null,
-        get("game.handTracking") ? (() => {
+        get("game.handTracking") !== false ? (() => {
           const r = toggle("game.handSeparateRing", t("app.tracking.hands.ring"), t("app.tracking.hands.ring.desc"));
           r.querySelector("input").checked = get("game.handSeparateRing") !== false;   // on unless turned off
+          return r;
+        })() : null,
+        // Added to the automatic prediction, applied at once (PredictController, stream/desktop/headset_feedback.h).
+        slider("game.controllerPrediction", -50, 50, 5, (v) => (v > 0 ? "+" : "") + v + " ms", t("app.tracking.controllers.prediction"), t("app.tracking.controllers.prediction.desc"), { fallback: 0 }),
+        toggle("game.controllerSkeleton", t("app.tracking.controllers.fingers"), t(capsense ? "app.tracking.controllers.fingers.quest.desc" : "app.tracking.controllers.fingers.desc")),
+        get("game.handTracking") !== false && reports("fastMotion") ? toggle("game.handFastMotion", t("app.tracking.hands.fast"), t("app.tracking.hands.fast.desc")) : null,
+        get("game.handTracking") !== false && reports("wideMotion") ? toggle("game.handWideMotion", t("app.tracking.hands.wide"), t("app.tracking.hands.wide.desc")) : null,
+        capsense && get("game.controllerSkeleton") ? (() => {
+          const r = row(t("app.tracking.controllers.range"), "", null, { stack: true });
+          const cur = get("game.controllerFingers") === "controller" ? "controller" : "natural";
+          r.appendChild(segmented("game.controllerFingers", ["natural", "controller"].map((v) => ({ v, label: t("app.tracking.controllers.range." + v) })), null, cur));
+          r.appendChild(el("div", "option-desc", t("app.tracking.controllers.range." + cur + ".desc")));
           return r;
         })() : null,
       ]),
@@ -733,11 +775,16 @@
   const QUICK = { legs: ["waist", "knees", "ankles"], full: Object.keys(BODY), none: [] };
 
   function renderBody() {
-    // PICO Motion Trackers pair only with PICO headsets: the card is hidden for a headset known to lack them (an
-    // unknown headset keeps it).
-    const supported = model().motionTrackers;
+    // PICO Motion Trackers pair only with PICO headsets, and a Quest reports Meta's body tracking: the card is hidden
+    // for a headset known to have neither (an unknown headset keeps it).
+    const mdl = model(), features = (viewedCaps() || {}).features || [];
+    const meta = features.includes("bodyTrackingMeta");
+    const supported = mdl.motionTrackers || meta;
     document.querySelector(".body-card").hidden = !supported;
     if (!supported) return;
+    const title = t(meta ? "app.tracking.body.meta.title" : "app.tracking.body.title");
+    $("bodyTitle").textContent = title;
+    $("bodySwitch").setAttribute("aria-label", title);
     const on = !!get("lab.bodyTracking");
     $("bodySwitch").checked = on;
     $("bodyWrap").classList.toggle("off", !on);
@@ -765,7 +812,10 @@
     // The trackers are paired and calibrated in the headset (PICO's Motion Tracker app); the headset sends the skeleton.
     const st = $("trackerState");
     st.textContent = "";
-    st.append(document.createTextNode(t("app.tracking.body.newlink")));
+    // Only the Quest 3 and 3S follow the upper body with their cameras; an older one may still report the setting.
+    const insideOut = features.includes("bodyTrackingInsideOut") && !["quest1", "quest2", "questpro"].includes(mdl.id);
+    st.append(document.createTextNode(t(!meta ? "app.tracking.body.newlink"
+      : insideOut ? "app.tracking.body.meta.insideOut" : "app.tracking.body.meta.estimated")));
     st.appendChild(el("br"));
     st.append(document.createTextNode(active.length ? active.map((a) => t("app.body." + a)).join(" · ") : t("app.tracking.body.nopoints")));
   }
@@ -841,8 +891,22 @@
   function remoteRows() {
     const st = (state.headset || {}).remote;
     const rows = [toggle("remote.enabled", t("app.remote.enable"), t("app.remote.enable.desc"))];
-    if (!get("remote.enabled")) return rows;
+    // Windows Firewall keeps headsets from calling this PC on the networks it calls public, a shared connection first.
+    const allow = el("button", "btn subtle", t("app.remote.firewall.allow"));
+    allow.type = "button";
+    allow.addEventListener("click", async () => {
+      allow.disabled = true;
+      const r = await Promise.resolve(api.allowFirewall && api.allowFirewall()).catch(() => null);
+      allow.disabled = false;
+      toast(t(r && r.ok ? "app.remote.firewall.done" : "app.remote.firewall.refused"));
+    });
+    const firewall = row(t("app.remote.firewall"), t("app.remote.firewall.desc"), allow);
+    if (!get("remote.enabled")) {
+      if (st && st.state === "lan") rows.push(row(t("app.remote.state"), t("app.remote.state.lan", { address: st.address })), firewall);
+      return rows;
+    }
     rows.push(row(t("app.remote.state"), t("app.remote.state." + ((st && st.state) || "starting"), { address: (st && st.address) || "" })));
+    rows.push(firewall);
     const host = el("input", "text-input");
     host.type = "text"; host.maxLength = 90; host.value = get("remote.host") || ""; host.placeholder = t("app.remote.host.auto");
     host.setAttribute("aria-label", t("app.remote.host"));
@@ -864,7 +928,10 @@
       langRow,
       row(t("app.general.theme"), "", themeChoices()),
       row(t("app.general.startup"), t("app.general.startup.desc"), startupSwitch()),
+      toggle("general.startMinimized", t("app.general.startMinimized"), t("app.general.startMinimized.desc")),
+      toggle("general.tray", t("app.general.tray"), t("app.general.tray.desc")),
     ]));
+    if (profs().headsets.length) panel.append(group(t("app.known.title"), knownHeadsets()));
     panel.append(group(t("app.hotspot.title"), hotspotRows()), group(t("app.remote.title"), remoteRows()));
     // How NewLink starts SteamVR (src/service/steamvr.js): through Steam (its usual interface) or SteamVR's launcher.
     const launch = get("steamvr.launchMode") === "direct" ? "direct" : "steam";
@@ -929,6 +996,47 @@
     } catch (e) { toast(t("app.toast.error", { msg: e.message || e })); }
     renderAll();
   }
+  function forgetButton(id) {
+    const forget = el("button", "btn subtle", t("app.profiles.forget"));
+    forget.type = "button";
+    forget.disabled = id === profs().active;
+    if (forget.disabled) forget.title = t("app.profiles.forget.active");
+    forget.addEventListener("click", async () => {
+      if (!(await ask(t("app.profiles.forget.confirm", { name: profileLabel(id) })))) return;
+      if (id === profs().viewed) manageOpen = false;
+      profileCall(api.forgetHeadset, id, "app.profiles.forgotten");
+    });
+    return forget;
+  }
+  // Settings, General: every headset this PC knows, in the order of the headset selector.
+  function knownHeadsets() {
+    const p = profs();
+    return p.headsets.map((h, i) => {
+      const name = profileLabel(h.id), modelName = modelById(h.modelId) || h.reportedName;
+      const ctl = el("div", "control-inner profile-pick");
+      if (p.headsets.length > 1) for (const [by, arrow, key] of [[-1, "\u2191", "app.known.up"], [1, "\u2193", "app.known.down"]]) {
+        const b = el("button", "btn subtle", arrow);
+        b.type = "button";
+        b.dataset.move = h.id + by;
+        b.title = t(key, { name });
+        b.setAttribute("aria-label", b.title);
+        b.disabled = !p.headsets[i + by];
+        b.addEventListener("click", async () => {
+          await profileCall(api.moveHeadset, { id: h.id, by });
+          // The list was drawn again: the keyboard stays on this headset.
+          const next = [by, -by].map((d) => document.querySelector(`[data-move="${h.id + d}"]:not(:disabled)`)).find(Boolean);
+          if (next) next.focus();
+        });
+        ctl.append(b);
+      }
+      const forget = forgetButton(h.id);
+      forget.setAttribute("aria-label", t("app.profiles.forget") + " · " + name);
+      ctl.append(forget);
+      return row(name, [h.customName && modelName, t(h.id === p.connected ? "app.profiles.connected" : "app.known.offline"),
+        h.pairedSince ? t("app.known.paired", { date: new Date(h.pairedSince).toLocaleDateString(lang) }) : t("app.known.unpaired"),
+      ].filter(Boolean).join(" · "), ctl);
+    });
+  }
   function renderProfileBar() {
     const bar = $("profileBar");
     bar.innerHTML = "";
@@ -963,7 +1071,8 @@
       const nameCtl = el("div", "control-inner profile-pick"); nameCtl.append(name, save);
       rows.push(row(t("app.profiles.rename"), e.reportedName ? t("app.profiles.reported", { name: e.reportedName }) : "", nameCtl));
       // One headset seen by an older NewLink version and by NewLink's app has two entries: merge them into this one.
-      const others = p.headsets.filter((h) => h.id !== e.id);
+      // Only one of the same model, or whose model NewLink does not know.
+      const others = p.headsets.filter((h) => h.id !== e.id && (h.modelId === e.modelId || [h.modelId, e.modelId].includes("unknown")));
       if (others.length) {
         const from = dropdown(others.map((h) => option(h.id)), others[0].id, t("app.profiles.merge"));
         const same = others.find((h) => h.modelId === e.modelId && (h.via || []).join() !== (e.via || []).join());
@@ -988,16 +1097,7 @@
       rows.push(row(t("app.profiles.pairing"), e.pairedSince
         ? t("app.profiles.pairing.yes", { date: new Date(e.pairedSince).toLocaleDateString(lang) })
         : t("app.profiles.pairing.no"), unpair));
-      const forget = el("button", "btn subtle", t("app.profiles.forget"));
-      forget.type = "button";
-      forget.disabled = e.id === p.active;
-      if (forget.disabled) forget.title = t("app.profiles.forget.active");
-      forget.addEventListener("click", async () => {
-        if (!(await ask(t("app.profiles.forget.confirm", { name: label(e.id) })))) return;
-        manageOpen = false;
-        profileCall(api.forgetHeadset, e.id, "app.profiles.forgotten");
-      });
-      rows.push(row(t("app.profiles.forget.title"), t("app.profiles.forget.desc"), forget));
+      rows.push(row(t("app.profiles.forget.title"), t("app.profiles.forget.desc"), forgetButton(e.id)));
     }
     bar.appendChild(group("", rows));
     // Non-blocking: the session goes on with the connected headset's own settings.
@@ -1101,7 +1201,16 @@
   // The performance analysis of this PC (src/service/performance.js): what it encodes in time at each size and
   // refresh rate, without a headset, and the resolution recommended from it (src/config/performance-verdict.js).
   const PERF = window.NewLinkPerformance;
-  const PERF_FPS = 90;   // the recommendation's refresh rate: what the supported headsets stream at by default
+  // The refresh rate of the shown headset: the chosen one when it offers it, else the default (engine.js streamRate).
+  const DEFAULT_RATE = 90;
+  const offeredRates = () => [...new Set(((viewedCaps() || {}).refreshRates || []).map(Math.round))].sort((a, b) => a - b);
+  function chosenRate() {
+    const hz = Math.round(Number(get("engine.refreshRate")) || 0), offered = offeredRates();
+    return hz > 0 && (!offered.length || offered.includes(hz)) ? hz : DEFAULT_RATE;
+  }
+  const rateMeasured = () => perf.analysis.runs.some((r) => r.fps >= chosenRate());
+  // What the performance tab judges by: the chosen rate, or the default when the analysis stops below it.
+  const perfRate = () => (rateMeasured() ? chosenRate() : DEFAULT_RATE);
   let perf = null, perfProgress = null, perfError = null;
   let perfLoading = null;
   async function loadPerformance() {
@@ -1116,7 +1225,7 @@
     return perf;
   }
   // Streaming tab: how this PC handles a resolution, from the analysis (nothing before one exists).
-  const perfLevelFor = (width) => (perf && perf.analysis ? PERF.verdict(perf.analysis, perfEncodeSize(width), PERF_FPS).level : "unknown");
+  const perfLevelFor = (width) => (perf && perf.analysis ? PERF.verdict(perf.analysis, perfEncodeSize(width), perfRate()).level : "unknown");
   function perfOptionNote(width) {
     if (!perf) { loadPerformance(); return ""; }
     const level = perfLevelFor(width);
@@ -1135,12 +1244,13 @@
       if (!perf.available) return null;
       return row(t("app.perf.warn.none"), t("app.perf.warn.none.desc"), open(t("app.perf.start"), true));
     }
+    if (!rateMeasured()) return perf.available ? row(t("app.perf.warn.rate", { fps: chosenRate() }), t("app.perf.warn.rate.desc"), open(t("app.perf.again"), true)) : null;
     const res = get("game.resolution") || "hd";
     const width = (RES.find(([id]) => id === res) || RES[2])[1];
-    const v = PERF.verdict(perf.analysis, perfEncodeSize(width), PERF_FPS);
+    const v = PERF.verdict(perf.analysis, perfEncodeSize(width), perfRate());
     if (v.level !== "tight" && v.level !== "over") return null;
     const r = row(t("app.perf.warn." + v.level), t("app.perf.level." + v.level, {
-      ms: v.busyMs != null ? perfNum(v.busyMs) : "?", budget: perfNum(1000 / PERF_FPS) }), open(t("app.perf.warn.see"), false));
+      ms: v.busyMs != null ? perfNum(v.busyMs) : "?", budget: perfNum(1000 / perfRate()) }), open(t("app.perf.warn.see"), false));
     r.classList.add("diag", "diag-" + (v.level === "over" ? "error" : "warn"));
     r.querySelector(".title").prepend(perfDot(v.level));
     return r;
@@ -1177,13 +1287,12 @@
     if (q) return t("app.perf.step.quality", { size: q[1] });
     return t("app.perf.step.start");
   }
-  // The size sent per eye for a render width, with the foveated encoding as it is set now.
+  // The size sent per eye for a render width, with the edge compression or the foveated encoder as set now (as the
+  // square of as many pixels, which is what the analysis measures).
   function perfEncodeSize(width) {
-    if (!get("game.foveated") && !get("game.edgeCompression")) return width;
-    const p = get("game.foveaPreset");
-    const f = p === "custom" ? { size: Number(get("game.foveaSize")) || 30, quality: Number(get("game.foveaQuality")) || 25 }
-      : FOVEA_PRESETS[p] || FOVEA_PRESETS.balanced;
-    return sentSize(width, { size: f.size, quality: Math.max(foveaMinQuality(), f.quality) });
+    if (get("game.foveated")) { const s = gazeSize(width); return Math.round(Math.sqrt(s.width * s.height)); }
+    if (!get("game.edgeCompression")) return width;
+    return sentSize(width, zoneValues());
   }
   const perfPresets = () => Object.fromEntries(RES.map(([id, w]) => [id, { width: w }]));
   const perfNum = (v) => Number(v).toLocaleString(document.documentElement.lang || "en", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
@@ -1231,10 +1340,10 @@
     ]));
 
     // The recommendation, and how the current resolution fares.
-    const rec = PERF.recommend(a, { fps: PERF_FPS, presets: perfPresets(), encodeSize: perfEncodeSize });
+    const rec = PERF.recommend(a, { fps: perfRate(), presets: perfPresets(), encodeSize: perfEncodeSize });
     const curRes = get("game.resolution") || "hd";
     const curWidth = (RES.find(([id]) => id === curRes) || RES[2])[1];
-    const cur = PERF.verdict(a, perfEncodeSize(curWidth), PERF_FPS);
+    const cur = PERF.verdict(a, perfEncodeSize(curWidth), perfRate());
     const recRows = [];
     if (rec) {
       const use = el("button", "btn primary", t("app.perf.apply"));
@@ -1242,15 +1351,15 @@
       use.disabled = rec.resolution === curRes || rec.verdict.level !== "ok";
       use.addEventListener("click", () => apply({ "game.resolution": rec.resolution }));
       const r = row(t("app.perf.rec", { name: t("app.res." + rec.resolution), width: rec.width }),
-        rec.verdict.level === "ok" ? t("app.perf.rec.desc", { sent: rec.encodeSize, fps: PERF_FPS }) : t("app.perf.rec.none"), use);
+        rec.verdict.level === "ok" ? t("app.perf.rec.desc", { sent: rec.encodeSize, fps: perfRate() }) : t("app.perf.rec.none"), use);
       r.querySelector(".title").prepend(perfDot(rec.verdict.level));
       recRows.push(r);
     }
     const cr = row(t("app.perf.current", { name: t("app.res." + curRes) }), t("app.perf.level." + cur.level, {
-      ms: cur.busyMs != null ? perfNum(cur.busyMs) : "?", budget: perfNum(1000 / PERF_FPS) }), null);
+      ms: cur.busyMs != null ? perfNum(cur.busyMs) : "?", budget: perfNum(1000 / perfRate()) }), null);
     cr.querySelector(".title").prepend(perfDot(cur.level));
     recRows.push(cr);
-    panel.append(group(t("app.perf.recTitle", { fps: PERF_FPS }), recRows));
+    panel.append(group(t("app.perf.recTitle", { fps: perfRate() }), recRows));
 
     // Every size and rate measured: the slowest 1 % of frames against the frame time, and the picture quality.
     const rates = [...new Set(a.runs.map((r) => r.fps))].sort((x, y) => x - y);
@@ -1361,6 +1470,7 @@
     if (step.page === "settings" && step.tab) { tab = step.tab; store.set("tab", tab); }
     if (step.page && step.page !== page) showPage(step.page);
     else if (step.page === "settings") renderSettings();
+    if (step.id === "presets") $("presetFold").open = true;   // for the tour only: the user's choice is kept
     if (step.id === "perf") { await loadPerformance(); if (GUIDE_STEPS[guideStep] !== step) return; }
     const last = guideStep === GUIDE_STEPS.length - 1;
     $("guideCount").textContent = t("app.guide.count", { n: guideStep, total: GUIDE_STEPS.length - 1 });
@@ -1495,19 +1605,21 @@
   }
 
   // The streaming presets of the shown headset's model (src/presets/sets.js): its own set, or the default presets.
-  const currentPresets = () => window.NewLinkPresetSets.presetsFor(presetData, model().id);
+  const currentPresets = () => window.NewLinkPresetSets.presetsFor(presetData, model().id, state.gpus);
 
   function renderPresets() {
     const box = $("presets");
     box.innerHTML = "";
     const presets = currentPresets();
     const current = window.NewLinkPresetSets.matchPreset(presets, get);
-    $("presetState").textContent = current ? "" : t("app.home.custom");
+    // Folded, the title says which one is in use.
+    const active = presets.find((p) => p.id === current);
+    $("presetState").textContent = !active ? t("app.home.custom") : $("presetFold").open ? "" : t("preset." + active.base + ".name");
     for (const p of presets) {
       const b = el("button", "preset hoverable" + (p.id === current ? " on" : ""));
       b.type = "button";
       const s = p.settings;
-      b.append(el("div", "name", t("preset." + p.base + ".name")), el("div", "desc", sentences(t(p.key + ".description"))));
+      b.append(el("div", "name", t(p.name)), el("div", "desc", sentences(t(p.key + ".description"))));
       const chips = el("div", "chips");
       const res = s["game.resolution"];
       chips.append(el("span", "chip", t("app.res." + res) + " · " + s["game.bitrate." + res] + " Mb/s"),
@@ -1727,6 +1839,9 @@
     const art = $("deviceArt");
     const artKey = (mdl.art || "generic") + "/" + mdl.front;
     if (art.dataset.art !== artKey) { art.innerHTML = headsetArt(mdl.art, mdl.front); art.dataset.art = artKey; }
+    const update = $("hmdUpdate");   // the headset's NewLink is older than the one shipped here (headset-update.js)
+    update.hidden = !h.appUpdate;
+    if (h.appUpdate) update.textContent = t(h.appUpdate.byHand ? "app.home.appUpdate.byHand" : "app.home.appUpdate", h.appUpdate);
     const meta = $("hmdMeta");
     meta.innerHTML = "";
     const add = (label, value) => { const s = el("span", "", label + " "); s.appendChild(el("b", "", value)); meta.appendChild(s); };
@@ -1913,6 +2028,7 @@
     names[lang] = L;
     document.documentElement.lang = lang;
     store.set("lang", lang);
+    if (api.setTrayTexts) api.setTrayTexts({ open: t("app.tray.open"), quit: t("app.close.quit") });
     renderAll();
   }
 
@@ -1924,6 +2040,11 @@
     // Devices installed or plugged in since NewLink started show when the tab opens.
     if (tab === "audio") api.getState().then((s) => { state.audio = s.audio; if (page === "settings" && tab === "audio") renderSettings(); }).catch(() => {});
   });
+  // Folded or not, kept when NewLink closes.
+  const presetFold = $("presetFold");
+  presetFold.open = store.get("presetsOpen", true);
+  presetFold.addEventListener("toggle", renderPresets);
+  presetFold.querySelector("summary").addEventListener("click", () => store.set("presetsOpen", !presetFold.open));
   $("bodySwitch").addEventListener("change", (e) => apply({ "lab.bodyTracking": e.target.checked }));
   $("bodyQuick").addEventListener("click", (e) => {
     const b = e.target.closest("button"); if (!b) return;

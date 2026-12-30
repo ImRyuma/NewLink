@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <vector>
 
+#include "../desktop/cable_switch.h"
 #include "../src/audio.h"
 
 static int failures = 0;
@@ -70,6 +71,41 @@ int main() {
     for (int i = 0; i < 2000; i++) { b.Push(slow.data(), i % 2 ? 479 : 480); std::fill(mix.begin(), mix.end(), 0.0f); if (!b.MixInto(mix.data(), 480)) gaps = true; }
     std::printf("      level after a slow writer: %zu frames\n", b.level());
     Check(!gaps, "drift: a slow writer never runs dry");
+  }
+  {  // The outputs captured: never the one the headset microphone plays on.
+    using V = std::vector<size_t>;
+    const std::string cable = "CABLE Input (VB-Audio Virtual Cable)";
+    std::vector<newlink::AudioOutput> o = {{"a", "Speakers (Realtek)", true, true}, {"b", cable, false, false},
+                                           {"c", "Headphones (USB)", true, false}};
+    Check(newlink::ChooseOutputs(o, "", cable) == V{0, 2}, "outputs: automatic takes those that play");
+    Check(newlink::ChooseOutputs(o, "off", cable).empty(), "outputs: off");
+    Check(newlink::ChooseOutputs(o, "headphones|Speakers (Realtek)|usb", cable) == V{2, 0}, "outputs: picked by name, once each");
+    Check(newlink::ChooseOutputs(o, cable + "|Headphones (USB)", "vb-audio virtual cable") == V{2}, "outputs: picked with the microphone's");
+    Check(newlink::ChooseOutputs(o, "", "Speakers (Realtek)") == V{2}, "outputs: microphone on a hardware output that plays");
+    // Outputs picked by hand are never replaced by others (a voice chat kept on the headphones went to the headset).
+    Check(newlink::ChooseOutputs(o, cable, cable).empty(), "outputs: only the microphone's picked, nothing else sent");
+    Check(newlink::ChooseOutputs(o, "Unplugged", cable).empty(), "outputs: a picked output that is absent stays silent");
+    // The microphone leaves the cable picked as sound source.
+    const std::string steam = "Speakers (Steam Streaming Microphone)";
+    const std::vector<std::string> names = {"Speakers (Realtek)", cable, steam};
+    Check(newlink::ChooseMicDevice(names, "", "") == steam && newlink::ChooseMicDevice(names, "off", "").empty(), "microphone: found, or off");
+    Check(newlink::ChooseMicDevice(names, "", steam) == cable, "microphone: the next cable");
+    Check(newlink::ChooseMicDevice({cable}, "", cable).empty(), "microphone: no other cable, none");
+    Check(newlink::ChooseMicDevice(names, cable, "Speakers (Realtek)|" + cable).empty(), "microphone: picked by hand on the sound source, none");
+    Check(newlink::ChooseMicDevice(names, cable, "off") == cable && newlink::ChooseMicDevice(names, cable, "") == cable, "microphone: picked by hand");
+    o[0] = {"a", "Speakers (Realtek)", false, false};
+    o[2].playing = false;
+    o[1].is_default = true;
+    Check(newlink::ChooseOutputs(o, "", cable).empty(), "outputs: the default is the microphone's, nothing sent");
+    Check(newlink::ChooseOutputs(o, "", "") == V{1}, "outputs: the default cable is sent when no microphone plays on it");
+  }
+  {  // Windows' default device, after a virtual cable was enabled (cable_switch.cpp).
+    const std::vector<std::wstring> ids = {L"in", L"out"};
+    Check(TookDefault(L"speakers", L"in", ids), "cable: it became the default, the previous one comes back");
+    Check(!TookDefault(L"speakers", L"speakers", ids) && !TookDefault(L"speakers", L"headphones", ids), "cable: a default that is not the cable is left alone");
+    const std::wstring now[2][3] = {{L"in", L"speakers", L"in"}, {L"", L"out", L"microphone"}};
+    Check(HeldDefaults(now, ids) == (1u | 4u | 16u) && HeldDefaults(now, {L"other"}) == 0, "cable: the defaults it held are known");
+    Check(!TookDefault(L"", L"out", ids) && !TookDefault(L"out", L"in", ids), "cable: no previous default to put back");
   }
   std::printf(failures ? "%d failed\n" : "all passed\n", failures);
   return failures ? 1 : 0;

@@ -15,6 +15,11 @@
 
 #include "../../src/nl_control.h"
 #include "pairing.h"
+#include "update.h"
+
+// A newer version of this app on the PC, up to Android's installer. Shared with java/.../Update.java.
+enum UpdateState { kNoUpdate = 0, kUpdateOffered = 1, kUpdateDownloading = 2, kUpdateReady = 3, kUpdateInstalling = 4,
+                   kUpdateNotAllowed = 5, kUpdateFailed = 6, kUpdateRefused = 7, kUpdateOtherKey = 8 };
 
 class Control {
  public:
@@ -25,7 +30,8 @@ class Control {
     uint32_t flags = 0;
     int64_t last_seen_ns = 0;
     bool last_used = false;   // the PC the headset reconnects to by itself
-    bool away = false;        // not heard here: found over the Internet
+    bool away = false;        // not heard here: found at its address
+    bool lan = false;         // away, but that address is of the local network
   };
   struct Snapshot {
     std::vector<Pc> pcs;      // heard during the last few seconds, last used first; then those with an Internet address
@@ -46,7 +52,9 @@ class Control {
     // An address the user typed (CallAddress).
     enum Call { kNoCall, kCalling, kCallCode /* pairing, above */, kUnreachable, kRefused } call = kNoCall;
     std::string call_host;
+    bool lan = false;         // the call, or the PC wanted, is at an address of the local network
     uint32_t flags = 0;       // PcFlags of the connected PC
+    int64_t steamvr_closed_ns = 0;   // when SteamVR closed on the PC, 0 while it runs or once something else is asked
     int launch_target = 0;    // last Launch sent, 0 when none is waiting
     int launch_result = -1;   // its nlc::Result, -1 while waiting
     int64_t launch_ns = 0;
@@ -58,6 +66,9 @@ class Control {
     std::vector<Game> library;   // the PC's Library (OpenXR games on NewLink's runtime)
     bool has_lib_settings = false;   // the PC sent the Library's render settings
     nlc::LibrarySettings lib_settings{};
+    int update = kNoUpdate;       // UpdateState
+    int update_percent = 0;
+    std::string update_version;
   };
 
   ~Control() { Stop(); }
@@ -78,6 +89,9 @@ class Control {
   void SetLibrarySettings(const nlc::LibrarySettings& s);   // kept here at once, sent to the PC
   // What this headset is and can do, sent to the PC after Hello (and now, when a PC is connected).
   void SetCapabilities(const nlc::Capabilities& c);
+  void StartUpdate();              // asks the PC for the version it offered; kUpdateReady once it is whole
+  void SetUpdateState(int state);  // what became of its installation (shared.h, FollowUpdate)
+  std::string UpdatePath() const { return dir_ + "/update.apk"; }
   // The headset's state and stream statistics, sent when a PC is connected (dropped otherwise). Both activities send
   // them once a second; while the immersive one (vr = true) does, the window's are dropped: they would tell the PC
   // that nothing streams.
@@ -86,7 +100,9 @@ class Control {
  private:
   void UdpLoop();
   void SetLinkModeLocked(int mode);
-  bool LinkAllowed(int link) const;   // under mu_: whether the wanted PC may be joined this way
+  bool LinkAllowed(int link) const;
+  bool Near(const Id& id) const;   // under mu_: whether the wanted PC may be joined this way
+  void SetFlags(uint32_t flags);   // under mu_
   void NoteDriverLink() { driver_link_ = authed_ && (flags_ & nlc::kSteamVrRunning) ? client_link_ : 0; }   // under mu_
   void FollowRemote();   // calls the wanted PC over the Internet while it is not heard here (links.h)
   void FollowCall();     // the address the user typed
@@ -133,6 +149,7 @@ class Control {
   bool wrong_ = false;
   std::string connected_name_;
   uint32_t flags_ = 0;
+  int64_t steamvr_closed_ns_ = 0;
   nlc::Capabilities caps_{};
   bool have_caps_ = false;
   int launch_target_ = 0, launch_result_ = -1;
@@ -140,6 +157,9 @@ class Control {
   std::vector<Snapshot::Game> library_;
   bool has_lib_settings_ = false;
   nlc::LibrarySettings lib_settings_{};
+  int update_ = kNoUpdate;
+  nlc::UpdateOffer offer_{};
+  UpdateFile update_file_;
   std::map<uint32_t, std::vector<uint8_t>> covers_in_;   // covers still arriving, by game id
   std::atomic<bool> run_{false};
   std::atomic<int> udp_{-1}, listen_{-1};

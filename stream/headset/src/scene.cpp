@@ -1,5 +1,7 @@
 #include "scene.h"
 
+#include "battery_strips.h"
+
 #include <EGL/egl.h>
 #include <android/log.h>
 
@@ -119,6 +121,32 @@ void main() {
   gl_Position = vec4(proj.x * (v.x + proj.z * v.z), proj.y * (v.y + proj.w * v.z),
                      -(zf + zn) / (zf - zn) * v.z - 2.0 * zf * zn / (zf - zn), -v.z);
 })";
+// The battery lights on a controller's handle (battery_strips.h), placed like the model: four of them, lit from the first.
+const char* kBatteryVs = R"(#version 300 es
+uniform vec3 pts[18];   // kBatteryStripPoints
+uniform vec4 mq, eq;
+uniform vec3 mp, ep;
+uniform vec4 proj;      // as kModelVs
+out highp vec2 at;      // across the strip in lights, and up it
+vec3 rot(vec4 q, vec3 v) { vec3 t = 2.0 * cross(q.xyz, v); return v + q.w * t + cross(q.xyz, t); }
+void main() {
+  vec3 v = rot(eq, mp + rot(mq, pts[gl_VertexID]) - ep);
+  at = vec2(float(gl_VertexID / 2) * 0.5, gl_VertexID & 1);
+  const float zn = 0.02, zf = 20.0;
+  gl_Position = vec4(proj.x * (v.x + proj.z * v.z), proj.y * (v.y + proj.w * v.z),
+                     -(zf + zn) / (zf - zn) * v.z - 2.0 * zf * zn / (zf - zn), -v.z);
+})";
+const char* kBatteryFs = R"(#version 300 es
+precision mediump float;
+uniform float lit;      // how many
+in highp vec2 at;
+out vec4 color;         // linear: the swapchain is sRGB
+void main() {
+  highp vec2 d = abs(vec2(fract(at.x), at.y) - 0.5), soft = fwidth(at) + 0.01;
+  float a = (1.0 - smoothstep(0.4 - soft.x, 0.4, d.x)) * (1.0 - smoothstep(0.5 - soft.y, 0.5, d.y));
+  vec3 on = lit > 1.5 ? vec3(0.08, 0.8, 0.25) : vec3(0.9, 0.08, 0.03);   // the last one is red
+  color = vec4(at.x < lit ? on : vec3(0.01), 1.0) * a;
+})";
 // A key light above the viewer's head, a sky/floor hemisphere ambient, a soft Blinn-Phong highlight and a cool
 // fresnel rim, so that dark plastic still shows its shape. Linear out: the swapchain is sRGB.
 const char* kModelFs = R"(#version 300 es
@@ -175,6 +203,15 @@ XrVector3f Rot(const XrQuaternionf& q, const XrVector3f& v) {
   return {v.x + q.w * t.x + c.x, v.y + q.w * t.y + c.y, v.z + q.w * t.z + c.z};
 }
 
+// The pose that applies b, then a.
+XrPosef Mul(const XrPosef& a, const XrPosef& b) {
+  const XrQuaternionf &p = a.orientation, &q = b.orientation;
+  const XrVector3f t = Rot(p, b.position);
+  return {{p.w * q.x + p.x * q.w + p.y * q.z - p.z * q.y, p.w * q.y - p.x * q.z + p.y * q.w + p.z * q.x,
+           p.w * q.z + p.x * q.y - p.y * q.x + p.z * q.w, p.w * q.w - p.x * q.x - p.y * q.y - p.z * q.z},
+          {a.position.x + t.x, a.position.y + t.y, a.position.z + t.z}};
+}
+
 }  // namespace
 
 bool Scene::Init() {
@@ -194,6 +231,7 @@ bool Scene::Init() {
   veil_ = Program(kFullVs, kVeilFs);
   ray_ = Program(kRayVs, kRayFs);
   model_ = Program(kModelVs, kModelFs);
+  battery_ = Program(kBatteryVs, kBatteryFs);
   glGenVertexArrays(1, &vao_);
   GLint n = 0;
   glGetIntegerv(GL_NUM_EXTENSIONS, &n);
@@ -264,6 +302,8 @@ GLuint LoadTexture(AAssetManager* assets, const std::string& name, float aniso) 
 }  // namespace
 
 bool Scene::LoadControllers(AAssetManager* assets, const char* profile) {
+  for (const BatteryStrip& b : kBatteryStrips)
+    if (!std::strcmp(b.profile, profile)) strip_ = &b;
   for (int side = 0; side < 2; side++) {
     const std::string base = std::string("controllers/") + profile + (side ? "_right" : "_left");
     const uint8_t* d = nullptr;
@@ -278,8 +318,11 @@ bool Scene::LoadControllers(AAssetManager* assets, const char* profile) {
       std::memcpy(&nv, d, 4);
       std::memcpy(&ni, d + 4, 4);
     }
-    const size_t vbytes = size_t(nv) * 20;
-    if (size < 8 || nv > 65535 || size != 8 + vbytes + size_t(ni) * 2) {
+    const size_t vbytes = size_t(nv) * 20, parts = 8 + vbytes + size_t(ni) * 2;   // where the moving parts start
+    uint32_t nm = 0;
+    if (size >= parts + 4) std::memcpy(&nm, d + parts, 4);
+    static_assert(sizeof(Motion) == 80, "as headset_mesh writes it");
+    if (size < 8 || nv > 65535 || size != parts + 4 + size_t(nm) * sizeof(Motion)) {
       LOGE("controller model %s.bin unreadable", base.c_str());
       AAsset_close(a);
       return false;
@@ -304,6 +347,14 @@ bool Scene::LoadControllers(AAssetManager* assets, const char* profile) {
     glVertexAttribPointer(3, 4, GL_UNSIGNED_BYTE, GL_TRUE, 20, reinterpret_cast<void*>(16));
     glBindVertexArray(0);
     m.count = GLsizei(ni);
+    m.motions.resize(nm);
+    if (nm) std::memcpy(m.motions.data(), d + parts + 4, nm * sizeof(Motion));
+    for (const Motion& k : m.motions)
+      if (k.input >= kInputs || k.first > ni || k.count > ni - k.first) {
+        LOGE("controller model %s.bin: moving parts unreadable, drawn still", base.c_str());
+        m.motions.clear();
+        break;
+      }
     AAsset_close(a);
     // Shared by both sides when the same: loaded once.
     m.tex = LoadTexture(assets, base + ".tex", aniso_);
@@ -328,7 +379,8 @@ bool Scene::AttachMultisampled(GLuint texture, GLuint depth, int w, int h) {
   return glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
 }
 
-void Scene::DrawController(const XrPosef& eye, const XrFovf& fov, int side, const XrPosef& grip) {
+void Scene::DrawController(const XrPosef& eye, const XrFovf& fov, int side, const XrPosef& grip,
+                           const float (&input)[kInputs]) {
   const Mesh& m = mesh_[side];
   if (!m.count || !model_) return;
   const float tl = std::tan(fov.angleLeft), tr = std::tan(fov.angleRight), td = std::tan(fov.angleDown),
@@ -336,19 +388,68 @@ void Scene::DrawController(const XrPosef& eye, const XrFovf& fov, int side, cons
   glDisable(GL_BLEND);
   glEnable(GL_DEPTH_TEST);
   glUseProgram(model_);
-  const auto& q = grip.orientation;
   const auto& e = eye.orientation;
-  glUniform4f(glGetUniformLocation(model_, "mq"), q.x, q.y, q.z, q.w);
-  glUniform3f(glGetUniformLocation(model_, "mp"), grip.position.x, grip.position.y, grip.position.z);
   glUniform4f(glGetUniformLocation(model_, "eq"), -e.x, -e.y, -e.z, e.w);
   glUniform3f(glGetUniformLocation(model_, "ep"), eye.position.x, eye.position.y, eye.position.z);
   glUniform4f(glGetUniformLocation(model_, "proj"), 2 / (tr - tl), 2 / (tu - td), (tr + tl) / 2, (tu + td) / 2);
   glActiveTexture(GL_TEXTURE0);
   glBindTexture(GL_TEXTURE_2D, m.tex);   // the sampler is unit 0 by default
   glBindVertexArray(m.vao);
-  glDrawElements(GL_TRIANGLES, m.count, GL_UNSIGNED_SHORT, nullptr);
+  const GLint mq = glGetUniformLocation(model_, "mq"), mp = glGetUniformLocation(model_, "mp");
+  auto draw = [&](const XrPosef& p, uint32_t first, uint32_t count) {
+    glUniform4f(mq, p.orientation.x, p.orientation.y, p.orientation.z, p.orientation.w);
+    glUniform3f(mp, p.position.x, p.position.y, p.position.z);
+    glDrawElements(GL_TRIANGLES, GLsizei(count), GL_UNSIGNED_SHORT, reinterpret_cast<void*>(size_t(first) * 2));
+  };
+  draw(grip, 0, m.motions.empty() ? uint32_t(m.count) : m.motions[0].first);   // the still triangles come first
+  XrPosef part{{0, 0, 0, 1}, {0, 0, 0}};
+  for (size_t i = 0; i < m.motions.size(); i++) {
+    const Motion& k = m.motions[i];
+    const float v = std::clamp(input[k.input], 0.0f, 1.0f);
+    const XrQuaternionf &a = k.end[0].orientation, &b = k.end[1].orientation;
+    const float s = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w < 0 ? -v : v;   // the shorter way round
+    XrPosef move;
+    XrQuaternionf& q = move.orientation;
+    q = {a.x * (1 - v) + b.x * s, a.y * (1 - v) + b.y * s, a.z * (1 - v) + b.z * s, a.w * (1 - v) + b.w * s};
+    const float n = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
+    q = {q.x / n, q.y / n, q.z / n, q.w / n};
+    const XrVector3f o = Rot(q, k.pivot), &ta = k.end[0].position, &tb = k.end[1].position;
+    move.position = {k.pivot.x - o.x + ta.x * (1 - v) + tb.x * v, k.pivot.y - o.y + ta.y * (1 - v) + tb.y * v,
+                     k.pivot.z - o.z + ta.z * (1 - v) + tb.z * v};
+    part = Mul(move, part);
+    if (i + 1 < m.motions.size() && m.motions[i + 1].first == k.first) continue;   // the same part moves again
+    draw(Mul(grip, part), k.first, k.count);
+    part = {{0, 0, 0, 1}, {0, 0, 0}};
+  }
   glBindVertexArray(0);
   glBindTexture(GL_TEXTURE_2D, 0);
+  glDisable(GL_DEPTH_TEST);
+}
+
+void Scene::DrawBattery(const XrPosef& eye, const XrFovf& fov, int side, const XrPosef& grip, int percent) {
+  if (percent < 0 || !strip_ || !battery_) return;
+  float pts[kBatteryStripPoints][3];
+  for (int i = 0; i < kBatteryStripPoints; i++)
+    for (int k = 0; k < 3; k++) pts[i][k] = float(strip_->side[side][i][k]) * 1e-5f;
+  const float tl = std::tan(fov.angleLeft), tr = std::tan(fov.angleRight), td = std::tan(fov.angleDown),
+              tu = std::tan(fov.angleUp);
+  const auto& q = grip.orientation;
+  const auto& e = eye.orientation;
+  glEnable(GL_DEPTH_TEST);
+  glEnable(GL_BLEND);
+  glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+  glUseProgram(battery_);
+  glUniform3fv(glGetUniformLocation(battery_, "pts"), kBatteryStripPoints, pts[0]);
+  glUniform4f(glGetUniformLocation(battery_, "mq"), q.x, q.y, q.z, q.w);
+  glUniform3f(glGetUniformLocation(battery_, "mp"), grip.position.x, grip.position.y, grip.position.z);
+  glUniform4f(glGetUniformLocation(battery_, "eq"), -e.x, -e.y, -e.z, e.w);
+  glUniform3f(glGetUniformLocation(battery_, "ep"), eye.position.x, eye.position.y, eye.position.z);
+  glUniform4f(glGetUniformLocation(battery_, "proj"), 2 / (tr - tl), 2 / (tu - td), (tr + tl) / 2, (tu + td) / 2);
+  glUniform1f(glGetUniformLocation(battery_, "lit"), percent < 30 ? 1.f : percent < 60 ? 2.f : percent < 90 ? 3.f : 4.f);
+  glBindVertexArray(vao_);
+  glDrawArrays(GL_TRIANGLE_STRIP, 0, kBatteryStripPoints);
+  glBindVertexArray(0);
+  glDisable(GL_BLEND);
   glDisable(GL_DEPTH_TEST);
 }
 
@@ -381,7 +482,7 @@ void Scene::DrawRoom(const XrPosef& eye, const XrFovf& fov) {
 
 void Scene::DrawVeil(float alpha) {
   glEnable(GL_BLEND);
-  glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+  glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);   // black: already premultiplied, as over a keyed picture
   glUseProgram(veil_);
   glUniform1f(glGetUniformLocation(veil_, "alpha"), alpha);
   glBindVertexArray(vao_);

@@ -60,6 +60,13 @@ enum Type : uint8_t {
   kLibrarySettings = 18, // both ways: LibrarySettings; PC -> headset with the list, headset -> PC when changed
   kRemote = 19,       // PC -> headset, once paired and whenever it changes: Remote
   kLinkMode = 20,     // both ways, uint32 Link: headset -> PC once paired and whenever it changes, PC -> headset to change it
+  // Update of the headset app by the PC, which ships the matching APK. The transfer only starts when the user asks for it
+  // in the headset, and Android's installer then asks them to confirm.
+  kUpdateOffer = 21,  // PC -> headset, after kCapabilities of an older app with kFeatAppUpdate: UpdateOffer
+  kUpdateRequest = 22,// headset -> PC, no payload: sends the APK offered
+  kUpdateData = 23,   // PC -> headset: UpdateData, then up to kMaxPayload - 4 bytes; no bytes: not now (a stream runs)
+  kLogRequest = 24,   // PC -> headset, no payload: asks for the app's own log, for a support report
+  kLogData = 25,      // headset -> PC: a piece of it, in order; no bytes: that was all
 };
 
 // How the headset reaches the PC; as kLinkMode, the only way allowed (kLinkAuto: a cable first, then the network the
@@ -89,6 +96,13 @@ enum Feature : uint64_t {
   kFeatFaceTrackingPico = 1ull << 14,   // XR_PICO_eye_tracking with PICO's face data (PICO 4 Pro / Enterprise)
   kFeatLocalDimming = 1ull << 15,       // XR_META_local_dimming: the backlight dims behind dark areas (Quest Pro)
   kFeatColorSpaceFb = 1ull << 16,       // XR_FB_color_space: the compositor converts from the colour space we name
+  kFeatBodyTrackingMeta = 1ull << 25,   // Meta's body tracking is usable: body joints without motion trackers (Quest)
+  kFeatBodyTrackingInsideOut = 1ull << 26,   // with XR_META_body_tracking_fidelity: the cameras follow the upper body
+  kFeatSpaceWarp = 1ull << 30,          // makes every other frame (its GPU measures motion): takes kSpaceWarp
+  kFeatFastMotion = 1ull << 21,         // XR_META_hand_tracking_frequency_hint: "fast motion" hands
+  kFeatWideMotion = 1ull << 22,         // XR_META_hand_tracking_wide_motion_mode(2): "wide motion" hands
+  kFeatCapsense = 1ull << 24,           // fingers from the controllers' touch sensors (XR_EXT_hand_tracking_data_source)
+  kFeatPassthrough = 1ull << 18,        // the real room can be shown (XR_FB_ or XR_HTC_passthrough, or ALPHA_BLEND)
   kFeatEdgeWarp = 1ull << 32,           // undoes the edge compression (StreamConfig.warp_*)
   kFeatColorModes = 1ull << 33,         // applies StreamConfig.color_mode
   kFeatAudioOut = 1ull << 34,           // plays the PC's sound
@@ -97,7 +111,11 @@ enum Feature : uint64_t {
   kFeatSaturation = 1ull << 37,         // applies StreamConfig.saturation
   kFeatSuperResolution = 1ull << 38,    // applies StreamConfig.super_resolution (PICO's runtime: off, GSR, NGSR)
   kFeatAudioSettings = 1ull << 39,      // shares its menu's volume and microphone with the PC (kAudioSettings)
+  kFeatAppUpdate = 1ull << 40,          // takes a newer version of itself from the PC (kUpdateOffer)
 };
+
+// The highest display rate NewLink offers or asks for: 200 and 207 Hz are unstable on Quest 3.
+constexpr int kMaxRefreshHz = 180;
 
 // kLibrary: NewLink's OpenXR runtime server (newlink_desktop --runtime); kGame: a LaunchGame's answer.
 enum Target : uint32_t { kSteamVr = 1, kDesktop = 2, kLibrary = 3, kGame = 4 };
@@ -258,6 +276,21 @@ static_assert(sizeof(Remote) == 128, "Remote layout is shared with src/service/h
 
 struct LaunchGame {        // kLaunchGame
   uint32_t id;             // LibraryEntry::id
+};
+
+struct UpdateOffer {       // kUpdateOffer
+  uint32_t version_code;   // the APK's versionCode: the headset ignores one that is not newer than itself
+  uint32_t size;           // bytes, at most kMaxUpdate
+  uint8_t sha256[32];      // of the APK
+  char version[16];        // versionName, UTF-8, zero-terminated
+  uint8_t mac[32];         // HMAC-SHA256(pairing key, "nlc-update" | PC nonce | headset nonce | the fields above): this
+                           // channel is not encrypted, and the nonces are this connection's
+};
+static_assert(sizeof(UpdateOffer) == 88, "UpdateOffer layout is shared with src/service/headset-control.js");
+constexpr uint32_t kMaxUpdate = 64u << 20;
+
+struct UpdateData {        // kUpdateData
+  uint32_t offset;         // where the bytes that follow go; they come in order
 };
 #pragma pack(pop)
 

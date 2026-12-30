@@ -165,6 +165,8 @@ function rename(f, id, name) {
 function merge(f, from, into) {
   if (from === into || !f.headsets[from] || !f.headsets[into]) throw new Error("cannot merge these profiles");
   const a = f.headsets[from], b = f.headsets[into];
+  // Two known models are two headsets (the settings page offers the same ones).
+  if (![a.modelId, b.modelId].includes("unknown") && a.modelId !== b.modelId) throw new Error("cannot merge two headset models");
   if (!b.customName && a.customName) b.customName = a.customName;
   if (!b.reportedName && a.reportedName) b.reportedName = a.reportedName;
   if ((!b.modelId || b.modelId === "unknown") && a.modelId) b.modelId = a.modelId;
@@ -203,10 +205,19 @@ function setCapabilities(f, id, caps, now = new Date()) {
   return true;
 }
 
+/** Moves a headset one place up (by -1) or down (by 1) in the list: the file's order is the user's order. */
+function move(f, id, by) {
+  const ids = Object.keys(f.headsets), i = ids.indexOf(id), j = i + by;
+  if (i < 0 || Math.abs(by) !== 1) throw new Error("cannot move this headset");
+  if (j < 0 || j >= ids.length) return;
+  [ids[i], ids[j]] = [ids[j], ids[i]];
+  f.headsets = Object.fromEntries(ids.map((k) => [k, f.headsets[k]]));
+}
+
 /** Registered headsets, in the file's order. */
 function listHeadsets(f) {
   return Object.entries(f.headsets).map(([id, h]) => Object.assign({ id }, h));
 }
 
 module.exports = { SCHEMA, DEFAULT_PROFILE, PROFILE_KEYS, deviceKey, isProfileFile, migrate, normalize, view, split, ensureProfile,
-  setCapabilities, listHeadsets, resolve, rename, merge, forget };
+  setCapabilities, listHeadsets, resolve, rename, merge, forget, move };

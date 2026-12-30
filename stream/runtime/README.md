@@ -15,7 +15,8 @@ game ── OpenXR ──> newlink-openxr.dll ──(shared memory + D3D11 share
   description (FOV, eye offsets, refresh rate, the GPU's LUID, the render and encoded sizes, the edge compression) and
   every tracking sample (head and controllers, the headset's own `Tracking` message); a named event fires at each
   sample and paces `xrWaitFrame`. The headset predicts the head for the time the picture will be shown, but not the
-  controllers: the server moves them there from their velocities (`desktop/headset_feedback.h`). Hand
+  controllers: the server moves them there from their velocities (`desktop/headset_feedback.h`), plus or minus the
+  controller prediction of NewLink's tracking tab (`controllerPrediction` in `stream-live.txt`). Hand
   joints and eye gaze (`Hands`, `Gaze`) are relayed too, once the runtime asks for them (`wanted_tracking`: a game
   made a hand tracker or bound the eye gaze profile). The runtime writes haptics there. Values go through a seqlock
   (`Seq<T>`), one writer per value.

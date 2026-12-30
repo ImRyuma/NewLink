@@ -6,7 +6,8 @@
 // encoders: comma-separated list among mf, nvenc, nvenc_zone, d3d12, d3d12_zone (default: all).
 // The picture's left half (a side-by-side screenshot) pans left and right, like a head turning, once every PERIOD
 // frames (environment, default 180). PAIR=1 encodes each frame twice at once with two encoders of the same kind, as
-// the driver does for two eyes; the time is then the slower of the two.
+// the driver does for two eyes; the time is then the slower of the two. THEN_KBPS: the bitrate from the middle on, as the
+// adaptive bitrate changes it; the figures are then of the second half.
 #include <windows.h>
 #include <d3d11_4.h>
 #include <dxgi1_6.h>
@@ -152,11 +153,19 @@ int main(int argc, char** argv) {
       for (int j = 0; j < size / 2; j++) std::fwrite(p + size_t(size + j) * m.RowPitch, 1, size_t(size) * bpp, ref);
       ctx->Unmap(staging.Get(), 0);
     }
+    if (const int then = f == frames / 2 && getenv("THEN_KBPS") ? std::atoi(getenv("THEN_KBPS")) : 0)
+      for (auto& e : encs) {
+        for (auto& x : e.e)
+          if (x) std::printf("%-11s bitrate now %d kb/s: %s\n", e.name.c_str(), then, x->SetBitrate(then) ? "taken" : "REFUSED");
+        e.ms = e.ms_max = 0;
+        e.bytes = 0;
+        e.n = e.slow = 0;
+      }
     for (auto& e : encs) {
       std::vector<uint8_t> out2;
       bool ok2 = true;
       for (auto& x : e.e)
-        if (x && e.zone) x->SetZone(0.3f, 0.3f, 0.7f, 0.7f);
+        if (x && e.zone) x->SetZone(0.3f, 0.3f, 0.7f, 0.7f, ec.zone_qp, ec.edge_qp);
       auto t0 = std::chrono::steady_clock::now();
       std::thread twin;
       if (e.e[1]) twin = std::thread([&] { ok2 = e.e[1]->Encode(nv12, int64_t(f) * 10'000'000 / 90, f == 0, out2); });

@@ -34,6 +34,7 @@ class Net {
   std::atomic<bool> run_{false};
   std::atomic<int> listen_{-1};
   std::atomic<int> client_{-1};
+  int joining_ = -1;   // connected, pairing check under way; under send_mu_
   std::mutex send_mu_;
   std::thread announce_thread_, serve_thread_;
 };

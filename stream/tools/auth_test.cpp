@@ -1,9 +1,17 @@
 // Checks nl_auth.h: HMAC-SHA256 against RFC 4231 and prints nla::Proof for fixed inputs, which
 // tests/headset-control.test.js expects from Node's crypto too (both sides of the pairing must agree).
 // auth_test <pairing.txt> prints what the driver reads from a pairing file the PC app wrote.
+// Also checks that NewLinkLink::Stop does not wait for a headset that accepts the connection and never answers.
 // Build: stream/build.ps1 -Targets auth_test.
+#include <winsock2.h>
+#include <ws2tcpip.h>
+
+#include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 
 #include "../src/newlink_link.h"
 #include "../src/nl_auth.h"
@@ -11,6 +19,37 @@
 static void Hex(const uint8_t* p, size_t n) {
   for (size_t i = 0; i < n; i++) std::printf("%02x", p[i]);
   std::printf("\n");
+}
+
+static bool StopsWhileConnecting() {
+  WSADATA w;
+  WSAStartup(MAKEWORD(2, 2), &w);
+  const auto dir = std::filesystem::temp_directory_path() / "newlink_auth_test";
+  std::filesystem::create_directories(dir / "NewLink");
+  std::ofstream(dir / "NewLink" / "pairing.txt") << "pc 01010101010101010101010101010101\n";
+  _putenv_s("APPDATA", dir.string().c_str());
+  SOCKET l = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  sockaddr_in a{};
+  a.sin_family = AF_INET;
+  a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  int len = sizeof a;
+  bind(l, reinterpret_cast<sockaddr*>(&a), sizeof a);
+  listen(l, 1);
+  getsockname(l, reinterpret_cast<sockaddr*>(&a), &len);
+  newlink::NewLinkLink link("127.0.0.1", ntohs(a.sin_port));
+  link.Start();
+  SOCKET c = accept(l, nullptr, nullptr);
+  char first = 0;
+  const bool asked = recv(c, &first, 1, 0) == 1;   // the pairing check has started
+  const auto t0 = std::chrono::steady_clock::now();
+  link.Stop();
+  const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+  closesocket(c);
+  closesocket(l);
+  std::filesystem::remove_all(dir);
+  const bool ok = asked && ms < 1000;
+  std::printf("stop during the pairing check: %s (%lld ms)\n", ok ? "ok" : "FAILED", static_cast<long long>(ms));
+  return ok;
 }
 
 int main(int argc, char** argv) {
@@ -50,5 +89,6 @@ int main(int argc, char** argv) {
   nla::Proof(reinterpret_cast<const uint8_t*>("123456"), 6, "pair-mask", pc, hs, np, nh, mac);
   std::printf("pair-mask ");
   Hex(mac, 32);
-  return ok && ok6 ? 0 : 1;
+  const bool stops = StopsWhileConnecting();
+  return ok && ok6 && stops ? 0 : 1;
 }

@@ -8,6 +8,7 @@
 // Started by the NewLink PC app when the headset asks for the desktop (control channel, Launch kDesktop):
 //   newlink_desktop.exe --host <headset IP> [--screen N] [--bitrate kbps] [--fps N] [--audio "" | off | <device>]
 //                       [--mic "" | off | <device>] [--parent <pid>]
+//        newlink_desktop [--cable-default <n>] --cable-on | --cable-off <endpoint ids>   (cable_switch.cpp)
 // It ends when the headset leaves desktop mode or disconnects, or when the parent process ends.
 // SPDX-License-Identifier: GPL-3.0-or-later
 #ifndef WIN32_LEAN_AND_MEAN
@@ -19,6 +20,7 @@
 #include <wrl/client.h>
 
 #include "keys.h"
+#include "cable_switch.h"
 #include "runtime_stream.h"
 
 #include <algorithm>
@@ -143,19 +145,9 @@ class Desktop {
 // shortcut: the microphone's output device is read once (--mic), its noise suppression and boost fix keep their
 // defaults; read them here too if they must change while the desktop is shown.
 void Desktop::ReadVolume() {
-  char dir[MAX_PATH] = "";
-  const DWORD n = GetEnvironmentVariableA("LOCALAPPDATA", dir, MAX_PATH);
-  if (!n || n >= MAX_PATH) return;
-  FILE* f = std::fopen((std::string(dir) + "\\NewLink\\stream-live.txt").c_str(), "rb");
-  if (!f) return;
-  char buf[1024];
-  const std::string text = "\n" + std::string(buf, std::fread(buf, 1, sizeof buf - 1, f));
-  std::fclose(f);
-  auto value = [&text](const std::string& key) {   // -1: not in the file
-    const size_t at = text.find("\n" + key + "=");
-    return at == std::string::npos ? -1 : std::max(0, std::atoi(text.c_str() + at + key.size() + 2));
-  };
-  const int v = value("headsetVolume"), mv = value("micVolume"), me = value("micEnabled");
+  const std::string text = LiveSettings();
+  const int v = LiveSetting(text, "headsetVolume", -1), mv = LiveSetting(text, "micVolume", -1),
+            me = LiveSetting(text, "micEnabled", -1);
   if (v >= 0 && std::min(v, 100) != volume_) { volume_ = std::min(v, 100); Log("desktop: headset volume " + std::to_string(volume_) + "%"); }
   if (mv >= 0 && std::min(mv, 200) != mic_volume_) { mic_volume_ = std::min(mv, 200); Log("desktop: microphone volume " + std::to_string(mic_volume_) + "%"); }
   if (me >= 0 && (me != 0) != mic_enabled_) { mic_enabled_ = me != 0; Log(mic_enabled_ ? "desktop: microphone on" : "desktop: microphone muted"); }
@@ -437,7 +429,7 @@ bool Desktop::Snapshot(ID3D11Texture2D* nv12) {
 }
 
 int Desktop::Run() {
-  if (o_.snapshot.empty()) mic_name_ = MicOutput(o_.mic);   // before OpenScreen, which tells the headset
+  if (o_.snapshot.empty()) mic_name_ = newlink::MicDevice(o_.mic, o_.audio);   // before OpenScreen, which tells the headset
   if (!OpenScreen(o_.screen)) return 1;
   if (!o_.snapshot.empty()) {
     for (int i = 0; i < 50 && !Capture(100); i++) {}
@@ -454,6 +446,7 @@ int Desktop::Run() {
     else lost_ms_ = NowMs();
   });
   if (!link_.Start()) { Log("desktop: network unavailable"); return 1; }
+  audio_.SetMicDevice(mic_name_);
   if (o_.audio != "off")
     audio_.Start(o_.audio, [this](const int16_t* pcm, size_t frames) {
       if (!connected_) return;
@@ -523,12 +516,15 @@ int main(int argc, char** argv) {
   Desktop::Options o;
   RuntimeStreamOptions r;   // --runtime 1: stream NewLink's OpenXR runtime instead of the screen (runtime_stream.cpp)
   bool runtime = false, bitrate_set = false;
+  unsigned cable_defaults = 0;
   for (int i = 1; i + 1 < argc; i += 2) {
     std::string k = argv[i], v = argv[i + 1];
+    if (k == "--cable-default") { cable_defaults = unsigned(std::strtoul(v.c_str(), nullptr, 10)); continue; }
+    if (k == "--cable-on" || k == "--cable-off") return SwitchCable(k == "--cable-on", v, cable_defaults);   // nothing is streamed
     if (k == "--host") o.host = v;
     else if (k == "--screen") o.screen = std::atoi(v.c_str());
     else if (k == "--bitrate") { o.bitrate_kbps = std::clamp(std::atoi(v.c_str()), 2000, 200000); bitrate_set = true; }
-    else if (k == "--fps") r.fps = o.fps = std::clamp(std::atoi(v.c_str()), 10, 120);
+    else if (k == "--fps") r.fps = o.fps = std::clamp(std::atoi(v.c_str()), 10, 180);
     else if (k == "--audio") o.audio = v;
     else if (k == "--mic") r.mic = o.mic = v;
     else if (k == "--parent") o.parent = DWORD(std::strtoul(v.c_str(), nullptr, 10));

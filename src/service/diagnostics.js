@@ -76,10 +76,35 @@ const COLLECT_SCRIPT = [
   "$o.hags = if ($g -and $g.HwSchMode) { [int]$g.HwSchMode } else { 0 }",
   "$d = Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\GameDVR' -ErrorAction SilentlyContinue",
   "$o.backgroundRecording = [bool]($d -and $d.AppCaptureEnabled -eq 1 -and $d.HistoricalCaptureEnabled -eq 1)",
+  "$o.xrRuntime = [string](Get-ItemProperty 'HKLM:\\SOFTWARE\\Khronos\\OpenXR\\1' -ErrorAction SilentlyContinue).ActiveRuntime",
   "$l = Get-Item 'HKLM:\\SOFTWARE\\Khronos\\OpenXR\\1\\ApiLayers\\Implicit' -ErrorAction SilentlyContinue",
   "$o.xrLayers = @(if ($l) { $l.GetValueNames() })",
   "$o | ConvertTo-Json -Depth 4 -Compress",
 ].join("\n");
+
+// For the report only: what Windows logged in the last two weeks about the graphics driver, the hardware, and the
+// programs of a VR session (no other program is named).
+const EVENTS_SCRIPT = [
+  "[Console]::OutputEncoding = [Text.Encoding]::UTF8",
+  "$q = @('nvlddmkm', 'Display', 'amdwddmg', 'Microsoft-Windows-WHEA-Logger' | ForEach-Object { @{ LogName = 'System'; ProviderName = $_ } }) + " +
+    "@('Application Error', 'Application Hang' | ForEach-Object { @{ LogName = 'Application'; ProviderName = $_ } })",
+  "$e = foreach ($f in $q) { $f.StartTime = (Get-Date).AddDays(-14); try { Get-WinEvent -FilterHashtable $f -MaxEvents 300 -ErrorAction Stop } catch { } }",
+  "$r = $e | ForEach-Object { $p = if ($_.LogName -eq 'Application') { [string]$_.Properties[0].Value } else { '' }; " +
+    "if (!$p -or $p -match '^(vr|newlink|steam|nlxr|VRCFaceTracking)') { [pscustomobject]@{ what = ($_.ProviderName + ' ' + $_.Id + ' ' + $p).Trim(); at = $_.TimeCreated } } }",
+  "ConvertTo-Json -Compress @($r | Group-Object what | ForEach-Object { @{ what = $_.Name; count = $_.Count; " +
+    "last = ($_.Group.at | Sort-Object | Select-Object -Last 1).ToString('yyyy-MM-dd HH:mm:ss') } })",
+].join("\n");
+const NVIDIA_QUERY = ["--query-gpu=name,memory.total,memory.used,utilization.gpu,utilization.encoder,clocks.gr,clocks.max.gr,clocks.mem,clocks.max.mem," +
+  "temperature.gpu,power.draw,pstate,pcie.link.gen.current,pcie.link.width.current", "--format=csv"];
+
+/** What only the report needs, slower to get: {events: [{what, count, last}], nvidia: text}; null when unknown. */
+async function collectMore(run) {
+  const [events, nvidia] = await Promise.all([
+    run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", EVENTS_SCRIPT]).then((t) => JSON.parse(t)).catch(() => null),
+    run("nvidia-smi.exe", NVIDIA_QUERY).then((t) => (t.trim() ? t.trim().split(/\r?\n/) : null)).catch(() => null),   // no NVIDIA card
+  ]);
+  return { events, nvidia };
+}
 
 /** GPU vendor from a PnP device id (PCI\VEN_10DE&...), or null for virtual display adapters. */
 function gpuVendor(pnp) {
@@ -138,14 +163,20 @@ async function collect(o) {
     hags: windows.hags === 2,                                   // hardware-accelerated GPU scheduling on
     backgroundRecording: windows.backgroundRecording === true,  // Game Bar records the last minutes of games
     route: windows.route || "",
+    freeRamGb: Math.round(os.freemem() / (1 << 30) * 10) / 10,
+    xrRuntime: windows.xrRuntime || "",         // the OpenXR runtime games use
     xrLayers: arr(windows.xrLayers).map(String),
     software: findSoftware(o.processes || new Set(), o.exists).map((s) => s.id),
     // Which processes of each software were found (the findings name them).
     softwareProcesses: Object.fromEntries(findSoftware(o.processes || new Set(), o.exists)
       .map((s) => [s.id, (s.processes || []).filter((p) => (o.processes || new Set()).has(p))])),
     streamSettings: o.streamSettings || null,   // driver-settings.txt: what the driver streams with
+    streamLive: o.streamLive || null,           // stream-live.txt: the settings the driver last applied
+    runtimeLive: o.runtimeLive || null,         // runtime-live.json: the last stream of NewLink's own OpenXR runtime
+    faceTracking: o.faceTracking || null,       // vrcft.js: NewLink's module and the others
     steamvrInfo: o.steamvrInfo || null,         // steamvrInfo(): version, settings that matter, other drivers
     crashes: o.crashes || null,                 // NewLink's own crash dumps
+    performance: o.performance || null,         // the last performance analysis (performance.js)
     steamvr: o.steamvr || {},
     driverLive: o.driverLive || null,
     headset: o.headset || null,
@@ -213,9 +244,19 @@ function checks(d, ignored = []) {
 /** Replaces the Windows user name (in paths and elsewhere) and the PC's name so a shared report does not carry them. */
 function scrub(text, user = os.userInfo().username, host = os.hostname()) {
   let s = String(text);
-  if (user && user.length >= 2) s = s.split(user).join("<user>");
-  if (host && host.length >= 3) s = s.split(host).join("<pc>");
+  const drop = (name, by) => { s = s.replace(new RegExp(name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"), by); };   // paths come in any case
+  if (user && user.length >= 2) drop(user, "<user>");
+  if (host && host.length >= 3) drop(host, "<pc>");
   return s;
+}
+
+/** Takes out of a log what identifies a network or a device: Internet and MAC addresses, headset ids. */
+function scrubLog(text) {
+  return String(text)
+    .replace(/\b\d{1,3}(?:\.\d{1,3}){3}\b/g, (ip) => (/^(10|127|192\.168|169\.254|172\.(1[6-9]|2\d|3[01]))\./.test(ip) ? ip : "<address>"))
+    .replace(/\b[23][0-9a-f]{3}:(?:[0-9a-f]{0,4}:)+[0-9a-f]{0,4}/gi, "<address>")
+    .replace(/\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b/gi, "<mac>")
+    .replace(/\bhs-([0-9a-f]{4})[0-9a-f]{8,}\b/g, "hs-$1");
 }
 
 /**
@@ -248,20 +289,47 @@ function steamvrInfo(o) {
 }
 
 /**
- * The parts of NewLink's logs worth sending, so that the start of a session is not pushed out by its statistics.
- * vrserver: SteamVR's vrserver.txt (current session), previous: vrserver.previous.txt, session: NewLink's session.log.
+ * A log's lines with the repeated kinds (statistics: the same text but for its numbers) thinned to `keep` lines each,
+ * spread evenly from the first to the last: the whole session shows, not only its end.
  */
-function reportLogs({ vrserver = "", previous = "", session = "" } = {}) {
+function timeline(list, keep = 40) {
+  const kind = (l) => l.replace(/^.*?\[NewLink\]|^[\d-]+ [\d:.]+/, "").replace(/-?\d+(\.\d+)?/g, "#");
+  const total = new Map(), seen = new Map();
+  for (const l of list) total.set(kind(l), (total.get(kind(l)) || 0) + 1);
+  return list.filter((l) => {
+    const k = kind(l), n = total.get(k), i = seen.get(k) || 0;
+    seen.set(k, i + 1);
+    return n <= keep || i === 0 || Math.floor(i * (keep - 1) / (n - 1)) !== Math.floor((i - 1) * (keep - 1) / (n - 1));
+  });
+}
+
+/** NewLink's last session in a vrserver.txt, to keep: SteamVR writes over it after two starts. "" without one. */
+function lastSession(vrserver) {
+  const lines = String(vrserver || "").split(/\r?\n/);
+  if (!lines.some((l) => l.includes("[NewLink]"))) return "";
+  return lines.filter((l) => /\[NewLink\]|\[Error\]/.test(l)).join("\n");
+}
+
+/**
+ * The parts of NewLink's logs worth sending. vrserver: SteamVR's vrserver.txt (current session), previous:
+ * vrserver.previous.txt, kept: the lastSession() saved when SteamVR closed, session: NewLink's session.log, headset:
+ * the headset app's own log, runtime: openxr-runtime.log.
+ */
+function reportLogs({ vrserver = "", previous = "", kept = "", session = "", headset = "", runtime = "" } = {}) {
   const lines = (t) => String(t || "").split(/\r?\n/).filter(Boolean);
   const newlink = (t) => lines(t).filter((l) => l.includes("[NewLink]"));
   const trouble = /error|fail|lost|crash|timeout|timed out|refus|denied|could not|cannot|unable|warning|dropped|skipped \d*[1-9]/i;
   const out = {};
-  const cur = newlink(vrserver);
+  const own = newlink(vrserver).length > 0;   // else SteamVR last ran without NewLink
+  const cur = newlink(own ? vrserver : kept);
+  const from = own ? "vrserver.txt" : "last SteamVR session with NewLink";
   const start = Math.max(0, cur.map((l) => /driver started/.test(l)).lastIndexOf(true));
   const run = cur.slice(start);
-  out["vrserver.txt, NewLink: start of the session"] = run.slice(0, 60).join("\n");
-  out["vrserver.txt, NewLink: problems in the session"] = run.filter((l) => trouble.test(l)).slice(-80).join("\n");
-  out["vrserver.txt, NewLink: last lines"] = run.slice(-120).join("\n");
+  const told = timeline(run);
+  out[from + ", NewLink: start of the session"] = told.slice(0, 60).join("\n");
+  out[from + ", NewLink: problems in the session"] = run.filter((l) => trouble.test(l)).slice(-80).join("\n");
+  out[from + ", NewLink: the rest of the session, statistics thinned"] = told.slice(60).slice(-400).join("\n");
+  out[from + ", NewLink: last lines"] = run.slice(-30).join("\n");
   // SteamVR's own errors (other drivers, the compositor), without the input-binding noise every session has; the
   // same error at every start is shown once, with how many times and when last.
   const errors = new Map();
@@ -278,6 +346,8 @@ function reportLogs({ vrserver = "", previous = "", session = "" } = {}) {
   const prev = newlink(previous);
   out["vrserver.previous.txt, NewLink: problems and last lines"] = prev.filter((l) => trouble.test(l)).slice(-40)
     .concat(["..."], prev.slice(-30)).join("\n");
+  out["Headset app's log, statistics thinned"] = timeline(lines(headset)).slice(-500).join("\n");
+  out["openxr-runtime.log (NLXR)"] = lines(runtime).slice(-60).join("\n");
   // session.log: the headset's capabilities come at every connection; keep only the ones that changed.
   let lastCaps = "";
   out["NewLink session.log"] = lines(session).filter((l) => {
@@ -288,6 +358,14 @@ function reportLogs({ vrserver = "", previous = "", session = "" } = {}) {
     return true;
   }).slice(-200).join("\n");
   return out;
+}
+
+/** The last performance analysis: when, on which GPU, and the time of the slowest 1 % of frames. */
+function performanceLine(a) {
+  if (!a) return "Performance test: none";
+  const gpu = ((a.system || {}).gpus || []).find((g) => g.tested) || {};
+  return `Performance test: ${a.date || "?"} on ${gpu.name || "?"} (${gpu.vramMB || "?"} MB), ` +
+    (a.runs || []).map((r) => `${r.size}@${r.fps} ${r.error ? "not run" : `${r.busyP99Ms} ms${r.ok ? "" : " too slow"}`}`).join(", ");
 }
 
 /** A few lines on top of the report: what was streamed, from what to what. */
@@ -307,13 +385,20 @@ function summary(d, o = {}) {
     `Network: ${route ? `${route.name} (${route.desc}, ${route.speed || "?"})` : "no default route"}`,
     `SteamVR: ${sv.version || "?"} (build ${sv.build || "?"}${sv.beta ? `, beta ${sv.beta}` : ""}); ` +
       `other drivers on: ${Object.entries(sv.drivers || {}).filter(([k, on]) => on && k !== "newlink").map(([k]) => k).join(", ") || "none"}`,
-    `Stream: render ${s.eyeSize || "?"} px, encode ${Number(s.encodeSize) > 0 ? s.encodeSize + " px" : "full size"}` +
-      (Number(s.encodeSize) > 0 ? ` (foveated ${s.foveaGaze === "1" ? "following the eyes" : "centred"}, borders ${s.warpEdgePercent || "?"} %)` : "") +
+    `Stream: render ${s.eyeSize || "?"} px, ` +
+      (Number(s.foveaGaze) ? `foveated (${s.foveaZone || "?"} % sharp, the rest at ${s.foveaOutside || "?"} %)`
+        : Number(s.encodeSize) > 0 ? `encode ${s.encodeSize} px (borders ${s.warpEdgePercent || "?"} %)` : "encode full size") +
       `, ${s.codec || "?"}, ${Math.round(Number(s.bitrateKbps || 0) * 2 / 1000) || "?"} Mb/s ${s.adaptiveBitrate === "0" ? "fixed" : "adaptive"}, ${s.refreshRate || "?"} Hz` +
       `, sharpening ${s.sharpenPercent || 0} %, colours ${s.colorMode || "?"}`,
-    live.encoder ? `Last stream: ${live.encoder} on ${live.gpu}, ${live.encode_px || "?"} of ${live.render_px || "?"} px, ` +
+    live.encoder ? `Last stream: ${live.encoder} on ${live.gpu}, ${live.encode_px || "?"}${live.encode_rows ? " x " + live.encode_rows : ""} of ${live.render_px || "?"} px, ` +
       `${live.encoded_fps} fps encoded, encode ${live.encode_ms_avg} ms (max ${live.encode_ms_max}), ${Math.round((live.sent_kbps || 0) / 1000)} Mb/s sent, ` +
       `RTT ${live.rtt_ms} ms, ${live.skipped_busy || 0} frames left out (encoder busy), ${live.skipped_network || 0} (network)` : "Last stream: none",
+    `OpenXR runtime: ${String(d.xrRuntime || "?").split(/[\\/]/).pop()}`,
+    d.faceTracking && d.faceTracking.vrcft ? `VRCFaceTracking: ${d.faceTracking.running ? "running" : "not running"}, NewLink's module ` +
+      `${!d.faceTracking.installed ? "NOT INSTALLED" : d.faceTracking.upToDate ? "up to date" : "OUT OF DATE"}; competing modules: ${(d.faceTracking.others || []).join(", ") || "none"}`
+      : "VRCFaceTracking: not on this PC",
+    `Windows, last 14 days: ${!d.events ? "?" : d.events.map((e) => `${e.what} x${e.count} (last ${e.last})`).join(", ") || "no graphics or VR crash"}`,
+    performanceLine(d.performance),
   ];
 }
 
@@ -336,7 +421,7 @@ function report(d, found, o = {}) {
   const networks = (d.profiles || []).map((p) => p.name).filter((n) => n && n.length >= 3 && !(d.adapters || []).some((a) => a.name === n));
   lines.push("", "Facts:", JSON.stringify(facts, null, 2));
   for (const [name, text] of Object.entries(o.logs || {})) {
-    lines.push("", `--- ${name} ---`, String(text || "").split(/\r?\n/).slice(-200).join("\n") || "(nothing)");
+    lines.push("", `--- ${name} ---`, scrubLog(text || "") || "(nothing)");
   }
   let text = lines.join("\n") + "\n";
   for (const n of networks) text = text.split(n).join("<network>");
@@ -356,4 +441,4 @@ function tail(file, bytes = 64 * 1024) {
   } catch (_) { return ""; }
 }
 
-module.exports = { KNOWN_SOFTWARE, COLLECT_SCRIPT, gpuVendor, isIntegrated, hybridGpus, findSoftware, collect, checks, report, scrub, tail, steamvrInfo, reportLogs, summary };
+module.exports = { KNOWN_SOFTWARE, COLLECT_SCRIPT, collectMore, scrubLog, timeline, lastSession, gpuVendor, isIntegrated, hybridGpus, findSoftware, collect, checks, report, scrub, tail, steamvrInfo, reportLogs, summary };

@@ -29,8 +29,10 @@
 #include <thread>
 #include <vector>
 
+#include "chaperone.h"
 #include "hand_pose.h"
 #include "server.h"
+#include "../desktop/headset_feedback.h"
 
 using Microsoft::WRL::ComPtr;
 using namespace vr;
@@ -190,6 +192,41 @@ void WriteDriverStatus(bool active) {
   WriteKeyValues(NewLinkDir() + "driver-status.txt", {{"active", active ? "1" : "0"},
                                                       {"pid", std::to_string(GetCurrentProcessId())},
                                                       {"at", std::to_string(static_cast<long long>(std::time(nullptr)))}});
+}
+
+std::string ReadTextFile(const std::wstring& path) {
+  std::string text;
+  FILE* f = _wfopen(path.c_str(), L"rb");
+  if (!f) return text;
+  char buf[4096];
+  for (size_t n; (n = std::fread(buf, 1, sizeof buf, f)) > 0;) text.append(buf, n);
+  std::fclose(f);
+  return text;
+}
+
+// Whether SteamVR already has a room for this universe (chaperone_info.vrchap in its configuration folder).
+bool RoomIsSetUp(uint64_t universe) {
+  wchar_t local[MAX_PATH] = L"";
+  const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH);
+  if (!n || n >= MAX_PATH) return false;
+  const std::string paths = ReadTextFile(std::wstring(local) + L"\\openvr\\openvrpaths.vrpath");   // UTF-8
+  std::wstring wide(paths.size(), L'\0');
+  wide.resize(size_t(MultiByteToWideChar(CP_UTF8, 0, paths.data(), int(paths.size()), wide.data(), int(wide.size()))));
+  const std::wstring dir = newlink::SteamVrConfigDir(wide);
+  return !dir.empty() && newlink::HasUniverse(ReadTextFile(dir + L"\\chaperone_info.vrchap"), universe);
+}
+
+// A device's battery in SteamVR, set when it changes (*shown: the last one set); an unknown level shows none.
+void ShowBattery(uint32_t id, int percent, int charging, int* shown) {
+  const int now = percent < 0 || percent > 100 ? -1 : percent * 2 + (charging == 1);
+  if (id == k_unTrackedDeviceIndexInvalid || now == *shown) return;
+  *shown = now;
+  PropertyContainerHandle_t c = VRProperties()->TrackedDeviceToPropertyContainer(id);
+  if (now >= 0) {
+    VRProperties()->SetFloatProperty(c, Prop_DeviceBatteryPercentage_Float, float(percent) / 100.0f);
+    VRProperties()->SetBoolProperty(c, Prop_DeviceIsCharging_Bool, charging == 1);
+  }
+  VRProperties()->SetBoolProperty(c, Prop_DeviceProvidesBatteryStatus_Bool, now >= 0);
 }
 
 // Status icons in SteamVR's window: NewLink's own drawings (resources/icons, made by stream/tools/make_icons.py), one
@@ -384,8 +421,8 @@ DriverPose_t MakePose(const TrackedPose& t, bool connected, const float fallback
     for (int i = 0; i < 3; i++) {
       p.vecPosition[i] = t.p[i];
       p.vecVelocity[i] = t.lin_vel[i];
-      p.vecAngularVelocity[i] = t.ang_vel[i];
     }
+    newlink::TurnInOwnAxes(t.q, t.ang_vel, p.vecAngularVelocity);
   } else {
     p.qRotation.w = 1;
     for (int i = 0; i < 3; i++) p.vecPosition[i] = fallback_pos[i];
@@ -425,7 +462,14 @@ class Hmd : public ITrackedDeviceServerDriver, public IVRDisplayComponent, publi
     // Tracking universe: without one SteamVR has no chaperone working set, so tools that move the play space
     // (OVR Advanced Settings' space drag and turn, calibrators) fail to commit. Default 12, the universe the PICO
     // Connect driver keeps its room in: both track from the headset's own floor origin.
-    VRProperties()->SetUint64Property(c, Prop_CurrentUniverseId_Uint64, uint64_t(std::max(1, SettingInt("universeId", 12))));
+    const uint64_t universe = uint64_t(std::max(1, SettingInt("universeId", 12)));
+    // A PC that never had a room for it (no PICO Connect, no Room Setup) gets one from here for this session, else
+    // SteamVR opens Room Setup. A room the user has is left as it is, and so is SteamVR's file.
+    if (!RoomIsSetUp(universe)) {
+      VRProperties()->SetStringProperty(c, Prop_DriverProvidedChaperoneJson_String, newlink::StandingRoom(universe).c_str());
+      Log("no room in SteamVR for universe " + std::to_string(universe) + ": standing room on the headset's floor given");
+    }
+    VRProperties()->SetUint64Property(c, Prop_CurrentUniverseId_Uint64, universe);
     // The compositor must use the GPU our textures live on.
     if (ID3D11Device* d = s_->device()) {
       ComPtr<IDXGIDevice> dx;
@@ -472,6 +516,8 @@ class Hmd : public ITrackedDeviceServerDriver, public IVRDisplayComponent, publi
     for (int i = 0; i < 3; i++) p.vecVelocity[i] = p.vecAngularVelocity[i] = 0;
     return p;
   }
+
+  void UpdateBattery(const nlp::Battery& b) { ShowBattery(id_, b.percent[0], b.charging[0], &battery_shown_); }
 
   void UpdatePose() {
     if (id_ == k_unTrackedDeviceIndexInvalid) return;
@@ -698,6 +744,12 @@ class Hmd : public ITrackedDeviceServerDriver, public IVRDisplayComponent, publi
     bool followed = true;
     while (running_) {
       int64_t period = s_->frame_period_ns();
+      if (s_->half_rate() != half_rate_) {   // SteamVR and games time their frames and predictions on it
+        half_rate_ = !half_rate_;
+        const float hz = half_rate_ ? 1e9f / float(period) : float(fps_);
+        VRProperties()->SetFloatProperty(VRProperties()->TrackedDeviceToPropertyContainer(id_), Prop_DisplayFrequency_Float, hz);
+        Log("space warp " + std::string(half_rate_ ? "on" : "off") + ": SteamVR at " + std::to_string(int(hz + 0.5f)) + " Hz");
+      }
       // After a stall (PC asleep, debugger) the clock starts again from now instead of firing every missed vsync.
       if (newlink::FramePacer::Now() - next > 4 * period) next = newlink::FramePacer::Now();
       const bool follow = s_->frame_sync() && s_->pacer().GameKeepsUp(presents_, newlink::FramePacer::Now(), period);
@@ -705,6 +757,7 @@ class Hmd : public ITrackedDeviceServerDriver, public IVRDisplayComponent, publi
         Log(follow ? "frame timing: the game keeps up again, following the headset's frames"
                    : "frame timing: the game is below the refresh rate, steady clock until it keeps up");
       followed = follow;
+      s_->pacer().SetFollowing(follow);
       next = follow ? s_->pacer().Next(next, period) : next + period;
       newlink::FramePacer::SleepUntil(next);
       VRServerDriverHost()->VsyncEvent(0);
@@ -715,7 +768,9 @@ class Hmd : public ITrackedDeviceServerDriver, public IVRDisplayComponent, publi
   StreamServer* s_;
   int eye_, fps_;
   uint32_t id_ = k_unTrackedDeviceIndexInvalid;
+  int battery_shown_ = -1;   // ShowBattery
   std::atomic<bool> running_{false};
+  bool half_rate_ = false;              // vsync thread: the rate last told to SteamVR is half of the headset's
   std::atomic<uint64_t> presents_{0};   // Present calls with a frame, for FramePacer::GameKeepsUp
   std::thread vsync_;
   std::mutex mu_;
@@ -738,7 +793,7 @@ class Hmd : public ITrackedDeviceServerDriver, public IVRDisplayComponent, publi
 // Controller button bits of the NewLink headset app: nlp::Button bits (from OpenXR actions, no guessing).
 struct ButtonBits {
   uint32_t trigger_click = 0, trigger_touch = 0, stick_touch = 0, stick_click = 0, a_x = 0, b_y = 0, menu = 0;
-  uint32_t a_x_touch = 0, b_y_touch = 0;
+  uint32_t a_x_touch = 0, b_y_touch = 0, thumbrest_touch = 0;
 };
 ButtonBits AppButtonBits() {
   ButtonBits b;
@@ -749,14 +804,16 @@ ButtonBits AppButtonBits() {
   b.a_x = nlp::kBtnA;
   b.b_y = nlp::kBtnB;
   b.menu = nlp::kBtnMenu;
-  b.a_x_touch = b.b_y_touch = 0;
+  b.a_x_touch = nlp::kBtnATouch;
+  b.b_y_touch = nlp::kBtnBTouch;
+  b.thumbrest_touch = nlp::kBtnThumbrestTouch;
   return b;
 }
 
 
 // ---------------------------------------------------------------------------------------------------------------
 // Body trackers: SteamVR trackers on body points, placed on the joints of the skeleton the headset computes from its
-// motion trackers (XR_BD_body_tracking, nlp::Body). Each point the user picked in NewLink is one tracker with the
+// motion trackers (XR_BD_body_tracking, nlp::Body), or Meta's body tracking on a Quest. Each point the user picked in NewLink is one tracker with the
 // SteamVR role VRChat and other apps use for it.
 struct BodyPoint {
   const char* name;     // NewLink's setting name (bodyPoints.<name>), sent as driver_newlink.bodyTrackers
@@ -787,9 +844,12 @@ class BodyTracker : public ITrackedDeviceServerDriver {
   EVRInitError Activate(uint32_t id) override {
     id_ = id;
     PropertyContainerHandle_t c = VRProperties()->TrackedDeviceToPropertyContainer(id);
-    VRProperties()->SetStringProperty(c, Prop_ModelNumber_String, "PICO Motion Tracker");
-    VRProperties()->SetStringProperty(c, Prop_ManufacturerName_String, "PICO");
-    VRProperties()->SetStringProperty(c, Prop_TrackingSystemName_String, kFamilies[kPico].tracking_system);   // PICO's
+    // The headset's tracking system, as its controllers and hands (Space Calibrator). The serial numbers keep their
+    // "PICO-" on every headset: SteamVR and apps remember the trackers' roles by them.
+    const Family f = FamilyOf(LastModel());
+    VRProperties()->SetStringProperty(c, Prop_ModelNumber_String, f == kPico ? "PICO Motion Tracker" : "NewLink body tracker");
+    VRProperties()->SetStringProperty(c, Prop_ManufacturerName_String, kFamilies[f].manufacturer);
+    VRProperties()->SetStringProperty(c, Prop_TrackingSystemName_String, kFamilies[f].tracking_system);
     // Its own input profile, with no buttons and no priority: with the Vive Tracker's (priority 6, the only profile
     // that has one), SteamVR's binding window for an app picked "Vive Tracker (Chest)" over the controllers.
     VRProperties()->SetStringProperty(c, Prop_ControllerType_String, "newlink_body_tracker");
@@ -881,6 +941,7 @@ class Controller : public ITrackedDeviceServerDriver {
     b(left ? "/input/system/click" : "/input/system/click", &h_.menu);
     b("/input/joystick/click", &h_.stick_click);
     b("/input/joystick/touch", &h_.stick_touch);
+    if (family_ != kPico) b("/input/thumbrest/touch", &h_.thumbrest_touch);   // PICO's controllers have none
     sc("/input/joystick/x", &h_.stick_x, VRScalarUnits_NormalizedTwoSided);
     sc("/input/joystick/y", &h_.stick_y, VRScalarUnits_NormalizedTwoSided);
     b("/input/trigger/click", &h_.trigger_click);
@@ -888,10 +949,13 @@ class Controller : public ITrackedDeviceServerDriver {
     sc("/input/trigger/value", &h_.trigger, VRScalarUnits_NormalizedOneSided);
     sc("/input/grip/value", &h_.grip, VRScalarUnits_NormalizedOneSided);
     b("/input/grip/touch", &h_.grip_touch);
-    // Hand skeleton (hand_pose.h): VRChat and other apps take finger curls and gestures from it.
+    // Hand skeleton (hand_pose.h): VRChat and other apps take finger curls and gestures from it, so there is always one. For
+    // a held controller it is worked out from the buttons: "estimated", or those apps believe the fingers are tracked.
+    const EVRSkeletalTrackingLevel level = hand_ ? VRSkeletalTracking_Full
+                                           : SettingInt("controllerSkeleton", 0) ? VRSkeletalTracking_Partial : VRSkeletalTracking_Estimated;
     in->CreateSkeletonComponent(c, left ? "/input/skeleton/left" : "/input/skeleton/right",
                                 left ? "/skeleton/hand/left" : "/skeleton/hand/right", "/pose/raw",
-                                hand_ ? VRSkeletalTracking_Full : VRSkeletalTracking_Partial, nullptr, 0, &h_.skeleton);
+                                level, nullptr, 0, &h_.skeleton);
     in->CreateHapticComponent(c, "/output/haptic", &h_.haptic);
     // Only now: the tracking thread (Update) uses the input components as soon as the id is set. A controller added
     // while SteamVR runs (another headset's, see Family) is activated while that thread already runs.
@@ -957,6 +1021,8 @@ class Controller : public ITrackedDeviceServerDriver {
     d->UpdateBooleanComponent(h_.menu, (s & bits_.menu) != 0 && GetTickCount64() - back_ms_ > 500, 0);
     d->UpdateBooleanComponent(h_.stick_click, (s & bits_.stick_click) != 0, 0);
     d->UpdateBooleanComponent(h_.stick_touch, (s & bits_.stick_touch) != 0 || std::fabs(in.joy_x) + std::fabs(in.joy_y) > 0.05f, 0);
+    if (h_.thumbrest_touch != k_ulInvalidInputComponentHandle)
+      d->UpdateBooleanComponent(h_.thumbrest_touch, (s & bits_.thumbrest_touch) != 0, 0);
     d->UpdateScalarComponent(h_.stick_x, in.joy_x, 0);
     d->UpdateScalarComponent(h_.stick_y, in.joy_y, 0);
     d->UpdateBooleanComponent(h_.trigger_click, (s & bits_.trigger_click) != 0 || in.trigger > 0.95f, 0);
@@ -964,18 +1030,22 @@ class Controller : public ITrackedDeviceServerDriver {
     d->UpdateScalarComponent(h_.trigger, in.trigger, 0);
     d->UpdateScalarComponent(h_.grip, in.grip, 0);
     d->UpdateBooleanComponent(h_.grip_touch, in.grip > 0.1f, 0);
-    // Fingers from the controller: thumb down when it touches a button or the stick, index from the trigger (a
+    // Fingers from the controller: thumb down when it touches a button, the stick or the thumb rest, index from the trigger (a
     // little bent when only resting on it), the other three from the grip.
     if (h_.skeleton != k_ulInvalidInputComponentHandle) {
       newlink::FingerCurl f;
       const bool thumb = (s & (bits_.a_x | bits_.a_x_touch | bits_.b_y | bits_.b_y_touch | bits_.stick_touch |
-                               bits_.stick_click)) != 0 || std::fabs(in.joy_x) + std::fabs(in.joy_y) > 0.05f;
+                               bits_.stick_click | bits_.thumbrest_touch)) != 0 || std::fabs(in.joy_x) + std::fabs(in.joy_y) > 0.05f;
       f.thumb = thumb ? 1.0f : 0.0f;
       const bool index_touch = (s & bits_.trigger_touch) != 0 || in.trigger > 0.02f;
       f.index = std::max(index_touch ? 0.25f : 0.0f, in.trigger);
       f.middle = f.ring = f.pinky = in.grip;
       vr::VRBoneTransform_t bones[newlink::kHandBones];
-      newlink::BuildHand(side_ == 0, f, bones);
+      newlink::HandJointPose joints[newlink::kTrackedHandJoints];
+      TrackedPose device;
+      // Quest: the fingers its touch sensors give, instead of the guess.
+      if (s_->controller_fingers(side_, &device, joints)) newlink::BuildTrackedHand(side_ == 0, device.q, device.p, joints, bones);
+      else newlink::BuildHand(side_ == 0, f, bones);
       d->UpdateSkeletonComponent(h_.skeleton, VRSkeletalMotionRange_WithController, bones, newlink::kHandBones);
       d->UpdateSkeletonComponent(h_.skeleton, VRSkeletalMotionRange_WithoutController, bones, newlink::kHandBones);
     }
@@ -987,8 +1057,8 @@ class Controller : public ITrackedDeviceServerDriver {
   void ReleaseAll() {
     auto* d = VRDriverInput();
     for (VRInputComponentHandle_t b : {h_.ax, h_.ax_touch, h_.by, h_.by_touch, h_.menu, h_.stick_click, h_.stick_touch,
-                                       h_.trigger_click, h_.trigger_touch, h_.grip_touch})
-      d->UpdateBooleanComponent(b, false, 0);
+                                       h_.trigger_click, h_.trigger_touch, h_.grip_touch, h_.thumbrest_touch})
+      if (b != k_ulInvalidInputComponentHandle) d->UpdateBooleanComponent(b, false, 0);
     for (VRInputComponentHandle_t sc : {h_.stick_x, h_.stick_y, h_.trigger, h_.grip}) d->UpdateScalarComponent(sc, 0, 0);
     released_ = true;
   }
@@ -999,8 +1069,8 @@ class Controller : public ITrackedDeviceServerDriver {
     float pinch = 0, fist = 0;
     newlink::HandGestures(hand_joints_, &pinch, &fist);
     auto* d = VRDriverInput();
-    for (VRInputComponentHandle_t b : {h_.ax, h_.ax_touch, h_.by, h_.by_touch, h_.menu, h_.stick_click, h_.stick_touch})
-      d->UpdateBooleanComponent(b, false, 0);
+    for (VRInputComponentHandle_t b : {h_.ax, h_.ax_touch, h_.by, h_.by_touch, h_.menu, h_.stick_click, h_.stick_touch, h_.thumbrest_touch})
+      if (b != k_ulInvalidInputComponentHandle) d->UpdateBooleanComponent(b, false, 0);
     d->UpdateScalarComponent(h_.stick_x, 0, 0);
     d->UpdateScalarComponent(h_.stick_y, 0, 0);
     d->UpdateBooleanComponent(h_.trigger_click, pinch > 0.95f, 0);
@@ -1016,6 +1086,10 @@ class Controller : public ITrackedDeviceServerDriver {
       d->UpdateSkeletonComponent(h_.skeleton, VRSkeletalMotionRange_WithoutController, bones, newlink::kHandBones);
     }
     last_buttons_ = ~0u;   // the buttons are sent again when the controller comes back
+  }
+
+  void UpdateBattery(const nlp::Battery& b) {
+    if (!hand_ && active()) ShowBattery(id_, b.percent[1 + side_], b.charging[1 + side_], &battery_shown_);
   }
 
   void OnHaptic(VRInputComponentHandle_t h, float duration, float frequency, float amplitude) {
@@ -1042,10 +1116,12 @@ class Controller : public ITrackedDeviceServerDriver {
   std::atomic<uint32_t> id_{k_unTrackedDeviceIndexInvalid};
   ButtonBits bits_;
   uint32_t last_buttons_ = 0;
+  int battery_shown_ = -1;   // ShowBattery
   newlink::HandJointPose hand_joints_[newlink::kTrackedHandJoints];
   struct {
     VRInputComponentHandle_t ax, ax_touch, by, by_touch, menu, stick_click, stick_touch, stick_x, stick_y, trigger_click,
         trigger_touch, trigger, grip, grip_touch, haptic;
+    VRInputComponentHandle_t thumbrest_touch = k_ulInvalidInputComponentHandle;
     VRInputComponentHandle_t skeleton = k_ulInvalidInputComponentHandle;
   } h_{};
 };
@@ -1069,6 +1145,8 @@ class Provider : public IServerTrackedDeviceProvider {
     Log("SteamVR is NewLink's: " + why + (g_settings.empty() ? " (no driver-settings.txt: settings from steamvr.vrsettings)" : ""));
     newlink::ServerSettings s;
     s.frame_sync = SettingInt("frameSync", 1) != 0;
+    s.space_warp = SettingInt("spaceWarp", 0) != 0;
+    s.video_buffer = uint32_t(std::clamp(SettingInt("videoBuffer", 1), 1, int(nlp::kMaxVideoBuffer)));
     s.headset_host = SettingString("headsetHost", "");
     // The PC app's session names the headset's address (its control channel connects out to it): the driver connects
     // out too, so no Windows Firewall rule is needed for vrserver.exe. Announcements stay the fallback.
@@ -1090,7 +1168,7 @@ class Provider : public IServerTrackedDeviceProvider {
       const std::string m = SettingString("colorMode", "default");   // PICO Connect's names
       s.color_mode = m == "rec2020" ? nlp::kColorVivid : m == "hsv1_4" ? nlp::kColorSaturated : nlp::kColorNatural;
     }
-    s.fps = SettingInt("refreshRate", 90);
+    s.fps = std::clamp(SettingInt("refreshRate", 90), 30, 180);
     s.bitrate_kbps = SettingInt("bitrateKbps", 60000);
     s.adaptive_bitrate = SettingInt("adaptiveBitrate", 1) != 0;
     s.hevc = SettingString("codec", "hevc") != "h264";
@@ -1099,8 +1177,8 @@ class Provider : public IServerTrackedDeviceProvider {
     s.min_qp = std::clamp(SettingInt("encoderMinQp", 10), 0, 51);
     s.ten_bit = SettingInt("tenBit", 1) != 0;
     s.encoder_api = SettingString("encoderApi", "auto");
-    s.zone_qp = std::clamp(SettingInt("encoderZoneQp", -4), -20, 20);
-    s.edge_qp = std::clamp(SettingInt("encoderEdgeQp", 6), -20, 20);
+    s.zone_qp = std::clamp(SettingInt("encoderZoneQp", -3), -20, 20);
+    s.edge_qp = std::clamp(SettingInt("encoderEdgeQp", 3), -20, 20);
     s.nvenc_preset = std::clamp(SettingInt("encoderPreset", 1), 1, 7);
     s.audio_device = SettingString("audioDevice", "");
     s.mic_device = SettingString("micDevice", "");
@@ -1118,16 +1196,25 @@ class Provider : public IServerTrackedDeviceProvider {
     // Hand tracking: a controller put down is replaced by the hand the headset tracks.
     s.hand_tracking = SettingInt("handTracking", 0) != 0;
     if (s.hand_tracking) s.tracking |= nlp::kTrackHands;
+    if (SettingInt("handFastMotion", 0)) s.tracking |= nlp::kTrackFastMotion;
+    if (SettingInt("handWideMotion", 0)) s.tracking |= nlp::kTrackWideMotion;
     s.hand_smoothing_pct = std::clamp(SettingInt("handSmoothing", 30), 0, 100);
+    s.controller_prediction_ms = std::clamp(SettingInt("controllerPrediction", 0), -newlink::kMaxControllerPredictionMs,
+                                            newlink::kMaxControllerPredictionMs);
+    if (SettingInt("controllerSkeleton", 0)) s.tracking |= nlp::kTrackCapsense;
+    s.finger_range = newlink::FingerRangeOf(SettingString("controllerFingers", ""));
     s.separate_ring = SettingInt("handSeparateRing", 1) != 0;
     s.face_header = SettingInt("faceProtocol", 1) == 2;
     s.face_port = s.face_header ? 29765 : 29763;
     // Body points ("waist,knees,ankles"): one SteamVR tracker each, from the headset's body tracking.
     const std::string body_points = SettingString("bodyTrackers", "");
     if (!body_points.empty()) s.tracking |= nlp::kTrackBody;
-    // Foveated encoding: with edge compression, the sharp centre zone follows the eyes (headsets with eye tracking).
-    s.fovea_gaze = SettingInt("foveaGaze", 1) != 0;
-    if (s.fovea_gaze && s.Warp().on) s.tracking |= nlp::kTrackGaze;
+    // Foveated encoder: full resolution where the eyes look only (headsets with eye tracking).
+    s.fovea = SettingInt("foveaGaze", 0) != 0;
+    if (s.fovea) s.tracking |= nlp::kTrackGaze;
+    s.fovea_zone = std::clamp(SettingInt("foveaZone", 30), 15, 60);
+    s.fovea_outside = std::clamp(SettingInt("foveaOutside", 40), 20, 70);
+    s.fovea_show = SettingInt("foveaShow", 0) != 0;
     server_ = std::make_unique<StreamServer>(s, [](const std::string& m) { Log(m); });
     // The last headset's field of view: SteamVR reads the projection once, now, before any headset connects.
     {
@@ -1202,6 +1289,9 @@ class Provider : public IServerTrackedDeviceProvider {
     // saves its settings and its apps are told, instead of the process being killed. Checked about once a second.
     if (++quit_check_ >= 60) {
       quit_check_ = 0;
+      const nlp::Battery battery = server_->battery();
+      if (hmd_) hmd_->UpdateBattery(battery);
+      for (Controller* c : Controllers()) c->UpdateBattery(battery);
       const std::string req = NewLinkDir().empty() ? std::string() : NewLinkDir() + "steamvr-quit.request";
       const auto kv = ReadKeyValues(req);
       const auto at = kv.find("at");
