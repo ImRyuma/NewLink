@@ -927,6 +927,10 @@ void StreamServer::SendFace(const uint8_t* d, size_t n) {
   // LIP_CORNER_DEPRESSOR_L / _R (30, 31), HTC's MOUTH_SAD_RIGHT / _LEFT (lip weights 14, 15).
   const size_t down = f.source == nlp::kFaceFb ? 30 : f.source == nlp::kFaceHtc ? nlp::kFaceHtcLipOffset + 14 : 27;
   if (tongue > 0.5f) face_corners_ = std::max({face_corners_, f.weights[down], f.weights[down + (f.source == nlp::kFacePico ? 13 : 1)]});
+  // VRCFaceTracking also takes a stretched mouth for a sad one: PICO's MouthStretch_L / _R (33, 42), Meta's LIP_STRETCHER_L
+  // / _R (42, 43); HTC has none.
+  if (tongue > 0.5f && f.source != nlp::kFaceHtc)
+    face_stretch_ = std::max({face_stretch_, f.weights[42], f.weights[f.source == nlp::kFaceFb ? 43 : 33]});
   if (now - face_report_ns_ >= 10'000'000'000LL) {
     float top = 0;
     for (float v : f.weights) top = v > top ? v : top;
@@ -934,9 +938,9 @@ void StreamServer::SendFace(const uint8_t* d, size_t n) {
     const size_t jaw = f.source == nlp::kFaceFb ? 24 : f.source == nlp::kFaceHtc ? nlp::kFaceHtcLipOffset + 3 : 7;
     Log("face tracking: " + std::to_string(face_packets_) + " packets in 10 s, jaw open " +
         std::to_string(f.weights[jaw]) + ", tongue out at most " + std::to_string(face_tongue_) +
-        (face_tongue_ > 0.5f ? ", mouth corners down with it at most " + std::to_string(face_corners_) : std::string()) + ", largest weight " +
+        (face_tongue_ > 0.5f ? ", mouth corners down with it at most " + std::to_string(face_corners_) + ", stretched at most " + std::to_string(face_stretch_) : std::string()) + ", largest weight " +
         std::to_string(top));
-    face_tongue_ = face_corners_ = 0;
+    face_tongue_ = face_corners_ = face_stretch_ = 0;
     face_packets_ = 0;
     face_report_ns_ = now;
   }
