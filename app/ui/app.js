@@ -1917,6 +1917,18 @@
     setLoggerUpdate({ step: "idle" });
   });
 
+  // What VRPL collects: its own file says it, and its window changes it too (main.js, watchUserFile).
+  function collectRow(lg) {
+    const pick = async (mode) => {
+      const r = await api.loggerCollect(mode).catch(() => ({}));
+      if (r.logger) { state.logger = r.logger; if (page === "logger") renderLogger(); }
+      if (!r.ok) toast(t("app.logger.collect.failed"));
+    };
+    const modes = ["essential", "standard", "full", "custom"].map((v) => ({ v, label: t("app.logger.collect." + v), disabled: !lg.collectable }));
+    return row(t("app.logger.collect"), t(lg.collectable ? "app.logger.collect." + lg.collect + ".desc" : "app.logger.collect.old"),
+      segmented("", modes, pick, lg.collect));
+  }
+
   function renderLogger() {
     const lg = state.logger || {};
     const meta = $("loggerMeta");
@@ -1935,6 +1947,7 @@
     opts.appendChild(group("", [
       toggle("logger.enabled", t("app.logger.record"), t("app.logger.record.desc")),
       slider("logger.sampleSec", 1, 30, 1, (v) => t("app.logger.sampleSec.value", { n: v }), t("app.logger.sampleSec"), t("app.logger.sampleSec.desc")),
+      lg.version && collectRow(lg),
     ]));
     const box = $("loggerTiles");
     box.innerHTML = "";

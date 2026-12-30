@@ -674,5 +674,16 @@
   "app.logger.update.confirm": "Update VRPL to version {v}?",
   "app.logger.update.confirm.running": "Update VRPL to version {v}? The recording of the current session stops, then a new one starts by itself. Your game and the stream go on.",
   "app.logger.update.done": "VRPL is now version {v}",
-  "app.logger.update.failed": "The VRPL update failed; the version you had is still there"
+  "app.logger.update.failed": "The VRPL update failed; the version you had is still there",
+  "app.logger.collect": "Collected data",
+  "app.logger.collect.essential": "Essential",
+  "app.logger.collect.standard": "Standard",
+  "app.logger.collect.full": "Full",
+  "app.logger.collect.custom": "Custom",
+  "app.logger.collect.essential.desc": "What it takes to find the cause of a freeze or a crash. Logs are not copied, and there are no processor alerts.",
+  "app.logger.collect.standard.desc": "Adds the programs, VRChat, the headset's battery and Wi-Fi, and the logs.",
+  "app.logger.collect.full.desc": "Every measure available.",
+  "app.logger.collect.custom.desc": "Only the measures picked in VRPL's own window.",
+  "app.logger.collect.old": "Needs VRPL 2.5.0 or later. Use the “Check for updates” button above.",
+  "app.logger.collect.failed": "The change could not be saved"
 }

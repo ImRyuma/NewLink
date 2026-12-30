@@ -674,5 +674,16 @@
   "app.logger.update.confirm": "Mettre à jour VRPL vers la version {v} ?",
   "app.logger.update.confirm.running": "Mettre à jour VRPL vers la version {v} ? L'enregistrement de la session en cours s'arrête, puis un nouveau démarre tout seul. Votre jeu et le stream continuent.",
   "app.logger.update.done": "VRPL est maintenant en version {v}",
-  "app.logger.update.failed": "La mise à jour de VRPL a échoué ; la version que vous aviez est toujours là"
+  "app.logger.update.failed": "La mise à jour de VRPL a échoué ; la version que vous aviez est toujours là",
+  "app.logger.collect": "Données collectées",
+  "app.logger.collect.essential": "Essentiel",
+  "app.logger.collect.standard": "Standard",
+  "app.logger.collect.full": "Complet",
+  "app.logger.collect.custom": "Personnalisé",
+  "app.logger.collect.essential.desc": "Le nécessaire pour trouver la cause d'un gel ou d'un plantage. Les journaux ne sont pas copiés et il n'y a pas d'alertes processeur.",
+  "app.logger.collect.standard.desc": "Ajoute les programmes, VRChat, la batterie et le Wi-Fi du casque, et les journaux.",
+  "app.logger.collect.full.desc": "Toutes les mesures disponibles.",
+  "app.logger.collect.custom.desc": "Seulement les mesures choisies dans la fenêtre de VRPL.",
+  "app.logger.collect.old": "Demande VRPL 2.5.0 ou plus. Utilisez le bouton « Rechercher des mises à jour » ci-dessus.",
+  "app.logger.collect.failed": "Le changement n'a pas pu être enregistré"
 }

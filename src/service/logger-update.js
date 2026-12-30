@@ -97,4 +97,4 @@ async function install({ dir, version, archive, stop, fetch: doFetch = fetch }) 
   }
 }
 
-module.exports = { REPOSITORY, versionOf, withSettings, check, install };
+module.exports = { REPOSITORY, versionOf, withSettings, check, install, rename };

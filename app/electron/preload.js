@@ -18,6 +18,7 @@ contextBridge.exposeInMainWorld("newlink", {
   openExternal: call("open-external"),
   loggerCheckUpdate: call("logger-check-update"),
   loggerUpdate: call("logger-update"),
+  loggerCollect: call("logger-collect"),
   launchSteamVR: call("launch-steamvr"),
   library: call("library"),
   installVrcft: call("install-vrcft"),

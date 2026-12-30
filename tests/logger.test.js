@@ -85,6 +85,47 @@ module.exports = [
       { id: "20261205_143005", dir: path.join(root, "2026-12-05", "14-30-05") },
     ]);
   }],
+  ["changes only the collected data in the logger's user.ini", async () => {
+    const s = sandbox();
+    const l = new LoggerControl({ appDir: s.appDir, localAppData: s.local, isRunning: async () => false });
+    const text = () => fs.readFileSync(l.userFile(), "utf8");
+    assert.strictEqual(l.collectMode(), "full", "no file");
+    await l.setCollectMode("standard");
+    assert.strictEqual(text(), "collect = standard\r\n");
+    const before = "# Written by the window.\r\nstreamer = auto\r\nsample_sec = 5\r\nlanguage = fr\r\ncollect = custom\r\ncollect_items = cpu, logs\r\n";
+    fs.writeFileSync(l.userFile(), "\uFEFF" + before);
+    assert.strictEqual(l.collectMode(), "custom");
+    await l.setCollectMode("essential");
+    assert.strictEqual(text(), before.replace("collect = custom", "collect = essential"));
+    fs.writeFileSync(l.userFile(), "language = fr\ncollect_items = cpu");
+    assert.strictEqual(l.collectMode(), "full", "no line");
+    await l.setCollectMode("custom");
+    assert.strictEqual(text(), "language = fr\ncollect_items = cpu\r\ncollect = custom\r\n");
+    fs.writeFileSync(l.userFile(), "collect = everything\r\n");
+    assert.strictEqual(l.collectMode(), "full", "unknown value");
+    await assert.rejects(l.setCollectMode("everything"));
+    assert.deepStrictEqual(fs.readdirSync(l.dataDir()), ["user.ini"]);
+    l.writeOptions({ sampleSec: 3 });   // what NewLink writes when it starts
+    assert.strictEqual(text(), "collect = everything\r\n");
+  }],
+  ["follows user.ini when the logger's window replaces it, not its journal", async () => {
+    const s = sandbox();
+    const l = new LoggerControl({ appDir: s.appDir, localAppData: s.local, isRunning: async () => false });
+    fs.mkdirSync(l.dataDir(), { recursive: true });
+    const seen = [];
+    l.watchUserFile(() => seen.push(l.collectMode()));
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const replace = (mode) => { const tmp = l.userFile() + ".tmp"; fs.writeFileSync(tmp, "collect = " + mode + "\r\n"); fs.renameSync(tmp, l.userFile()); };
+    fs.appendFileSync(path.join(l.dataDir(), "logger.log"), "line\n");
+    await wait(300);
+    assert.deepStrictEqual(seen, []);
+    replace("essential");
+    await wait(300);
+    replace("standard");
+    await wait(300);
+    l.watcher.close();
+    assert.deepStrictEqual(seen, ["essential", "standard"]);
+  }],
   ["reports a missing logger", async () => {
     const s = sandbox();
     const l = new LoggerControl({ appDir: s.appDir, localAppData: s.local, isRunning: async () => false });
