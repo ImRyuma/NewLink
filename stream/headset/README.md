@@ -8,6 +8,10 @@ Protocol: [../src/nl_protocol.h](../src/nl_protocol.h).
 - `src/main.cpp`: OpenXR instance and session, swapchains, controllers, frame loop, tracking and statistics.
 - `src/xr_vendor.cpp`: the vendor extensions NewLink uses (PICO, Meta, HTC) and the controller profiles it binds
   (PICO 4, Touch Plus, Touch Pro, VIVE Focus 3, Oculus Touch). See [docs/adding-a-headset.md](../../docs/adding-a-headset.md).
+- `src/space_warp.cpp`: space warp (experimental, Quest, off by default): the PC sends every other picture, the Adreno GPU
+  measures the motion between the last two (`GL_QCOM_motion_estimation`, the head's turn taken out first) and Meta's
+  runtime makes the frames between from it (`XR_FB_space_warp`, with a constant depth). Without either extension, or when
+  the runtime refuses, the stream stays as it is.
 - `src/decoder.cpp`: one MediaCodec decoder per eye in low-latency mode, decoding into GPU buffers
   (AImageReader / AHardwareBuffer) sampled without a copy.
 - `src/net.cpp`: LAN announcement (UDP 9948) and the PC connection (TCP 9947; 9943 and 9944 before, which are ALVR's).
@@ -38,6 +42,16 @@ powershell -ExecutionPolicy Bypass -File stream/headset/build.ps1 [-Install -Dev
 ```
 
 The APK is written to `build/stream/headset/NewLink.apk`, signed with a development key created in `build/obj`.
+`NewLink.json` next to it holds its version and SHA-256.
+
+### Update from the PC
+
+`tools/build-app.ps1` bundles both files. A paired headset whose app is older is offered the update over the control
+channel, on any link (`kUpdateOffer` in `nl_control.h`): the panel's home shows "Update", the headset downloads the APK
+(`src/update.h`), checks it, and Android's installer asks the user to confirm (`Update.java`). Android only accepts it
+when both APKs are signed with the same key: always build the APK given to testers with the same `dev.keystore` (or the
+release key). The Meta Horizon Store refuses the `REQUEST_INSTALL_PACKAGES` permission this needs: remove it from the
+manifest for that store.
 
 ### Release builds and stores
 
@@ -114,6 +128,16 @@ take `-AdbHost <pc>` (`build.ps1 -Install -AdbHost <pc>`, `tools/headset-log.ps1
     the microphone.
   - Local dimming (only where the runtime offers `XR_META_local_dimming`, the Quest Pro): on by default; deeper
     blacks, with some glow around bright objects.
+- Passthrough (`src/passthrough.cpp`; the button under every screen of the panel, also in the window once the VR view has run
+  once and found what the runtime offers): "Around you" shows the real room instead of the virtual one behind the
+  panel (PC list, home, Library, waiting screen) and behind the desktop's big screen. `XR_FB_passthrough` on Quest and
+  PICO, `XR_HTC_passthrough` on VIVE, else the `ALPHA_BLEND` blend mode; the button is absent without any of them. On
+  Quest the boundary is hidden meanwhile (`XR_META_boundary_visibility`) and comes back with the virtual room or a
+  game's picture. Log lines `passthrough:` and `boundary:`.
+  - Chroma key (`src/chroma_key.h`): in a game, the pixels near a colour (green, blue, magenta, black, or any hue) show the
+    real room, with a tolerance and a soft edge. It is a program of its own for the video, built when first switched on:
+    nothing changes when off. PICO's super resolution pauses meanwhile (it may not keep the transparency); the
+    boundary stays. `stream/build.ps1 -Targets chroma_key_test` checks the colours.
 - Colour space: where the runtime offers `XR_FB_color_space`, the app tells it the picture is Rec.709 (what the PC
   encodes), so a wide-gamut panel such as the Quest Pro's converts it instead of stretching the colours.
   `adb shell setprop debug.newlink.colorspace <n>` (XrColorSpaceFB value) picks another one to compare; the log line

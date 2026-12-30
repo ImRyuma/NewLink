@@ -152,6 +152,28 @@ int main() {
       Check(std::fabs(BentAmount(left, b, 17) - 0.9f) < 0.02f, "a fist keeps its ring finger");
     }
   }
+  {
+    // A controller held up (a quarter turn about x) and rolled a little, swung about the room's vertical: SteamVR turns it
+    // about its own axes (q * turn), which must give the same as the turn in the room (turn * q).
+    const double a = 0.9, b = 0.3, turn = 0.2;
+    const double qa[4] = {std::sin(a / 2), 0, 0, std::cos(a / 2)}, qb[4] = {0, 0, std::sin(b / 2), std::cos(b / 2)};
+    const auto mul = [](const double* p, const double* q, double* o) {
+      o[0] = p[3] * q[0] + p[0] * q[3] + p[1] * q[2] - p[2] * q[1];
+      o[1] = p[3] * q[1] - p[0] * q[2] + p[1] * q[3] + p[2] * q[0];
+      o[2] = p[3] * q[2] + p[0] * q[1] - p[1] * q[0] + p[2] * q[3];
+      o[3] = p[3] * q[3] - p[0] * q[0] - p[1] * q[1] - p[2] * q[2];
+    };
+    double q[4], own[3], room_turn[4] = {0, std::sin(turn / 2), 0, std::cos(turn / 2)}, want[4], got[4];
+    mul(qa, qb, q);
+    const float qf[4] = {float(q[0]), float(q[1]), float(q[2]), float(q[3])}, room[3] = {0, float(turn), 0};
+    TurnInOwnAxes(qf, room, own);
+    const double s = std::sin(turn / 2) / turn, own_turn[4] = {own[0] * s, own[1] * s, own[2] * s, std::cos(turn / 2)};
+    mul(room_turn, q, want);
+    mul(q, own_turn, got);
+    double off = 0;
+    for (int i = 0; i < 4; i++) off = std::max(off, std::fabs(want[i] - got[i]));
+    Check(off < 1e-6, "a swing turns a tilted controller about the same line in SteamVR as in the room");
+  }
   std::printf(failures ? "%d failed\n" : "all passed\n", failures);
   return failures ? 1 : 0;
 }

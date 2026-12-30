@@ -1,5 +1,7 @@
 #include "server.h"
+#include "../src/oval_warp.h"
 
+#include "../desktop/headset_feedback.h"
 #include "../src/encoder_d3d12.h"
 #include "../src/encoder_nvenc.h"
 
@@ -121,8 +123,9 @@ void ApplyLocal(TrackedPose& t, const float q_off[4], const float p_off[3]) {
 // (alvr/client_openxr/src/interaction.rs), and its server moves that by its default controller offset, 11 cm back
 // along z (alvr/session/src/settings.rs). Right hand mirrored. The render models' own "openxr_grip" component gave the
 // same position but a 20.6 degree tilt, and the controllers then drifted from the hands as they turned.
-// HTC VIVE controllers (Focus 3 profile): ALVR's client moves their grip pose 2 cm forward, without turning it; not
-// yet checked on a VIVE.
+// HTC VIVE controllers (Focus 3 profile): 12 cm along the handle, not turned. Bracketed by a tester on a VIVE XR Elite by
+// touching the two rings together: at 13 cm (ALVR's) the drawn rings went into each other, at 9.7 cm (the "handgrip" of
+// SteamVR's model) they were apart. The headset app's own model follows (kViveGripFix in stream/headset/src/main.cpp).
 void GripToTouchPose(TrackedPose& t, int side, bool vive) {
   if (!t.valid) return;
   const float mirror = side == 0 ? 1.0f : -1.0f;
@@ -130,11 +133,10 @@ void GripToTouchPose(TrackedPose& t, int side, bool vive) {
   AxisQuat(1, vive ? 0.0f : 6.0f * mirror, ry);
   AxisQuat(0, vive ? 0.0f : -6.0f, rx);
   QuatMul(ry, rx, q);
-  const float back[3] = {0, 0, -0.11f};
+  const float back[3] = {0, 0, vive ? -0.12f : -0.11f};
   float b[3];
   QuatRotate(q, back, b);
-  const float p[3] = {(vive ? 0.0f : -0.01f * mirror) + b[0], (vive ? 0.0f : -0.035f) + b[1],
-                      (vive ? -0.02f : 0.0f) + b[2]};
+  const float p[3] = {(vive ? 0.0f : -0.01f * mirror) + b[0], (vive ? 0.0f : -0.035f) + b[1], b[2]};
   ApplyLocal(t, q, p);
   // Hand tuning on top, in the device's own frame.
   const HandTuning tune = LoadTuning();
@@ -153,12 +155,16 @@ void GripToTouchPose(TrackedPose& t, int side, bool vive) {
 
 StreamServer::StreamServer(ServerSettings s, LogFn log) : s_(std::move(s)), log_(std::move(log)) {
   hand_smoothing_pct_ = s_.hand_smoothing_pct;
-  fovea_on_ = s_.fovea_gaze;
+  controller_prediction_ms_ = s_.controller_prediction_ms;
+  sizes_ = {s_.encode_size, s_.warp_edge_pct, s_.fovea, s_.fovea_zone, s_.fovea_outside};
+  fovea_show_ = s_.fovea_show;
   rate_.Reset(s_.bitrate_kbps, SteadyMs());
   rate_.set_enabled(s_.adaptive_bitrate);
   rate_kbps_ = rate_.kbps();
   frame_sync_ = s_.frame_sync;
+  space_warp_ = s_.space_warp;
   separate_ring_ = s_.separate_ring;
+  finger_range_ = s_.finger_range;
   WSADATA w;
   WSAStartup(MAKEWORD(2, 2), &w);
 }
@@ -238,6 +244,10 @@ bool StreamServer::InitGpu(std::string* err) {
     }
     ComPtr<ID3D10Multithread> mt;
     if (SUCCEEDED(ctx_.As(&mt))) mt->SetMultithreadProtected(TRUE);
+    ComPtr<ID3D11Device5> d5;
+    if (FAILED(device_.As(&d5)) || FAILED(ctx_.As(&fence_ctx_)) ||
+        FAILED(d5->CreateFence(0, D3D11_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence_))))
+      fence_.Reset();
     // NewLink's own passes (layers, sharpening, edge warp, colour conversion) are short but sit between the game's
     // frame and the encoder: ahead of the game's work in the GPU's queue, they no longer wait for it when the game
     // keeps the GPU busy (SteamVR's compositor asks the same for itself).
@@ -345,9 +355,9 @@ void StreamServer::Start() {
   for (int e = 0; e < 2; e++) eye_[e].worker = std::thread([this, e] { EncoderThread(e); });
   // Apps get the headset microphone through a virtual audio cable: the one the user picked, or the first found
   // (Steam Streaming Microphone when no other cable is installed).
-  mic_name_ = s_.mic_device == "off" ? "" : s_.mic_device.empty() ? FindVirtualCable() : s_.mic_device;
-  if (s_.mic_device.empty())
-    Log(mic_name_.empty() ? "microphone: no virtual audio cable found (install VB-Audio Virtual Cable, or Steam's "
+  mic_name_ = MicDevice(s_.mic_device, s_.audio_device);
+  if (s_.mic_device != "off" && (s_.mic_device.empty() || mic_name_.empty()))
+    Log(mic_name_.empty() ? "microphone: no free virtual audio cable (one picked as sound source is not used; install VB-Audio Virtual Cable, or Steam's "
                             "Steam Streaming Microphone, to use the headset microphone)"
                           : "microphone: virtual audio cable found: " + mic_name_);
   // NewLink headset app: its own discovery, connection and reconnection (NewLinkLink).
@@ -358,6 +368,7 @@ void StreamServer::Start() {
   app_->on_connection([this](bool up) {
     if (up) return;
     app_ready_ = false;
+    budget_.Reset();
     headset_audio_settings_ = false;
     // No button or stick stays held, and the controllers stop tracking, once the headset is gone.
     std::lock_guard<std::mutex> l(track_mu_);
@@ -368,6 +379,7 @@ void StreamServer::Start() {
   stop_flag_thread_ = std::thread([this] { StopFlagLoop(); });
   // Started even when off: the audio tab can switch it on while SteamVR runs (ApplyLive).
   audio_on_ = s_.audio_device != "off";
+  audio_out_.SetMicDevice(mic_name_);
   audio_out_.Start(s_.audio_device, [this](const int16_t* pcm, size_t frames) {
     if (!audio_on_ || !streaming()) return;
     std::vector<uint8_t> m(sizeof(nlp::AudioHeader) + frames * 4);
@@ -467,13 +479,13 @@ void StreamServer::WriteDriverLive(double secs) {
   std::snprintf(b, sizeof b,
                 "{\"streaming\":%d,\"presented_fps\":%.1f,\"encoded_fps\":%.1f,\"encode_ms_avg\":%.2f,\"encode_ms_max\":%.2f,"
                 "\"frame_kb\":%.1f,\"sent_kbps\":%.0f,\"target_kbps\":%d,\"waited\":%d,\"skipped_busy\":%d,"
-                "\"skipped_network\":%d,\"queue_ms\":%.1f,\"rtt_ms\":%.2f,\"render_px\":%d,\"encode_px\":%d,\"fps\":%d,"
+                "\"skipped_network\":%d,\"queue_ms\":%.1f,\"rtt_ms\":%.2f,\"render_px\":%d,\"encode_px\":%d,\"encode_rows\":%d,\"fps\":%d,"
                 "\"codec\":\"%s\",\"foveated\":%d,\"gpu\":\"%s\",\"encoder\":\"%s\",\"error\":\"%s\"}\n",
                 streaming() ? 1 : 0, c.presented / secs, c.encoded / secs, c.encoded ? c.enc_ms_sum / c.encoded : 0.0,
                 c.enc_ms_max, c.encoded ? c.bytes / 1024.0 / c.encoded : 0.0,
                 c.bytes * 8.0 * 2 / 1000.0 / secs,   // both eyes, from the left one's
-                target * 2, waited / 2, busy, net, queue_ms, rate_rtt_us_ / 1000.0, s_.eye_size, s_.EncodeSize(), s_.fps,
-                s_.hevc ? "hevc" : "h264", s_.fovea_gaze && s_.Warp().on && fovea_on_ ? 1 : 0, gpu.c_str(), encoder.c_str(),
+                target * 2, waited / 2, busy, net, queue_ms, rate_rtt_us_ / 1000.0, s_.eye_size, EncodeWidth(), EncodeHeight(),
+                half_rate() ? s_.fps / 2 : s_.fps, s_.hevc ? "hevc" : "h264", fovea_.on() ? 1 : 0, gpu.c_str(), encoder.c_str(),
                 error.c_str());
   // Written aside and moved over it, so a reader never gets half a file.
   const std::string dir = stop.substr(0, stop.size() - std::strlen("stream-stopped"));
@@ -548,6 +560,7 @@ void StreamServer::ApplyLive(const std::string& text) {
   // slider, that older value must not go back and move it.
   if (audio_changed && headset_audio_settings_ && NowMs() - menu_audio_ms_ > kMenuAudioQuietMs) SendAudioSettings();
   // Sound source picked in the audio tab: "auto", "off", or output names separated by '|'.
+  bool source_changed = false;
   const std::string src = LiveValue(text, "audioSource");
   if (!src.empty()) {
     const std::string dev = src == "auto" ? "" : src;
@@ -555,31 +568,36 @@ void StreamServer::ApplyLive(const std::string& text) {
       if ((dev == "off") != (s_.audio_device == "off")) config = true;  // the headset starts or stops its player
       s_.audio_device = dev;
       audio_on_ = dev != "off";
-      audio_out_.SetSource(dev);
+      source_changed = true;
       Log("live settings: sound source " + src);
     }
   }
   // Output the headset microphone plays on: "auto" (a virtual audio cable), "off", or a device picked by hand.
   const std::string md = LiveValue(text, "micDevice");
-  if (!md.empty()) {
-    const std::string dev = md == "auto" ? "" : md;
-    if (dev != s_.mic_device) {
-      s_.mic_device = dev;
-      const std::string name = dev == "off" ? "" : dev.empty() ? FindVirtualCable() : dev;
-      if (name != mic_name_) {
-        mic_.Stop();
-        if (mic_name_.empty() != name.empty()) config = true;   // the headset starts or stops sending the microphone
-        mic_name_ = name;
-        if (!mic_name_.empty()) mic_.Start(mic_name_, log_);
-      }
+  const std::string mic_dev = md.empty() ? s_.mic_device : md == "auto" ? "" : md;
+  if (mic_dev != s_.mic_device || source_changed) {   // the microphone leaves an output picked as sound source
+    s_.mic_device = mic_dev;
+    const std::string name = MicDevice(mic_dev, s_.audio_device);
+    if (name != mic_name_) {
+      mic_.Stop();
+      if (mic_name_.empty() != name.empty()) config = true;   // the headset starts or stops sending the microphone
+      mic_name_ = name;
+      audio_out_.SetMicDevice(name);   // before the microphone plays there
+      if (!mic_name_.empty()) mic_.Start(mic_name_, log_);
       Log("live settings: microphone output " + (mic_name_.empty() ? std::string("none") : mic_name_));
     }
   }
+  if (source_changed) audio_out_.SetSource(s_.audio_device);
   // Hand smoothing strength (percent).
   const std::string hsm = LiveValue(text, "handSmoothing");
   if (!hsm.empty() && std::atoi(hsm.c_str()) != hand_smoothing_pct_) {
     hand_smoothing_pct_ = std::clamp(std::atoi(hsm.c_str()), 0, 100);
     Log("live settings: hand smoothing " + std::to_string(hand_smoothing_pct_) + "%");
+  }
+  const std::string cp = LiveValue(text, "controllerPrediction");
+  if (!cp.empty()) {
+    const int ms = std::clamp(std::atoi(cp.c_str()), -kMaxControllerPredictionMs, kMaxControllerPredictionMs);
+    if (controller_prediction_ms_.exchange(ms) != ms) Log("live settings: controller prediction " + std::to_string(ms) + " ms");
   }
   const std::string ab = LiveValue(text, "adaptiveBitrate");
   if (!ab.empty()) {
@@ -596,6 +614,21 @@ void StreamServer::ApplyLive(const std::string& text) {
     frame_sync_ = fs != "0";
     Log(std::string("live settings: frame sync ") + (frame_sync_ ? "on" : "off"));
   }
+  const std::string sw = LiveValue(text, "spaceWarp");
+  if (!sw.empty() && (sw != "0") != space_warp_) {
+    space_warp_ = sw != "0";
+    Log(std::string("live settings: space warp ") + (space_warp_ ? "on" : "off"));
+    if (app_ready_) SendSpaceWarp();
+  }
+  const std::string vb = LiveValue(text, "videoBuffer");
+  if (!vb.empty()) {
+    const uint32_t frames = uint32_t(std::clamp(std::atoi(vb.c_str()), 1, int(nlp::kMaxVideoBuffer)));
+    if (frames != s_.video_buffer) {
+      s_.video_buffer = frames;
+      Log("live settings: video buffer " + std::to_string(frames));
+      config = true;
+    }
+  }
   // The most the stream may use (per eye; the adaptive bitrate starts again from it), applied by the encoders' next frame.
   const int kbps = std::atoi(LiveValue(text, "bitrateKbps").c_str());
   if (kbps > 0 && kbps != s_.bitrate_kbps) {
@@ -611,37 +644,47 @@ void StreamServer::ApplyLive(const std::string& text) {
     Log("live settings: bitrate " + std::to_string(kbps) + " kb/s per eye");
     config = true;   // StreamConfig.bitrate_kbps
   }
-  // Encoded size and edge compression (the presets, the sharp zone): the pipelines are rebuilt between two frames.
-  const std::string es = LiveValue(text, "encodeSize");
-  if (!es.empty()) {
-    const int size = std::max(0, std::atoi(es.c_str())) / 16 * 16;
-    const std::string we = LiveValue(text, "warpEdgePercent");
+  // Encoded size, edge compression and foveated encoder: the pipelines are rebuilt between two frames.
+  {
+    const auto value = [&](const char* key, int was) {
+      const std::string v = LiveValue(text, key);
+      return v.empty() ? was : std::atoi(v.c_str());
+    };
     std::lock_guard<std::mutex> g(gpu_mu_);
-    const int edge = we.empty() ? (resize_pending_ ? pending_warp_edge_pct_ : s_.warp_edge_pct) : std::clamp(std::atoi(we.c_str()), 0, 100);
-    const int cur_size = resize_pending_ ? pending_encode_size_ : s_.encode_size;
-    const int cur_edge = resize_pending_ ? pending_warp_edge_pct_ : s_.warp_edge_pct;
-    if (size != cur_size || edge != cur_edge) {
-      pending_encode_size_ = size;
-      pending_warp_edge_pct_ = edge;
+    Sizes z = sizes_;
+    z.encode = std::max(0, value("encodeSize", z.encode)) / 16 * 16;
+    z.edge_pct = std::clamp(value("warpEdgePercent", z.edge_pct), 0, 100);
+    z.fovea = value("foveaGaze", z.fovea) != 0;
+    z.zone = std::clamp(value("foveaZone", z.zone), 15, 60);
+    z.outside = std::clamp(value("foveaOutside", z.outside), 20, 70);
+    if (!(z == sizes_)) {
+      sizes_ = z;
       resize_pending_ = true;
-      Log("live settings: encoded size " + (size > 0 && size < s_.eye_size ? std::to_string(size) + " px, borders at " + std::to_string(edge) + "%"
-                                                                          : std::string("full")) + " (next frame)");
+      Log("live settings: " + (z.fovea ? "foveated encoder, " + std::to_string(z.zone) + "% of the view sharp, the rest at " + std::to_string(z.outside) + "%"
+                               : z.encode > 0 && z.encode < s_.eye_size ? "encoded size " + std::to_string(z.encode) + " px, borders at " + std::to_string(z.edge_pct) + "%"
+                                                                        : std::string("encoded size full")) + " (next frame)");
     }
-  }
-  const std::string fg = LiveValue(text, "foveaGaze");
-  if (!fg.empty() && (fg != "0") != fovea_on_) {
-    fovea_on_ = fg != "0";
-    const uint32_t tracking = fovea_on_ && s_.Warp().on ? (s_.tracking | nlp::kTrackGaze) : (s_.tracking & ~nlp::kTrackGaze);
-    Log(std::string("live settings: foveated encoding follows the eyes ") + (fovea_on_ ? "on" : "off"));
+    const uint32_t tracking = z.fovea ? (s_.tracking | nlp::kTrackGaze) : (s_.tracking & ~nlp::kTrackGaze);
     if (tracking != s_.tracking) {
       s_.tracking = tracking;
       if (app_ready_ && app_) app_->Send(nlp::kTrackingRequest, &tracking, sizeof tracking);
     }
   }
+  const std::string ring = LiveValue(text, "foveaShow");
+  if (!ring.empty() && (ring != "0") != fovea_show_) {
+    fovea_show_ = ring != "0";
+    Log(std::string("live settings: foveated encoder's disc ") + (fovea_show_ ? "shown" : "hidden"));
+  }
   const std::string sr = LiveValue(text, "handSeparateRing");
   if (!sr.empty() && (sr != "0") != separate_ring_) {
     separate_ring_ = sr != "0";
     Log(std::string("live settings: ring finger apart from the little finger ") + (separate_ring_ ? "on" : "off"));
+  }
+  const std::string fr = LiveValue(text, "controllerFingers");
+  if (!fr.empty() && FingerRangeOf(fr) != finger_range_) {
+    finger_range_ = FingerRangeOf(fr);
+    Log("live settings: fingers on held controllers " + fr);
+    SendFingerRange();
   }
   // Hand tracking switched on or off in NewLink: the headset starts or stops sending the hands.
   const std::string ht = LiveValue(text, "handTracking");
@@ -654,6 +697,16 @@ void StreamServer::ApplyLive(const std::string& text) {
       Log(std::string("live settings: hand tracking ") + (on ? "on" : "off"));
       if (app_ready_ && app_) app_->Send(nlp::kTrackingRequest, &tracking, sizeof tracking);
     }
+  }
+  // The headset's fast and wide motion modes for the hands.
+  for (const auto& [key, flag] : {std::pair<const char*, uint32_t>{"handFastMotion", nlp::kTrackFastMotion},
+                                  std::pair<const char*, uint32_t>{"handWideMotion", nlp::kTrackWideMotion}}) {
+    const std::string v = LiveValue(text, key);
+    const uint32_t tracking = v.empty() ? s_.tracking : v != "0" ? (s_.tracking | flag) : (s_.tracking & ~flag);
+    if (tracking == s_.tracking) continue;
+    s_.tracking = tracking;
+    Log("live settings: " + std::string(key) + " " + v);
+    if (app_ready_ && app_) app_->Send(nlp::kTrackingRequest, &tracking, sizeof tracking);
   }
   // Face tracking mode (0 off, 1 face, 2 eyes, 4 both): the headset starts or stops reading the face, and SendFace
   // passes on the parts asked.
@@ -879,7 +932,12 @@ void StreamServer::SendFace(const uint8_t* d, size_t n) {
     face_report_ns_ = now;
   }
 }
-ControllerInput StreamServer::controller_input(int side) const { std::lock_guard<std::mutex> l(track_mu_); return input_[side & 1]; }
+// Nothing held after half a second without a message: during a network cut the connection only ends seconds later, and a
+// stick pushed when it began kept the player walking until then. Shorter hiccups let go of nothing.
+ControllerInput StreamServer::controller_input(int side) const {
+  std::lock_guard<std::mutex> l(track_mu_);
+  return NowMs() - tracking_ms_ > 500 ? ControllerInput{} : input_[side & 1];
+}
 
 bool StreamServer::hand_mode(int side, TrackedPose* device, HandJointPose* joints) const {
   side &= 1;
@@ -935,6 +993,28 @@ bool StreamServer::hand_mode(int side, TrackedPose* device, HandJointPose* joint
   *device = t;
   return true;
 }
+
+bool StreamServer::controller_fingers(int side, TrackedPose* device, HandJointPose* joints) const {
+  side &= 1;
+  const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                          std::chrono::steady_clock::now().time_since_epoch()).count();
+  {
+    std::lock_guard<std::mutex> l(track_mu_);
+    if (!fingers_received_ns_[side] || now - fingers_received_ns_[side] > 200'000'000) return false;
+    std::memcpy(joints, finger_joints_[side], sizeof finger_joints_[side]);
+  }
+  TrackedPose t;   // the grip itself
+  t.valid = true;
+  GripToTouchPose(t, side, vive_);
+  *device = t;
+  return true;
+}
+
+void StreamServer::SendFingerRange() {
+  const uint32_t range = finger_range_;
+  if ((s_.tracking & nlp::kTrackCapsense) && app_ready_ && app_) app_->Send(nlp::kFingerRange, &range, sizeof range);
+}
+
 void StreamServer::SetRenderFov(int eye, const Fov& f) {
   bool changed;
   {
@@ -949,15 +1029,19 @@ void StreamServer::SetRenderFov(int eye, const Fov& f) {
 
 Fov StreamServer::fov(int eye) const { std::lock_guard<std::mutex> l(track_mu_); return fov_[eye & 1]; }
 void StreamServer::SetDisplayFov(int eye, const Fov& f) { std::lock_guard<std::mutex> l(track_mu_); fov_[eye & 1] = f; }
+nlp::Battery StreamServer::battery() const { std::lock_guard<std::mutex> l(track_mu_); return battery_; }
 float StreamServer::ipd() const { std::lock_guard<std::mutex> l(track_mu_); return ipd_; }
 std::string StreamServer::headset_model() const { std::lock_guard<std::mutex> l(track_mu_); return headset_model_; }
 
 void StreamServer::SendStreamConfig() {
   nlp::StreamConfig c{};
   c.codec = s_.hevc ? nlp::kHevc : nlp::kH264;
-  c.width = c.height = uint32_t(s_.EncodeSize());
+  c.width = uint32_t(EncodeWidth());
+  c.height = uint32_t(EncodeHeight());
   c.output_size = uint32_t(s_.eye_size);
-  const nlp::EdgeWarp w = s_.Warp();
+  c.fovea_low = uint32_t(fovea_.low);
+  c.fovea_inset = uint32_t(fovea_.inset);
+  const nlp::EdgeWarp w = Warp();
   if (w.on) {
     c.warp_center = w.center;
     c.warp_edge = w.edge;
@@ -968,6 +1052,7 @@ void StreamServer::SendStreamConfig() {
   if (PcSharpen()) c.sharpen = 1;
   if (s_.saturation_pct > 0) c.saturation = uint32_t(std::min(300, s_.saturation_pct));
   c.super_resolution = s_.super_resolution;
+  c.video_buffer = s_.video_buffer;
   c.fps = float(s_.fps);
   c.bitrate_kbps = uint32_t(s_.bitrate_kbps);
   {
@@ -983,7 +1068,14 @@ void StreamServer::SendStreamConfig() {
   if (app_ && app_->Send(nlp::kStreamConfig, &c, sizeof c)) {
     need_key_ = true;
     app_ready_ = true;
+    SendSpaceWarp();
+    SendFingerRange();
   }
+}
+
+void StreamServer::SendSpaceWarp() {
+  const uint32_t on = space_warp_ ? 1 : 0;
+  app_->Send(nlp::kSpaceWarp, &on, sizeof on);
 }
 
 void StreamServer::OnAppMessage(uint8_t type, const uint8_t* d, size_t n) {
@@ -1007,21 +1099,32 @@ void StreamServer::OnAppMessage(uint8_t type, const uint8_t* d, size_t n) {
           fov_[e].down = std::tan(i.fov[e][3]) * s_.fov_margin;
         }
         ipd_ = ipd = std::fabs(i.eye_offset[1][0] - i.eye_offset[0][0]);
+        const std::string before = headset_model_;
         headset_model_.assign(i.name, strnlen(i.name, sizeof i.name));   // ro.product.model
+        if (headset_model_ != before) battery_ = {{-1, -1, -1}, {-1, -1, -1}};   // another headset's level
         std::string lower = headset_model_;
         for (char& ch : lower) ch = char(std::tolower(static_cast<unsigned char>(ch)));
         vive_ = lower.find("vive") != std::string::npos;   // "VIVE Focus 3", "VIVE XR Series", "VIVE Focus Vision"
       }
       headset_gen_++;
       if (i.refresh_hz > 20 && i.refresh_hz < 1000) frame_period_ns_ = int64_t(1e9 / i.refresh_hz);
+      headset_round_ = (i.flags & nlp::kInfoRoundWarp) != 0;
+      const bool can = (i.flags & nlp::kInfoFovea) != 0;
+      if (can != headset_fovea_.exchange(can)) {
+        std::lock_guard<std::mutex> g(gpu_mu_);
+        if (sizes_.fovea) {
+          resize_pending_ = true;   // the next frame is sent as this headset can show it
+          if (!can) Log("foveated encoder: left out, the headset's NewLink app is too old for it");
+        }
+      }
       int hs = 0;
       if (i.flags & nlp::kInfoSharpenOnPc) {
         const int chosen = (i.flags >> nlp::kInfoSharpenShift) & 0xFF;
-        hs = chosen ? std::min(100, chosen - 1) : 100;
+        hs = chosen ? std::min(100, chosen - 1) : kSharpenAuto;
       }
       if (hs != headset_sharpen_pct_.exchange(hs) && s_.sharpen_pct <= 0)
         Log(i.flags & nlp::kInfoSharpenOnPc
-                ? "headset enhances the video itself: sharpened " + std::to_string(hs) + "% before encoding"
+                ? "headset enhances the video itself: sharpened " + std::to_string(SharpenPct()) + "% before encoding"
                 : std::string("headset sharpens the video itself: no sharpening before encoding"));
       char b[220];
       std::snprintf(b, sizeof b, "headset app: %.32s, %.0f Hz, recommended %ux%u, IPD %.1f mm, FOV %.3f %.3f %.3f %.3f rad",
@@ -1036,10 +1139,15 @@ void StreamServer::OnAppMessage(uint8_t type, const uint8_t* d, size_t n) {
       pacer_.OnHeadsetFrame();
       nlp::Tracking t;
       std::memcpy(&t, d, sizeof t);
+      // Moved here rather than through DriverPose_t::poseTimeOffset: the same maths as for Library games. SteamVR adds
+      // its own prediction to it. The head stays as sent: the headset reprojects the picture from that pose.
+      if (const int ms = controller_prediction_ms_)
+        for (nlp::ControllerState& c : t.hand) PredictController(c, float(ms) / 1000);
       std::lock_guard<std::mutex> l(track_mu_);
       TrackedPose h;
       h.valid = (t.head_flags & 1) != 0;
       pose_of(t.head, h);
+      tracking_ms_ = NowMs();
       if (t.head_flags & 2) {
         std::memcpy(h.lin_vel, t.head_linear_velocity, 12);
         std::memcpy(h.ang_vel, t.head_angular_velocity, 12);
@@ -1094,7 +1202,8 @@ void StreamServer::OnAppMessage(uint8_t type, const uint8_t* d, size_t n) {
       if (n < sizeof(nlp::Stats)) return;
       nlp::Stats s;
       std::memcpy(&s, d, sizeof s);
-      pacer_.OnStats(s.slack_p05_ms, s.frames_shown, frame_period_ns_);
+      pacer_.OnStats(s.slack_p05_ms, s.frames_shown, frame_period_ns_, s_.video_buffer);
+      budget_.OnDecode(s.decode_ms, FramePacer::Now());
       if (NowMs() - last_app_stats_ms_ >= 10000) {
         last_app_stats_ms_ = NowMs();
         char b[260];
@@ -1104,6 +1213,12 @@ void StreamServer::OnAppMessage(uint8_t type, const uint8_t* d, size_t n) {
                       pacer_.locked() ? ", locked" : "");
         Log(b);
       }
+      break;
+    }
+    case nlp::kBattery: {
+      if (n < sizeof(nlp::Battery)) return;
+      std::lock_guard<std::mutex> l(track_mu_);
+      std::memcpy(&battery_, d, sizeof battery_);
       break;
     }
     case nlp::kKeyFrameRequest:
@@ -1156,9 +1271,10 @@ void StreamServer::OnAppMessage(uint8_t type, const uint8_t* d, size_t n) {
       nlp::Gaze g;
       std::memcpy(&g, d, sizeof g);
       std::lock_guard<std::mutex> l(track_mu_);
-      gaze_[gaze_pos_++ % gaze_.size()] = g;
-      gaze_ms_ = NowMs();
-      if (g.flags & 1) gaze_valid_ms_ = gaze_ms_;
+      if ((g.flags & 1) && g.dir[2] < -0.1f) {   // tracked, ahead of the head
+        gaze_ = g;
+        gaze_ms_ = NowMs();
+      }
       break;
     }
     case nlp::kHands: {
@@ -1189,6 +1305,25 @@ void StreamServer::OnAppMessage(uint8_t type, const uint8_t* d, size_t n) {
           hand_mode_logged_[s] = tracked;
           Log(std::string(s == 0 ? "left" : "right") + (tracked ? " hand tracked: replaces the controller" : " controller back") +
               " (controller pose " + (ctrl_[s].valid ? "valid" : "not valid") + ", " + (input_[s].active ? "active" : "not active") + ")");
+        }
+      }
+      break;
+    }
+    case nlp::kFingers: {
+      if (n < sizeof(nlp::Hands)) return;
+      nlp::Hands h;
+      std::memcpy(&h, d, sizeof h);
+      const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                              std::chrono::steady_clock::now().time_since_epoch()).count();
+      std::lock_guard<std::mutex> l(track_mu_);
+      for (int s = 0; s < 2; s++) {
+        const bool given = (h.flags[s] & 1) != 0;
+        if (given && !fingers_received_ns_[s])
+          Log(std::string(s == 0 ? "left" : "right") + " controller: fingers from its touch sensors");
+        fingers_received_ns_[s] = given ? now : 0;
+        for (int j = 0; given && j < kTrackedHandJoints; j++) {
+          std::memcpy(finger_joints_[s][j].q, h.joints[s][j].pose, sizeof finger_joints_[s][j].q);
+          std::memcpy(finger_joints_[s][j].p, h.joints[s][j].pose + 4, sizeof finger_joints_[s][j].p);
         }
       }
       break;
@@ -1225,17 +1360,18 @@ void StreamServer::Haptic(int side, float amplitude, float duration_s, float fre
 bool StreamServer::EnsureEyePipeline(int e, std::string* err) {
   EyePipe& p = eye_[e];
   if (p.ready) return true;
-  const nlp::EdgeWarp warp = s_.Warp();
-  const int enc = s_.EncodeSize();
+  const nlp::EdgeWarp warp = Warp();
+  const bool drawn = warp.on || fovea_.on();   // into `warped`, from the full-size picture and its mipmaps
+  const int enc = EncodeWidth(), enc_h = EncodeHeight();
   D3D11_TEXTURE2D_DESC cd{};
   cd.Width = cd.Height = UINT(s_.eye_size);
-  cd.MipLevels = warp.on ? 0 : 1;   // 0: the full chain, for the warp's downsampled borders
+  cd.MipLevels = drawn ? 0 : 1;   // 0: the full chain, for what is made smaller
   cd.ArraySize = 1;
   cd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
   cd.SampleDesc.Count = 1;
   cd.Usage = D3D11_USAGE_DEFAULT;
   cd.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
-  cd.MiscFlags = warp.on ? D3D11_RESOURCE_MISC_GENERATE_MIPS : 0;
+  cd.MiscFlags = drawn ? D3D11_RESOURCE_MISC_GENERATE_MIPS : 0;
   p.copy.Reset();
   p.rtv.Reset();
   p.copy_srv.Reset();
@@ -1253,23 +1389,24 @@ bool StreamServer::EnsureEyePipeline(int e, std::string* err) {
     return false;
   }
   {
-    // Sharpened copy of the eye image, same size: with edge compression `sharp`, which the warp reads (mipmaps
-    // included), else `warped`, which the colour converter takes instead. Made even while sharpening is off, so that
+    // Sharpened copy of the eye image, same size: with edge compression or the foveated encoder `sharp`, which their
+    // shaders read (mipmaps included), else `warped`, which the colour converter takes instead. Made even while sharpening is off, so that
     // it can start when the headset asks for it (kInfoSharpenOnPc) or the setting changes, without a new pipeline.
     D3D11_TEXTURE2D_DESC wd = cd;
-    if (!warp.on && enc < s_.eye_size) wd.Width = wd.Height = UINT(enc);   // sharpened once scaled (ScaleSharpen)
-    ComPtr<ID3D11Texture2D>& tex = warp.on ? p.sharp : p.warped;
-    ComPtr<ID3D11RenderTargetView>& rtv = warp.on ? p.sharp_rtv : p.warped_rtv;
+    if (!drawn && enc < s_.eye_size) wd.Width = wd.Height = UINT(enc);   // sharpened once scaled (ScaleSharpen)
+    ComPtr<ID3D11Texture2D>& tex = drawn ? p.sharp : p.warped;
+    ComPtr<ID3D11RenderTargetView>& rtv = drawn ? p.sharp_rtv : p.warped_rtv;
     if ((!sharpen_ps_ && !InitSharpen(err)) || FAILED(device_->CreateTexture2D(&wd, nullptr, &tex)) ||
         FAILED(device_->CreateRenderTargetView(tex.Get(), nullptr, &rtv)) ||
-        (warp.on && FAILED(device_->CreateShaderResourceView(p.sharp.Get(), nullptr, &p.sharp_srv)))) {
+        (drawn && FAILED(device_->CreateShaderResourceView(p.sharp.Get(), nullptr, &p.sharp_srv)))) {
       if (err->empty()) *err = "sharpening textures";
       return false;
     }
   }
-  if (warp.on) {
+  if (drawn) {
     D3D11_TEXTURE2D_DESC wd = cd;
-    wd.Width = wd.Height = UINT(enc);
+    wd.Width = UINT(enc);
+    wd.Height = UINT(enc_h);
     wd.MipLevels = 1;
     wd.MiscFlags = 0;
     if ((!warp_ps_ && !InitWarp(err)) ||
@@ -1285,7 +1422,7 @@ bool StreamServer::EnsureEyePipeline(int e, std::string* err) {
   // size kept about twice the fine detail at 1472 to 1984 px, 1472 px then matched the old 2208 px.
   p.across.Reset(); p.scaled.Reset(); p.scaled_sharp.Reset();
   p.across_rtv.Reset(); p.scaled_rtv.Reset(); p.scaled_sharp_rtv.Reset(); p.across_srv.Reset(); p.scaled_srv.Reset();
-  const bool scaled = !warp.on && enc < s_.eye_size;
+  const bool scaled = !drawn && enc < s_.eye_size;
   if (scaled) {
     D3D11_TEXTURE2D_DESC sd = cd;
     sd.MipLevels = 1;
@@ -1305,12 +1442,12 @@ bool StreamServer::EnsureEyePipeline(int e, std::string* err) {
       return false;
     }
   }
-  // The colour converter gets the picture at EncodeSize(): warped, scaled by us, or as rendered.
-  const int conv_in = warp.on || scaled ? enc : s_.eye_size;
+  // The colour converter gets the picture as it is encoded: drawn or scaled by us, or as rendered.
   const bool ten_bit = s_.hevc && s_.ten_bit;
-  if (!p.conv.Init(device_.Get(), ctx_.Get(), conv_in, conv_in, cd.Format, enc, enc, err, ten_bit)) return false;
+  if (!p.conv.Init(device_.Get(), ctx_.Get(), enc, enc_h, cd.Format, enc, enc_h, err, ten_bit)) return false;
   EncoderConfig ec;
-  ec.width = ec.height = enc;
+  ec.width = enc;
+  ec.height = enc_h;
   ec.fps = s_.fps;
   ec.bitrate_kbps = s_.bitrate_kbps;
   ec.hevc = s_.hevc;
@@ -1327,8 +1464,10 @@ bool StreamServer::EnsureEyePipeline(int e, std::string* err) {
   p.calib.Reset(s_.fps);
   p.calib_logged = 1.0f;
   if (e == 0)
-    Log("encoder: " + p.enc->name() + (ten_bit ? ", 10-bit" : "") + (ZoneQp(*p.enc) ? ", QP map " + std::to_string(s_.zone_qp) + " in the sharp zone, " + std::to_string(s_.edge_qp) + " at the borders" : "") + ", " + std::to_string(enc) + " px per eye (rendered " + std::to_string(s_.eye_size) +
-        (warp.on ? ", edges compressed, centre " + std::to_string(int(warp.center * 100 + 0.5f)) + "% of the picture at " +
+    Log("encoder: " + p.enc->name() + (ten_bit ? ", 10-bit" : "") + (ZoneQp(*p.enc) && !fovea_.on() ? ", QP map " + std::to_string(s_.zone_qp) + " in the sharp zone, " + std::to_string(s_.edge_qp) + " at the borders" : "") + ", " + std::to_string(enc) + " x " + std::to_string(enc_h) + " px per eye (rendered " + std::to_string(s_.eye_size) +
+        (fovea_.on() ? ", foveated: a disc " + std::to_string(int(fovea_.Radius() * 200 / fovea_.full + 0.5f)) + "% wide at full resolution, the rest at " +
+                           std::to_string(fovea_.low) + " px"
+         : warp.on ? ", edges compressed, centre " + std::to_string(int(warp.center * 100 + 0.5f)) + "% of the picture at " +
                        std::to_string(int(warp.k * 100 + 0.5f)) + "% density"
          : enc < s_.eye_size ? ", scaled with Lanczos-3, upscaled by the headset" : "") + "), " + std::to_string(s_.bitrate_kbps) + " kb/s per eye" +
         (PcSharpen() ? ", sharpened " + std::to_string(SharpenPct()) + "% before encoding" : ""));
@@ -1361,7 +1500,7 @@ static const char kComposeHlsl[] =
 // inverse mapping puts it. Trilinear sampling from the mip chain keeps the compressed borders from aliasing.
 static const char kWarpHlsl[] =
     "cbuffer W : register(b0) { float h; float a; float k; float q; float r; float e; float2 pad; };\n"
-    "cbuffer F : register(b1) { float2 fc; float2 fpad; };\n"
+    "cbuffer F : register(b1) { float2 fc; float oval; float fpad; };\n"
     "Texture2D t : register(t0);\n"
     "SamplerState s : register(s0);\n"
     "struct V { float4 pos : SV_Position; float2 uv : TEXCOORD0; };\n"
@@ -1383,7 +1522,33 @@ static const char kWarpHlsl[] =
     "  if (g > kh) { float g2 = g - kh; d = h + 2 * g2 / (k + sqrt(max(k * k + 4 * qs * g2, 0))); }\n"
     "  return c + sg * d;\n"
     "}\n"
-    "float4 ps(V i) : SV_Target { return float4(t.Sample(s, float2(unwarp(i.uv.x, fc.x), unwarp(i.uv.y, fc.y))).rgb, 1); }\n";
+    "float4 ps(V i) : SV_Target {\n"
+    "  float2 at, d = i.uv - fc;\n"
+    "  if (oval <= 0.5) return float4(t.Sample(s, float2(unwarp(i.uv.x, fc.x), unwarp(i.uv.y, fc.y))).rgb, 1);\n"
+    "  at = fc + d * OvalScale(d.x, d.y, fc.x, fc.y, h, k, e, r, true);\n"
+    // The zone is copied pixel for pixel; past it both ends interpolate, which took a third of the finest detail at once
+    // and showed as a circle. So once the pixels no longer line up, the difference with the neighbours counts double and
+    // a sharper mip is read: 0.93 of the detail is left there instead of 0.55, falling slowly from then on.
+    "  float2 size;\n"
+    "  t.GetDimensions(size.x, size.y);\n"
+    "  float lift = smoothstep(0, 0.2, length((at - fc - d * r) * size));\n"
+    "  float2 x = ddx(at), y = ddy(at);\n"
+    "  float3 c = t.SampleBias(s, at, -0.5).rgb;\n"
+    "  float3 near = t.SampleBias(s, at - x, -0.5).rgb + t.SampleBias(s, at + x, -0.5).rgb + t.SampleBias(s, at - y, -0.5).rgb + t.SampleBias(s, at + y, -0.5).rgb;\n"
+    "  return float4(saturate(c + lift * (c - near / 4)), 1);\n"
+    "}\n";
+
+// The foveated encoder's picture (fovea.h): the view made small on the left, its last column and row repeated around it,
+// and the inset copied pixel for pixel. The small one is read from the mip chain, half a level sharper than its size asks.
+static const char kFoveaHlsl[] = R"(
+cbuffer F : register(b0) { float low; float inset; float left; float lod; int2 at; int2 pad; };
+Texture2D t : register(t0);
+SamplerState s : register(s0);
+float4 ps(float4 pos : SV_Position) : SV_Target {
+  if (pos.x > left) return pos.y < inset ? float4(t.Load(int3(int2(pos.xy) - int2(left, 0) + at, 0)).rgb, 1) : float4(0, 0, 0, 1);
+  return float4(t.SampleLevel(s, min(pos.xy, low - 0.5) / low, lod).rgb, 1);
+}
+)";
 
 // Sharpening before encoding, on the brightness of the encoded (sRGB) values: an unsharp mask (the pixel minus a 3 x 3
 // Gaussian blur, times w) whose change goes to the three channels alike, so colours keep their hue. Fine texture and
@@ -1398,7 +1563,7 @@ static const char kWarpHlsl[] =
 // about 3/4 of the uniform picture's detail even in its sharp centre).
 constexpr float kSharpenOvershoot = 0.15f;
 static const char kSharpenHlsl[] = R"(
-cbuffer S : register(b0) { float w; float2 c; float h; float over; float3 pad; };
+cbuffer S : register(b0) { float w; float2 c; float h; float over; float oval; float2 pad; };
 Texture2D t : register(t0);
 static const float3 kY = float3(0.299, 0.587, 0.114);
 float3 at(int2 p) { uint W, H; t.GetDimensions(W, H); return t.Load(int3(clamp(p, int2(0, 0), int2(W - 1, H - 1)), 0)).rgb; }
@@ -1406,8 +1571,9 @@ float4 ps(float4 pos : SV_Position) : SV_Target {
   int2 p = int2(pos.xy);
   uint W, H;
   t.GetDimensions(W, H);
-  float2 z = abs(pos.xy / float2(W, H) - c) - h;
-  float fade = 1 - smoothstep(0, 0.05, max(z.x, z.y));
+  float2 z = abs(pos.xy / float2(W, H) - c);
+  // The round shape's density falls slowly, and so does the sharpening: ending it over 0.05 drew the zone's outline.
+  float fade = oval > 0.5 ? 1 - smoothstep(0, 0.35, length(z) - h) : 1 - smoothstep(0, 0.05, max(z.x, z.y) - h);
   float3 col = at(p);
   float yc = dot(col, kY), blur = 4 * yc, mn = yc, mx = yc;
   for (int j = -1; j <= 1; j++)
@@ -1447,9 +1613,10 @@ bool StreamServer::InitSharpen(std::string* err) {
 
 // Call with gpu_mu_ held.
 void StreamServer::DrawSharpen(ID3D11ShaderResourceView* src, ID3D11RenderTargetView* dst, int w, int h, float cx,
-                               float cy, float overshoot) {
-  const nlp::EdgeWarp warp = s_.Warp();
-  const float c[8] = {1.7f * std::min(100, SharpenPct()) / 100.0f, cx, cy, warp.on ? warp.h : 2.0f, overshoot, 0, 0, 0};
+                               float cy, float overshoot, bool round) {
+  const nlp::EdgeWarp warp = Warp();
+  const float zone = fovea_.on() ? fovea_.Radius() / fovea_.full : warp.on ? warp.h : 2.0f;
+  const float c[8] = {1.7f * std::min(100, SharpenPct()) / 100.0f, cx, cy, zone, overshoot, round ? 1.0f : 0.0f, 0, 0};
   ctx_->UpdateSubresource(sharpen_cb_.Get(), 0, nullptr, c, 0, 0);
   DrawPass(sharpen_ps_.Get(), sharpen_cb_.Get(), src, dst, w, h);
 }
@@ -1539,14 +1706,15 @@ void StreamServer::ScaleSharpen(EyePipe& p) {
 
 bool StreamServer::InitWarp(std::string* err) {
   ComPtr<ID3DBlob> vsb, psb, eb;
-  if (FAILED(D3DCompile(kWarpHlsl, sizeof(kWarpHlsl) - 1, "warp", nullptr, nullptr, "vs", "vs_5_0", 0, 0, &vsb, &eb)) ||
-      FAILED(D3DCompile(kWarpHlsl, sizeof(kWarpHlsl) - 1, "warp", nullptr, nullptr, "ps", "ps_5_0", 0, 0, &psb, &eb))) {
+  const std::string src = std::string(nlp::oval::kSource) + kWarpHlsl;
+  if (FAILED(D3DCompile(src.data(), src.size(), "warp", nullptr, nullptr, "vs", "vs_5_0", 0, 0, &vsb, &eb)) ||
+      FAILED(D3DCompile(src.data(), src.size(), "warp", nullptr, nullptr, "ps", "ps_5_0", 0, 0, &psb, &eb))) {
     *err = eb ? std::string(static_cast<const char*>(eb->GetBufferPointer()), eb->GetBufferSize()) : "D3DCompile(warp) failed";
     return false;
   }
   device_->CreateVertexShader(vsb->GetBufferPointer(), vsb->GetBufferSize(), nullptr, &warp_vs_);
   device_->CreatePixelShader(psb->GetBufferPointer(), psb->GetBufferSize(), nullptr, &warp_ps_);
-  const nlp::EdgeWarp w = s_.Warp();
+  const nlp::EdgeWarp w = Warp();
   const float c[8] = {w.h, w.a, w.k, w.q, w.r, w.edge, 0, 0};
   D3D11_BUFFER_DESC bd{};
   bd.ByteWidth = sizeof c;
@@ -1561,12 +1729,31 @@ bool StreamServer::InitWarp(std::string* err) {
   const float mid[4] = {0.5f, 0.5f, 0, 0};
   D3D11_SUBRESOURCE_DATA fsd{mid, 0, 0};
   device_->CreateBuffer(&fd, &fsd, &fovea_cb_);
-  if (!warp_vs_ || !warp_ps_ || !warp_cb_ || !fovea_cb_) { *err = "warp shaders"; return false; }
+  ComPtr<ID3DBlob> fb, feb;
+  if (FAILED(D3DCompile(kFoveaHlsl, sizeof(kFoveaHlsl) - 1, "fovea", nullptr, nullptr, "ps", "ps_5_0", 0, 0, &fb, &feb))) {
+    *err = feb ? std::string(static_cast<const char*>(feb->GetBufferPointer()), feb->GetBufferSize()) : "D3DCompile(fovea) failed";
+    return false;
+  }
+  device_->CreatePixelShader(fb->GetBufferPointer(), fb->GetBufferSize(), nullptr, &fovea_ps_);
+  if (!warp_vs_ || !warp_ps_ || !warp_cb_ || !fovea_cb_ || !fovea_ps_) { *err = "warp shaders"; return false; }
   return true;
 }
 
 // Call with gpu_mu_ held.
-void StreamServer::DrawWarp(EyePipe& p, float cx, float cy) {
+void StreamServer::DrawFovea(EyePipe& p, const int at[2]) {
+  ID3D11ShaderResourceView* src = PcSharpen() ? p.sharp_srv.Get() : p.copy_srv.Get();   // sharpened first, if so
+  ctx_->GenerateMips(src);
+  struct { float low, inset, left, lod; int at[2], pad[2]; } c{
+      float(fovea_.low), float(fovea_.inset), float(fovea_.low + nlp::Fovea::kGap),
+      std::max(0.0f, std::log2(float(fovea_.full) / float(fovea_.low)) - 0.5f), {at[0], at[1]}, {}};
+  static_assert(sizeof c == 32, "warp_cb_ holds 32 bytes");
+  ctx_->UpdateSubresource(warp_cb_.Get(), 0, nullptr, &c, 0, 0);
+  ctx_->PSSetSamplers(0, 1, sampler_.GetAddressOf());
+  DrawPass(fovea_ps_.Get(), warp_cb_.Get(), src, p.warped_rtv.Get(), fovea_.width(), fovea_.height());
+}
+
+// Call with gpu_mu_ held.
+void StreamServer::DrawWarp(EyePipe& p, float cx, float cy, bool round) {
   ID3D11ShaderResourceView* src = PcSharpen() ? p.sharp_srv.Get() : p.copy_srv.Get();   // sharpened first, if so
   ctx_->GenerateMips(src);
   D3D11_TEXTURE2D_DESC d;
@@ -1582,8 +1769,9 @@ void StreamServer::DrawWarp(EyePipe& p, float cx, float cy) {
   ctx_->VSSetShader(warp_vs_.Get(), nullptr, 0);
   ctx_->PSSetShader(warp_ps_.Get(), nullptr, 0);
   // The centre zone, exactly as the headset will read it from the video header, both aligned on whole pixels.
-  const nlp::EdgeWarp w = s_.Warp();
-  const float fc[4] = {w.Align(cx, s_.eye_size), w.Align(cy, s_.eye_size), 0, 0};
+  const nlp::EdgeWarp w = Warp();
+  const float fc[4] = {round ? nlp::oval::Align(cx, w.k, w.r, s_.eye_size) : w.Align(cx, s_.eye_size),
+                       round ? nlp::oval::Align(cy, w.k, w.r, s_.eye_size) : w.Align(cy, s_.eye_size), round ? 1.0f : 0.0f, 0};
   ctx_->UpdateSubresource(fovea_cb_.Get(), 0, nullptr, fc, 0, 0);
   const float wc[8] = {w.h, w.a, w.k, w.q, w.r, w.edge, 0, 0};
   ctx_->UpdateSubresource(warp_cb_.Get(), 0, nullptr, wc, 0, 0);
@@ -1722,6 +1910,7 @@ void StreamServer::MaybeSnapshot() {
 
 bool StreamServer::SubmitFrame(const FrameLayer* layers, int count, const TrackedPose& render_pose) {
   if (!streaming() || !device_ || count <= 0) return false;
+  const auto present_start = std::chrono::steady_clock::now();
   {
     std::lock_guard<std::mutex> ll(live_mu_);
     live_.presented++;
@@ -1783,6 +1972,7 @@ bool StreamServer::SubmitFrame(const FrameLayer* layers, int count, const Tracke
   }
   if (resize_pending_) ApplyPendingResize();
   std::string err;
+  uint64_t drawn = 0;
   {
     std::lock_guard<std::mutex> g(gpu_mu_);
     if (!vs_ && !InitCompositor(&err)) { Log("compositor: " + err); return false; }
@@ -1830,21 +2020,22 @@ bool StreamServer::SubmitFrame(const FrameLayer* layers, int count, const Tracke
     ID3D11ShaderResourceView* none = nullptr;
     ctx_->PSSetShaderResources(0, 1, &none);
     ctx_->OMSetRenderTargets(0, nullptr, nullptr);
+    drawn = SignalGpu();
     ctx_->Flush();
     MaybeSnapshot();
   }
+  budget_.OnPicture(FramePacer::Now(), s_.fps);
   bool key = need_key_.exchange(false);
   uint32_t idx = frame_index_++;
   uint8_t fovea_xy[2][2] = {{128, 128}, {128, 128}};
-  bool fovea = false;
-  if (s_.Warp().on) FoveaFor(match, fovea_xy, &fovea);
+  PlaceZones(fovea_xy);
   for (int e = 0; e < 2; e++) {
     EyePipe& p = eye_[e];
     std::lock_guard<std::mutex> l(p.mu);
-    p.fovea = fovea;
     p.fovea_xy[0] = fovea_xy[e][0];
     p.fovea_xy[1] = fovea_xy[e][1];
     p.frame = idx;
+    p.drawn = drawn;
     p.pose = match;
     p.key = key;
     p.has_job = true;
@@ -1852,19 +2043,25 @@ bool StreamServer::SubmitFrame(const FrameLayer* layers, int count, const Tracke
     if (p.encoding) { queued_frames_++; live_waited_++; }   // counted per eye
     p.cv.notify_all();
   }
+  const int held_us = int(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - present_start).count());
+  present_us_ += held_us;
+  if (held_us > present_max_us_) present_max_us_ = held_us;
   return true;
 }
 
 void StreamServer::ApplyPendingResize() {
+  // Jobs only come from SubmitFrame (this thread): once both encoders are idle, none starts until the rebuild is done.
+  // An encoder that cannot keep up is never idle between two frames, so it is waited for (without gpu_mu_, which it needs).
+  const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
+  for (auto& p : eye_) {
+    std::unique_lock<std::mutex> l(p.mu);
+    if (!p.cv.wait_until(l, until, [&] { return !p.encoding && !p.has_job; })) return;   // the next frame tries again
+  }
   {
     std::lock_guard<std::mutex> g(gpu_mu_);
-    // Jobs only come from SubmitFrame (this thread): once both encoders are idle, none starts until the rebuild is done.
-    for (auto& p : eye_) {
-      std::lock_guard<std::mutex> l(p.mu);
-      if (p.encoding || p.has_job) return;   // the next frame tries again
-    }
-    s_.encode_size = pending_encode_size_;
-    s_.warp_edge_pct = pending_warp_edge_pct_;
+    s_.encode_size = sizes_.encode;
+    s_.warp_edge_pct = sizes_.edge_pct;
+    fovea_ = sizes_.fovea && headset_fovea_ ? nlp::Fovea::Make(s_.eye_size, sizes_.zone, sizes_.outside) : nlp::Fovea{};
     for (auto& p : eye_) {
       p.enc.reset();      // its hardware session is freed before the new one opens (EnsureEyePipeline)
       p.ready = false;
@@ -1872,13 +2069,7 @@ void StreamServer::ApplyPendingResize() {
     pipeline_retry_ms_ = 0;
     resize_pending_ = false;
   }
-  // The eyes are followed for the sharp zone only while the picture is compressed.
-  const uint32_t tracking = fovea_on_ && s_.Warp().on ? (s_.tracking | nlp::kTrackGaze) : (s_.tracking & ~nlp::kTrackGaze);
-  if (tracking != s_.tracking) {
-    s_.tracking = tracking;
-    if (app_ready_ && app_) app_->Send(nlp::kTrackingRequest, &tracking, sizeof tracking);
-  }
-  Log("live settings: eye pipelines rebuilt at " + std::to_string(s_.EncodeSize()) + " px per eye");
+  Log("eye pipelines rebuilt at " + std::to_string(EncodeWidth()) + " x " + std::to_string(EncodeHeight()) + " px per eye");
   if (app_ready_) SendStreamConfig();
 }
 
@@ -1888,8 +2079,9 @@ void StreamServer::EncoderThread(int e) {
   std::vector<uint8_t> out;
   while (running_) {
     uint32_t frame;
+    uint64_t drawn, ready = 0;
     TrackedPose pose;
-    bool key, fovea;
+    bool key;
     uint8_t fovea_xy[2];
     {
       std::unique_lock<std::mutex> l(p.mu);
@@ -1897,16 +2089,17 @@ void StreamServer::EncoderThread(int e) {
       if (!running_) break;
       p.has_job = false;
       p.encoding = true;
-      fovea = p.fovea;
       fovea_xy[0] = p.fovea_xy[0];
       fovea_xy[1] = p.fovea_xy[1];
       frame = p.frame;
+      drawn = p.drawn;
       pose = p.pose;
       key = p.key;
     }
     // What NewLink wants (the adaptive bitrate, or the bitrate set), divided by what the encoder is known to overshoot.
     const int want_kbps = rate_kbps_ > 0 ? rate_kbps_.load() : s_.bitrate_kbps;
-    const int give_kbps = p.calib.EncoderKbps(want_kbps);
+    const float share = budget_.share(want_kbps);
+    const int give_kbps = p.calib.EncoderKbps(int(want_kbps * share));
     if (give_kbps != p.enc_kbps) {
       if (!p.enc->SetBitrate(give_kbps) && !bitrate_refused_.exchange(true))
         Log("encoder: " + p.enc->name() + " refused a bitrate change while encoding (adaptive bitrate and calibration have no effect)");
@@ -1914,16 +2107,41 @@ void StreamServer::EncoderThread(int e) {
     }
     auto t0 = std::chrono::steady_clock::now();
     ID3D11Texture2D* nv12 = nullptr;
+    const nlp::EdgeWarp warp = Warp();
+    const bool round = warp.on && headset_round_;   // the shape of this frame's edge compression, told in its header
+    const float mid[2] = {nlp::FoveaCoord(fovea_xy[0]), nlp::FoveaCoord(fovea_xy[1])};   // and its middle
+    // The sharp zone in the encoded picture: the warp's 1:1 centre (as DrawWarp places it), else the middle.
+    float zone[4] = {0.3f, 0.3f, 0.7f, 0.7f};
+    if (warp.on) {
+      const float half = warp.h * warp.k / warp.r;
+      for (int a = 0; a < 2; a++) {
+        const float c = warp.Align(mid[a], s_.eye_size);
+        zone[a] = round ? mid[a] - half : warp.Forward(c - warp.h, c);   // round: the centre stays where it is
+        zone[a + 2] = round ? mid[a] + half : warp.Forward(c + warp.h, c);
+      }
+    }
     {
       std::lock_guard<std::mutex> g(gpu_mu_);
-      if (s_.Warp().on) {
+      if (fovea_.on()) {
+        const int at[2] = {fovea_.Origin(fovea_xy[0]), fovea_.Origin(fovea_xy[1])};
+        if (PcSharpen())
+          DrawSharpen(p.copy_srv.Get(), p.sharp_rtv.Get(), s_.eye_size, s_.eye_size, (at[0] + fovea_.inset / 2.0f) / fovea_.full,
+                      (at[1] + fovea_.inset / 2.0f) / fovea_.full, kSharpenOvershoot, true);
+        DrawFovea(p, at);
+        ComPtr<ID3D11DeviceContext1> c1;
+        if (fovea_show_ && SUCCEEDED(ctx_.As(&c1))) {   // painted on the very picture the encoder gets
+          D3D11_RECT dots[kRingDots];
+          RingDots(fovea_.low + nlp::Fovea::kGap + fovea_.inset / 2, fovea_.inset / 2, fovea_.Radius(), std::max(2, s_.eye_size / 500), dots);
+          const float green[4] = {0, 1, 0, 1};
+          c1->ClearView(p.warped_rtv.Get(), green, dots, kRingDots);
+        }
+        nv12 = p.conv.Convert(p.warped.Get());
+      } else if (warp.on) {
         // Edge compression: sharpened at full size (into `sharp`), then squeezed.
         if (PcSharpen()) {
-          const float fx = fovea ? nlp::FoveaCoord(fovea_xy[0]) : 0.5f, fy = fovea ? nlp::FoveaCoord(fovea_xy[1]) : 0.5f;
-          DrawSharpen(p.copy_srv.Get(), p.sharp_rtv.Get(), s_.eye_size, s_.eye_size, fx, fy, kSharpenOvershoot);
+          DrawSharpen(p.copy_srv.Get(), p.sharp_rtv.Get(), s_.eye_size, s_.eye_size, mid[0], mid[1], kSharpenOvershoot, round);
         }
-        if (fovea) DrawWarp(p, nlp::FoveaCoord(fovea_xy[0]), nlp::FoveaCoord(fovea_xy[1]));
-        else DrawWarp(p, 0.5f, 0.5f);
+        DrawWarp(p, mid[0], mid[1], round);
         nv12 = p.conv.Convert(p.warped.Get());
       } else if (p.scaled) {
         ScaleSharpen(p);
@@ -1934,6 +2152,7 @@ void StreamServer::EncoderThread(int e) {
       } else {
         nv12 = p.conv.Convert(p.copy.Get());
       }
+      if (e == 0 && drawn) ready = SignalGpu();
     }
     {
       // The eye image is read (the GPU runs the commands in order): SubmitFrame may draw the next frame into it.
@@ -1941,20 +2160,30 @@ void StreamServer::EncoderThread(int e) {
       p.copy_free = true;
     }
     p.cv.notify_all();
-    if (ZoneQp(*p.enc)) {
-      // The sharp zone in the encoded picture: the warp's 1:1 centre where the eyes look (as DrawWarp places it), else
-      // the middle of the picture.
-      const nlp::EdgeWarp w = s_.Warp();
-      if (w.on) {
-        const float cx = w.Align(fovea ? nlp::FoveaCoord(fovea_xy[0]) : 0.5f, s_.eye_size);
-        const float cy = w.Align(fovea ? nlp::FoveaCoord(fovea_xy[1]) : 0.5f, s_.eye_size);
-        p.enc->SetZone(w.Forward(cx - w.h, cx), w.Forward(cy - w.h, cy), w.Forward(cx + w.h, cx), w.Forward(cy + w.h, cy));
-      } else {
-        p.enc->SetZone(0.3f, 0.3f, 0.7f, 0.7f);
-      }
+    if (fovea_.on()) p.enc->SetZone(0, 0, 0, 0, 0, 0);   // the same quality everywhere: the resolution makes the difference
+    else if (ZoneQp(*p.enc)) p.enc->SetZone(zone[0], zone[1], zone[2], zone[3], s_.zone_qp, s_.edge_qp);
+    std::chrono::steady_clock::time_point split[3];
+    bool timed = false;
+    if (ready) {
+      // Without an event, the call returns once the GPU has reached the value (or was reset).
+      p.enc->on_queued = [&] {
+        split[0] = std::chrono::steady_clock::now();
+        fence_->SetEventOnCompletion(drawn, nullptr);
+        split[1] = std::chrono::steady_clock::now();
+        fence_->SetEventOnCompletion(ready, nullptr);
+        split[2] = std::chrono::steady_clock::now();
+        timed = true;
+      };
     }
     bool ok = nv12 && p.enc->Encode(nv12, int64_t(frame) * 10'000'000 / s_.fps, key, out);
-    double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    p.enc->on_queued = nullptr;
+    const auto t1 = std::chrono::steady_clock::now();
+    double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    if (ok && timed) {
+      const std::chrono::steady_clock::time_point at[5] = {t0, split[0], split[1], split[2], t1};
+      for (int i = 0; i < 4; i++) split_ms_[i] += std::chrono::duration<double, std::milli>(at[i + 1] - at[i]).count();
+      split_n_++;
+    }
     if (ok) SampleRate();
     if (ok && p.calib.Add(out.size(), p.enc_kbps, key, s_.fps) &&
         std::fabs(p.calib.gain() - p.calib_logged) > 0.1f * p.calib_logged) {
@@ -1970,8 +2199,8 @@ void StreamServer::EncoderThread(int e) {
     if (ok) {
       nlp::VideoHeader vh{};
       vh.eye = uint8_t(e);
-      vh.flags = uint8_t((key ? 1 : 0) | (fovea ? nlp::kVideoFovea : 0));
-      if (fovea) vh.reserved = uint16_t(fovea_xy[0] | (fovea_xy[1] << 8));
+      vh.flags = uint8_t((key ? 1 : 0) | (warp.on || fovea_.on() ? nlp::kVideoFovea : 0) | (round ? nlp::kVideoRound : 0));
+      if (warp.on || fovea_.on()) vh.reserved = uint16_t(fovea_xy[0] | (fovea_xy[1] << 8));
       vh.frame = frame;
       vh.pose[0] = pose.q[0]; vh.pose[1] = pose.q[1]; vh.pose[2] = pose.q[2]; vh.pose[3] = pose.q[3];
       vh.pose[4] = pose.p[0]; vh.pose[5] = pose.p[1]; vh.pose[6] = pose.p[2];
@@ -2009,23 +2238,28 @@ void StreamServer::EncoderThread(int e) {
         const size_t filler = p.enc->TakeDroppedBytes();
         if (filler > 0)
           std::snprintf(filler_note, sizeof filler_note, ", %.1f Mb/s of filler dropped", filler * 8.0 / 1e6 / ((NowMs() - last_stats_ms_) / 1000.0));
-        char b[460];
-        std::snprintf(b, sizeof b, "video: %d frames in 10 s, encode %.1f ms per eye, %.1f Mb/s per eye%s, %d waited for the encoder, %d left out (encoder busy), "
-                      "%d left out (network); bitrate %d kb/s per eye%s%s, queue %.0f ms, RTT %.1f ms (min %.1f)",
-                      enc_n_, enc_sum_ / enc_n_, bytes_ * 8.0 / 1e6 / ((NowMs() - last_stats_ms_) / 1000.0), filler_note,
-                      queued_frames_.exchange(0) / 2, busy_skips_.exchange(0), rate_skips_.exchange(0), want_kbps, adaptive ? " (adaptive)" : "", calib_note,
+        char split_note[160] = "";
+        if (split_n_)
+          std::snprintf(split_note, sizeof split_note, " (%.1f handing over, %.1f waiting for the game on the GPU, %.1f NewLink's GPU passes, %.1f encoder)",
+                        split_ms_[0] / split_n_, split_ms_[1] / split_n_, split_ms_[2] / split_n_, split_ms_[3] / split_n_);
+        char share_note[48] = "";
+        if (share > 1.0f) std::snprintf(share_note, sizeof share_note, ", %.2fx per picture (slow game)", share);
+        char b[700];
+        std::snprintf(b, sizeof b, "video: %d frames in 10 s, encode %.1f ms per eye%s, SteamVR held %.1f ms a frame (max %.1f), %.1f Mb/s per eye%s, %d waited for the encoder, %d left out (encoder busy), "
+                      "%d left out (network); bitrate %d kb/s per eye%s%s%s, queue %.0f ms, RTT %.1f ms (min %.1f)",
+                      enc_n_, enc_sum_ / enc_n_, split_note, present_us_.exchange(0) / 1000.0 / enc_n_, present_max_us_.exchange(0) / 1000.0, bytes_ * 8.0 / 1e6 / ((NowMs() - last_stats_ms_) / 1000.0), filler_note,
+                      queued_frames_.exchange(0) / 2, busy_skips_.exchange(0), rate_skips_.exchange(0), want_kbps, adaptive ? " (adaptive)" : "", calib_note, share_note,
                       queue_ms, rate_rtt_us_ / 1000.0, rate_min_rtt_us_ / 1000.0);
         Log(b);
         std::string fovea_line;
         {
           std::lock_guard<std::mutex> tl(track_mu_);
-          if (s_.Warp().on && fovea_on_ && NowMs() - gaze_ms_ < 500) {
+          if (fovea_.on()) {
             char f[160];
-            std::snprintf(f, sizeof f, "foveated encoding: the centre zone follows the eyes, %d moves in 10 s, left eye's at %.2f %.2f%s",
-                          fovea_moves_, fovea_[0][0], fovea_[0][1], NowMs() - gaze_valid_ms_ > 500 ? " (eyes not tracked)" : "");
+            if (NowMs() - gaze_ms_ > 500) std::snprintf(f, sizeof f, "foveated encoder: waiting for the headset's eye tracking, disc straight ahead");
+            else std::snprintf(f, sizeof f, "foveated encoder: the left eye's disc at %.2f %.2f", fovea_at_[0][0], fovea_at_[0][1]);
             fovea_line = f;
           }
-          fovea_moves_ = 0;
         }
         if (!fovea_line.empty()) Log(fovea_line);
       }
@@ -2033,88 +2267,39 @@ void StreamServer::EncoderThread(int e) {
       enc_sum_ = 0;
       enc_n_ = 0;
       bytes_ = 0;
+      for (double& s : split_ms_) s = 0;
+      split_n_ = 0;
     }
     // Last: ApplyPendingResize frees p.enc once the encoder is idle, and the statistics above read it.
     std::lock_guard<std::mutex> l(p.mu);
     p.encoding = false;
+    p.cv.notify_all();
   }
 }
 
-// Foveated encoding: where the centre zone of each eye's picture goes for a frame rendered at `render`. The eyes'
-// direction at that pose's time (or the latest) is projected into each eye's picture with the projection SteamVR
-// renders with. The zone stays where it is while the eyes look around inside it (they never hold still, and a moving
-// zone warps the whole picture, which costs bits), and jumps when they look elsewhere; it waits half a second before
-// going back to the middle when the eyes are lost (a blink), and goes there when the headset sends no gaze at all,
-// as headsets without eye tracking do.
-void StreamServer::FoveaFor(const TrackedPose& render, uint8_t out[2][2], bool* moved) {
-  const nlp::EdgeWarp w = s_.Warp();
-  // The zone follows the eyes smoothly: it glides towards the smoothed gaze (time constant kGlideMs) and holds still
-  // while the gaze stays within kDead of where it is going, so that the eye tracker's tremor does not move it. Moving
-  // only once the gaze had left the zone made it jump 15 % of the picture or more at once, which looked like the view
-  // being cropped and resized; following every jitter (2 % of the picture) made the whole view swim.
-  constexpr float kDead = 0.03f;
-  constexpr float kGlideMs = 50;
+// Where the middle of each eye's sharp zone goes, in 1/255 of the view: straight ahead for edge compression, where the
+// eyes look for the foveated encoder. Straight ahead is not the middle of the picture on Quest and VIVE, whose lenses see
+// further outwards than inwards. The gaze is the latest one received, not the one of the frame's own pose: the frame is
+// seen later still. It is held for half a second when the eyes are lost (a blink).
+void StreamServer::PlaceZones(uint8_t out[2][2]) {
+  constexpr float kStill = 0.02f;   // the eye tracker's tremor: the disc is much wider, moving it only costs bits
+  const nlp::EdgeWarp w = Warp();
   std::lock_guard<std::mutex> l(track_mu_);
-  const int64_t now = NowMs();
-  *moved = false;
-  if (!fovea_on_ || now - gaze_ms_ > 500) {   // off, or no gaze messages (no eye tracking, older headset app)
-    for (int e = 0; e < 2; e++) fovea_[e][0] = fovea_[e][1] = fovea_goal_[e][0] = fovea_goal_[e][1] = 0.5f;
-    for (int e = 0; e < 2; e++) out[e][0] = out[e][1] = 128;
-    fovea_step_ms_ = 0;
-    return;
+  const bool looking = fovea_.on() && gaze_ms_ && NowMs() - gaze_ms_ <= 500;
+  const float tx = looking ? gaze_.dir[0] / -gaze_.dir[2] : 0, ty = looking ? gaze_.dir[1] / -gaze_.dir[2] : 0;
+  float want[2][2] = {{0.5f, 0.5f}, {0.5f, 0.5f}}, off = 0;
+  for (int e = 0; e < 2; e++) {
+    const Fov& f = render_fov_set_ ? render_fov_[e] : fov_[e];
+    if (f.right - f.left <= 0 || f.up - f.down <= 0) continue;   // no field of view known yet
+    // Where a direction (tangents from the head's axis) falls in the picture; row 0 is the top.
+    want[e][0] = std::clamp((tx - f.left) / (f.right - f.left), 0.0f, 1.0f);
+    want[e][1] = std::clamp((f.up - ty) / (f.up - f.down), 0.0f, 1.0f);
+    for (float& c : want[e])
+      if (w.on) c = w.ClampCenter(c);
   }
-  *moved = true;   // the headset reads this frame's zone from its header from now on
-  const nlp::Gaze* g = nullptr;
-  for (auto& s : gaze_)
-    if (s.time == render.timestamp_ns && (s.flags & 1)) g = &s;
-  if (!g) {
-    const nlp::Gaze& last = gaze_[(gaze_pos_ + gaze_.size() - 1) % gaze_.size()];
-    if (last.flags & 1) g = &last;
-  }
-  float target[2][2];
-  bool have = false;
-  if (g && g->dir[2] < -0.1f) {   // ahead of the head
-    const float tx = g->dir[0] / -g->dir[2], ty = g->dir[1] / -g->dir[2];
-    for (int e = 0; e < 2; e++) {
-      const Fov& f = render_fov_set_ ? render_fov_[e] : fov_[e];
-      if (f.right - f.left <= 0 || f.up - f.down <= 0) continue;
-      target[e][0] = w.ClampCenter((tx - f.left) / (f.right - f.left));
-      target[e][1] = w.ClampCenter((f.up - ty) / (f.up - f.down));   // picture row 0 is the top
-      have = true;
-    }
-  }
-  if (!have && now - gaze_valid_ms_ > 500)
-    for (int e = 0; e < 2; e++) target[e][0] = target[e][1] = 0.5f;
-  else if (!have)
-    for (int e = 0; e < 2; e++) { target[e][0] = fovea_goal_[e][0]; target[e][1] = fovea_goal_[e][1]; }
-  // The eye tracker's jitter is smoothed out (a quarter of the way per frame, about 30 ms at 90 Hz) so the zone does
-  // not move with it: each move shifts the compressed borders, which the encoder must then code again. A real eye
-  // movement (8 % of the picture or more) is followed at once.
-  for (int e = 0; e < 2; e++)
-    for (int a = 0; a < 2; a++) {
-      float& g = gaze_smooth_[e][a];
-      g = std::fabs(target[e][a] - g) > 0.08f || !have ? target[e][a] : g + (target[e][a] - g) * 0.25f;
-    }
-  // Both eyes move together, when either is far enough from where its zone is.
-  float off = 0;
-  for (int e = 0; e < 2; e++)
-    for (int a = 0; a < 2; a++) off = std::max(off, std::fabs(gaze_smooth_[e][a] - fovea_goal_[e][a]));
-  if (off > kDead || (!have && off > 0)) {
-    for (int e = 0; e < 2; e++)
-      for (int a = 0; a < 2; a++) fovea_goal_[e][a] = nlp::FoveaCoord(uint8_t(std::lround(gaze_smooth_[e][a] * 255)));
-    fovea_moves_++;
-  }
-  // The glide, in whole steps of the header's 1/255 (at least one a frame, so that it always arrives).
-  const float k = 1.0f - std::exp(-float(std::min<int64_t>(fovea_step_ms_ ? now - fovea_step_ms_ : 0, 100)) / kGlideMs);
-  fovea_step_ms_ = now;
-  for (int e = 0; e < 2; e++)
-    for (int a = 0; a < 2; a++) {
-      const long cur = std::lround(fovea_[e][a] * 255), goal = std::lround(fovea_goal_[e][a] * 255);
-      long next = std::lround(cur + (goal - cur) * k);
-      if (next == cur && goal != cur) next += goal > cur ? 1 : -1;
-      fovea_[e][a] = nlp::FoveaCoord(uint8_t(next));
-      out[e][a] = uint8_t(next);
-    }
+  for (int i = 0; i < 4; i++) off = std::max(off, std::fabs(want[i / 2][i % 2] - fovea_at_[i / 2][i % 2]));
+  if (off > kStill || !looking) std::copy(&want[0][0], &want[0][0] + 4, &fovea_at_[0][0]);   // both eyes together
+  for (int i = 0; i < 4; i++) out[i / 2][i % 2] = uint8_t(std::lround(fovea_at_[i / 2][i % 2] * 255));
 }
 
 void StreamServer::SampleRate() {

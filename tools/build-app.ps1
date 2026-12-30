@@ -81,6 +81,15 @@ if (Test-Path $desktopExe) {
     New-Item -ItemType Directory -Force (Join-Path $app "desktop") | Out-Null
     Copy-Item $desktopExe (Join-Path $app "desktop") -Force
 } else { Write-Warning "desktop streamer not built: run stream\build.ps1 -Targets newlink_desktop first" }
+# The headset app and its version, offered to headsets with an older one; built by stream\headset\build.ps1 (optional).
+$apkDir = Join-Path $repo "build\stream\headset"
+$apk = Join-Path $apkDir "NewLink.apk"
+$apkInfo = Join-Path $apkDir "NewLink.json"
+if ((Test-Path $apk) -and (Test-Path $apkInfo) -and
+    (Get-FileHash $apk -Algorithm SHA256).Hash -eq (Get-Content $apkInfo -Raw | ConvertFrom-Json).sha256) {
+    New-Item -ItemType Directory -Force (Join-Path $app "headset") | Out-Null
+    Copy-Item $apk, $apkInfo (Join-Path $app "headset") -Force
+} else { Write-Warning "headset app not bundled, headsets will not be offered updates: run stream\headset\build.ps1 first" }
 # NewLink's OpenXR runtime, for the Library's games (stream\build.ps1 -Targets runtime), only with -OpenXR: its manifest
 # and DLL. Packages built without it (testers) have no runtime and no Library.
 $runtimeDir = Join-Path $repo "build\stream\openxr"

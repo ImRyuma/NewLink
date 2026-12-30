@@ -111,6 +111,7 @@ bool Decoder::Submit(const nlp::VideoHeader& h, const uint8_t* data, size_t size
     const bool fovea = (h.flags & nlp::kVideoFovea) != 0;
     p.fovea[0] = fovea ? nlp::FoveaCoord(uint8_t(h.reserved & 0xFF)) : 0.5f;
     p.fovea[1] = fovea ? nlp::FoveaCoord(uint8_t(h.reserved >> 8)) : 0.5f;
+    p.round = (h.flags & nlp::kVideoRound) != 0;
     p.queued_ns = NowNs();
     p.ready_ns = 0;
   }
@@ -163,6 +164,11 @@ static uint32_t FrameOf(AImage* img) {
 // replaced by the next one when two arrive within one display frame (the decoder's surface does not wait), which
 // lost 10 to 15 pictures a second.
 void Decoder::OnImage(void* ctx, AImageReader* reader) {
+  thread_local bool raised = false;   // Android's own thread, at the default priority
+  if (!raised) {
+    raised = true;
+    RaiseThreadPriority("decoded pictures");
+  }
   auto* d = static_cast<Decoder*>(ctx);
   AImage* img = nullptr;
   while (AImageReader_acquireNextImage(reader, &img) == AMEDIA_OK && img) {

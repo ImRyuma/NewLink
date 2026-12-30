@@ -11,6 +11,8 @@ const { COMFORT, verdict, recommend, outdated } = require(path.join(__dirname, "
 // Encoded sizes per eye tested: the foveated presets' (1408 to 2208) and the plain renders' (1728 to 2592).
 const SIZES = [1408, 1632, 1792, 1920, 2208, 2592];
 const RATES = [72, 90, 120];
+/** The rates tested: the usual ones, and the one chosen for the headset. */
+const ratesFor = (hz) => [...new Set(RATES.concat(hz))].sort((a, b) => a - b);
 const BITRATE_MBPS = 150;
 
 const analysisFile = (appData) => path.join(appData, "NewLink", "performance.json");
@@ -50,6 +52,8 @@ function run({ exe, file, onProgress = () => {}, sizes = SIZES, rates = RATES, b
     p.on("close", (code) => {
       const a = load(tmp);
       if (code !== 0 || !a) { reject(new Error(err.trim() || "analyzer exit " + code)); return; }
+      // Nothing measured (no encoder...): the reason, not a result that says this PC is too slow.
+      if (a.error || a.runs.every((r) => r.error)) { reject(new Error(a.error || (a.runs[0] || {}).error || "nothing measured")); return; }
       a.date = new Date().toISOString();
       fs.writeFileSync(file, JSON.stringify(a, null, 1));
       try { fs.unlinkSync(tmp); } catch (_) { /* gone */ }
@@ -58,4 +62,4 @@ function run({ exe, file, onProgress = () => {}, sizes = SIZES, rates = RATES, b
   });
 }
 
-module.exports = { COMFORT, SIZES, RATES, BITRATE_MBPS, analysisFile, load, run, verdict, recommend, outdated };
+module.exports = { COMFORT, SIZES, RATES, ratesFor, BITRATE_MBPS, analysisFile, load, run, verdict, recommend, outdated };

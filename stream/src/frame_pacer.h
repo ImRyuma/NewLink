@@ -5,12 +5,13 @@
 //   the earliest arrival phase over the last second is the best estimate of the headset's frame phase.
 // - Offset: how long after that phase the PC starts its frame. The headset reports its slack (time between a
 //   picture being ready and the frame that shows it); the offset moves until the 5th percentile of the slack is
-//   about kTargetSlackMs. Too much slack is wasted latency, none means pictures get replaced before being shown.
+//   about TargetSlackMs. Too much slack is wasted latency, none means pictures get replaced before being shown.
 //   The minimum is not used: one late frame per second (Wi-Fi, a slow game frame) would keep pulling the phase.
 #pragma once
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <mutex>
 #include <thread>
@@ -26,7 +27,9 @@ namespace newlink {
 
 class FramePacer {
  public:
-  static constexpr double kTargetSlackMs = 2.0;
+  // Half a frame, 6 ms at most: an early or late picture then stays on the right side of its frame. 2 ms was less than
+  // the network's own variation, so pictures kept missing their frame.
+  static double TargetSlackMs(int64_t period_ns) { return std::min(6.0, double(period_ns) / 2e6); }
   static constexpr double kDeadBandMs = 0.75;
 
   static int64_t Now() {
@@ -38,10 +41,13 @@ class FramePacer {
     arrivals_[count_++ % kN] = Now();
   }
 
-  // Once per headset statistics message (once per second).
-  void OnStats(double slack_p05_ms, uint32_t shown, int64_t period_ns) {
-    if (!shown || period_ns <= 0) return;
-    double err = slack_p05_ms - kTargetSlackMs;
+  // Once per headset statistics message (once per second). `buffer`: pictures the headset may keep waiting. The first one
+  // was always counted as slack; the whole frames the others wait are wanted, and taking them back would empty the buffer.
+  void OnStats(double slack_p05_ms, uint32_t shown, int64_t period_ns, uint32_t buffer = 1) {
+    if (!shown || period_ns <= 0 || !following_) return;
+    const double period_ms = double(period_ns) / 1e6;
+    if (buffer > 1) slack_p05_ms -= std::clamp(std::floor(slack_p05_ms / period_ms), 0.0, double(buffer - 1)) * period_ms;
+    double err = slack_p05_ms - TargetSlackMs(period_ns);
     if (std::abs(err) < kDeadBandMs) return;
     std::lock_guard<std::mutex> l(mu_);
     double adj_ms = std::clamp(err * 0.3, -1.0, 1.0);
@@ -107,6 +113,8 @@ class FramePacer {
     return offset_ns_;
   }
   bool locked() const { return locked_; }
+  // Whether the PC's frames follow Next. On a steady clock the slack drifts by itself: the offset must not chase it.
+  void SetFollowing(bool on) { following_ = on; }
 
  private:
   static constexpr size_t kN = 128;
@@ -133,7 +141,7 @@ class FramePacer {
   int64_t arrivals_[kN] = {};
   size_t count_ = 0;
   int64_t offset_ns_ = 0;
-  std::atomic<bool> locked_{false};
+  std::atomic<bool> locked_{false}, following_{true};
   bool ever_locked_ = false;
   // GameKeepsUp (vsync thread only).
   int64_t window_ns_ = 0;

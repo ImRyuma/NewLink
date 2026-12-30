@@ -1,6 +1,7 @@
 // What the OpenXR runtime's server (runtime_stream.cpp) makes of the headset's statistics (nlp::Stats, once a second)
 // and of its controllers. SteamVR mode does it otherwise: the driver's vsync follows the headset's frames, SteamVR
-// predicts the controllers, and the driver places them (server.cpp, GripToTouchPose).
+// predicts the controllers, and the driver places them (server.cpp, GripToTouchPose); it only uses PredictController for
+// the user's setting.
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include <DirectXMath.h>
@@ -33,19 +34,24 @@ class QueueDrain {
   int64_t last_ms_ = 0;
 };
 
+constexpr int kMaxControllerPredictionMs = 50;   // the user's setting, either way (engine.js CONTROLLER_PREDICTION_MAX)
+
 // Moves a controller to where it will be in `seconds`. The headset app predicts the head for the picture's whole way to
 // the display, but sends the controllers as they are at its next frame, with their velocities.
+// Below 0 it takes back what SteamVR adds by itself, noise included, so nothing is held back then.
 inline void PredictController(nlp::ControllerState& c, float seconds) {
   using namespace DirectX;
   if ((c.flags & 6) != 6) return;   // no pose, or no velocity
   const auto load3 = [](const float* v) { return XMLoadFloat3(reinterpret_cast<const XMFLOAT3*>(v)); };
   const XMVECTOR velocity = load3(c.linear_velocity), turn = load3(c.angular_velocity);
   // The velocities of a controller held still are noise, which would make it tremble: followed gradually above that.
-  const auto moving = [](float speed, float noise) { return std::clamp(speed / noise - 1, 0.0f, 1.0f); };
+  const auto moving = [seconds](float speed, float noise) {
+    return seconds < 0 ? 1.0f : std::clamp(speed / noise - 1, 0.0f, 1.0f);
+  };
   const float rate = XMVectorGetX(XMVector3Length(turn));
   const float angle = rate * seconds * moving(rate, 0.1f);                                    // rad/s
   const float time = seconds * moving(XMVectorGetX(XMVector3Length(velocity)), 0.03f);   // m/s
-  const XMVECTOR rotation = angle > 0 ? XMQuaternionRotationAxis(turn, angle) : XMQuaternionIdentity();
+  const XMVECTOR rotation = angle != 0 ? XMQuaternionRotationAxis(turn, angle) : XMQuaternionIdentity();
   const XMVECTOR grip = load3(c.pose + 4);
   for (float* pose : {c.pose, c.aim}) {   // the aim pose turns around the grip
     auto* q = reinterpret_cast<XMFLOAT4*>(pose);

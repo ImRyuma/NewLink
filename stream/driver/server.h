@@ -1,7 +1,7 @@
 // NewLink streaming server: finds the headset, keeps the link up, encodes the eye images and turns the headset's
 // tracking and controller events into plain structures for the SteamVR devices.
 #pragma once
-#include <d3d11.h>
+#include <d3d11_4.h>
 #include <wrl/client.h>
 
 #include <array>
@@ -19,11 +19,13 @@
 #include "../src/audio.h"
 #include "../src/encoder_mf.h"
 #include "../src/video_encoder.h"
+#include "../src/fovea.h"
 #include "../src/frame_pacer.h"
 #include "../src/newlink_link.h"
 #include "../src/thread_qos.h"
 #include "../src/nl_protocol.h"
 #include "bitrate_calibration.h"
+#include "frame_budget.h"
 #include "hand_tracked.h"
 #include "rate_control.h"
 
@@ -34,9 +36,11 @@ namespace newlink {
 inline uint32_t SuperResolutionOf(const std::string& v) {
   return v == "off" ? nlp::kSrOff : v == "gsr" ? nlp::kSrGsr : v == "ngsr" ? nlp::kSrNgsr : nlp::kSrDefault;
 }
+inline uint32_t FingerRangeOf(const std::string& v) { return v == "controller" ? nlp::kFingersOnController : nlp::kFingersNatural; }
 
 struct ServerSettings {
   bool frame_sync = true;    // lock the SteamVR vsync to the headset frames (off: steady PC clock)
+  uint32_t video_buffer = 1; // StreamConfig.video_buffer, changed live
   std::string headset_host;  // empty: headset_address(), else the headset's discovery broadcast
   // The headset's address as the NewLink PC app knows it (session.txt), "" when none; asked before each connection.
   std::function<std::string()> headset_address;
@@ -47,7 +51,11 @@ struct ServerSettings {
   // border relative to the centre (0: plain scaling), and percent of the picture kept at the centre's density (0: as
   // much as keeps the centre exactly 1:1 with the render, the sharpest; at least 10 %).
   int warp_center_pct = 0, warp_edge_pct = 25;
-  bool fovea_gaze = true;    // with edge compression, the centre zone follows the eyes (Gaze messages), changed live
+  // Foveated encoder (setting foveaGaze; fovea.h): a disc at full resolution where the eyes look (Gaze messages), the rest
+  // at a low one, in place of edge compression. The disc's width and the rest's resolution, percent of the view's.
+  bool fovea = false;
+  int fovea_zone = 30, fovea_outside = 40;
+  bool fovea_show = false;   // setting foveaShow: a green ring in the picture around the disc. Changed live.
   nlp::EdgeWarp Warp() const {
     if (EncodeSize() >= eye_size || warp_edge_pct <= 0) return {};
     const float r = float(EncodeSize()) / float(eye_size), e = warp_edge_pct / 100.0f;
@@ -63,6 +71,7 @@ struct ServerSettings {
   uint32_t super_resolution = 0;   // nlp::SuperResolution for PICO headsets (superResolution: ngsr, gsr, off)
   int saturation_pct = 0;    // saturated colour mode, NewLink headset app: HSV saturation factor in percent (0: 140)
   int fps = 90;
+  bool space_warp = false;   // spaceWarp: the headset makes every other frame, where it can; changed live
   int bitrate_kbps = 60000;  // per eye; with adaptive_bitrate, the most it goes to
   bool adaptive_bitrate = true;  // RateController follows the network, changed live
   bool hevc = true;
@@ -80,9 +89,9 @@ struct ServerSettings {
   // Video encoder (encoderApi): "auto" (NVIDIA's own API, NVENC, on NVIDIA GPUs, else Media Foundation), "nvenc",
   // "d3d12" (Direct3D 12 video encoding, any vendor) or "mf". Any of them falls back to Media Foundation when it fails.
   std::string encoder_api = "auto";
-  // Encoders with a QP map (NVENC, D3D12, HEVC only): quantizer offset of the sharp zone (encoderZoneQp) and of the
+  // Encoders with a QP map (NVENC; D3D12, HEVC only): quantizer offset of the sharp zone (encoderZoneQp) and of the
   // picture's borders (encoderEdgeQp). Negative: more detail. Both 0: the same quality everywhere.
-  int zone_qp = -4, edge_qp = 6;
+  int zone_qp = -3, edge_qp = 3;
   int nvenc_preset = 1;   // EncoderConfig::nvenc_preset (setting encoderPreset)
   std::string audio_device;  // PC sound for the headset (AudioCapture): "" automatic, "off" none, else output names
                              // separated by '|'
@@ -99,6 +108,8 @@ struct ServerSettings {
   uint32_t face_flags = 0;    // the face part of `tracking` (kTrackFace, kTrackEyes): what goes to VRCFaceTracking
   bool hand_tracking = false; // a controller put down is replaced by the tracked hand (kTrackHands in `tracking`)
   int hand_smoothing_pct = 30;  // HandSmoother strength, changed live
+  int controller_prediction_ms = 0;  // added to SteamVR's own prediction of the controllers, changed live
+  uint32_t finger_range = 0;    // nlp::FingerRange, the fingers around held controllers (kTrackCapsense), changed live
   bool separate_ring = true;    // SeparateRing on the tracked hands, changed live
   int face_port = 29763;
   bool face_header = false;
@@ -125,6 +136,16 @@ struct Fov {
   float left = -1.3435f, right = 1.3435f, up = 1.3435f, down = -1.3435f;
 };
 
+// Strength of the PC's sharpening before encoding, in percent (0: off): the setting sharpenPercent, else what the
+// headset's menu chose. Its "Auto" (kInfoSharpenOnPc, PICO's super resolution) is full strength, but only when the
+// setting was never set: 0 there means off.
+constexpr int kSharpenAuto = -1;
+constexpr int SharpenOf(int setting, int headset) {
+  return setting > 0 ? setting : headset != kSharpenAuto ? headset : setting < 0 ? 100 : 0;
+}
+static_assert(SharpenOf(0, kSharpenAuto) == 0 && SharpenOf(-1, kSharpenAuto) == 100 && SharpenOf(50, kSharpenAuto) == 50 &&
+              SharpenOf(0, 70) == 70 && SharpenOf(-1, 0) == 0);
+
 class StreamServer {
  public:
   using LogFn = std::function<void(const std::string&)>;
@@ -139,6 +160,7 @@ class StreamServer {
   TrackedPose head() const;
   TrackedPose controller_pose(int side) const;  // 0 left, 1 right
   ControllerInput controller_input(int side) const;
+  nlp::Battery battery() const;   // the headset's and the controllers', -1 while unknown
   Fov fov(int eye) const;
   // The projection SteamVR actually renders with (GetProjectionRaw, then each frame's own projection): sent to the
   // headset with the stream, which shows the picture with exactly that field of view.
@@ -166,6 +188,9 @@ class StreamServer {
   // *device is the pose SteamVR gets for the controller (a grip pose made from the palm, as a controller held there)
   // and joints[kTrackedHandJoints] the hand's joints.
   bool hand_mode(int side, TrackedPose* device, HandJointPose* joints) const;
+  // The fingers around a held controller, from its touch sensors (nlp::kFingers): the joints, and the pose SteamVR has
+  // for the controller in the same space (its grip's). False: the headset gives none, now or ever.
+  bool controller_fingers(int side, TrackedPose* device, HandJointPose* joints) const;
   // The hand devices exist (made when SteamVR starts with hand tracking on): without them there is no hand mode.
   void set_hand_devices(bool on) { hand_devices_ = on; }
   // The body points NewLink last asked for while SteamVR runs ("waist,knees", empty: none; ApplyLive), and a count
@@ -190,6 +215,8 @@ class StreamServer {
   bool frame_sync() const { return frame_sync_; }
   FramePacer& pacer() { return pacer_; }
   int64_t frame_period_ns() const { return frame_period_ns_.load(); }
+  // Space warp at work: the headset asks for half of its display's rate and makes the other frames (kSpaceWarp).
+  bool half_rate() const { return space_warp_ && frame_period_ns_ > 1'500'000'000LL / std::max(1, s_.fps); }
 
  private:
   // NewLink headset app: the NewLink app on the PC stops the stream when the user closes it with "close everything",
@@ -208,6 +235,7 @@ class StreamServer {
   void EncoderThread(int eye);
   void OnAppMessage(uint8_t type, const uint8_t* data, size_t size);
   void SendStreamConfig();
+  void SendFingerRange();
   bool InitGpu(std::string* err);
   void CheckEncoder();
   // The encoder the settings ask for, or Media Foundation when it fails (why: *note). Null when none starts (*err).
@@ -229,6 +257,8 @@ class StreamServer {
   std::atomic<bool> app_ready_{false};        // headset info received and stream configured
   FramePacer pacer_;
   std::atomic<int64_t> frame_period_ns_{11111111};
+  std::atomic<bool> space_warp_{false};
+  void SendSpaceWarp();
   int64_t last_app_stats_ms_ = 0;
   std::atomic<uint32_t> audio_seq_{0};
 
@@ -240,12 +270,16 @@ class StreamServer {
   HandJointPose hand_joints_[2][kTrackedHandJoints];   // under track_mu_
   int64_t hand_received_ns_[2] = {0, 0};               // PC clock of the last sample with that hand tracked
   bool hand_mode_logged_[2] = {false, false};
+  HandJointPose finger_joints_[2][kTrackedHandJoints];   // under track_mu_, in the grip space
+  int64_t fingers_received_ns_[2] = {0, 0};              // PC clock of the last sample, 0: none
+  std::atomic<uint32_t> finger_range_{0};
   std::atomic<bool> hand_devices_{false};
   mutable std::mutex body_mu_;
   std::string body_trackers_;   // under body_mu_
   std::atomic<uint64_t> body_gen_{0};
   HandSmoother hand_smoother_[2];                      // under track_mu_
   std::atomic<int> hand_smoothing_pct_{30};
+  std::atomic<int> controller_prediction_ms_{0};
   std::atomic<bool> separate_ring_{true};
   // Where the runtime puts a controller's aim pose relative to its grip pose, measured on the controllers themselves
   // (rotation x y z w, position in the grip's frame): a hand's ray becomes the controller pose that points the same way.
@@ -260,6 +294,8 @@ class StreamServer {
   uintptr_t face_socket_ = ~uintptr_t(0);              // UDP socket to VRCFaceTracking (INVALID_SOCKET: none yet)
   void SendFace(const uint8_t* d, size_t n);
   ControllerInput input_[2];
+  nlp::Battery battery_{{-1, -1, -1}, {-1, -1, -1}};   // under track_mu_
+  int64_t tracking_ms_ = 0;         // PC clock of the last Tracking message, under track_mu_
   Fov fov_[2];
   Fov render_fov_[2];
   bool render_fov_set_ = false;
@@ -272,25 +308,40 @@ class StreamServer {
   std::atomic<bool> vive_{false};   // the headset is an HTC VIVE (its controllers' grip pose differs from PICO's)
   std::atomic<uint64_t> headset_gen_{0};
   std::array<TrackedPose, 128> history_{};  // head poses received, to match the render pose
-  // Foveated encoding: gaze samples received (under track_mu_), and the centre zone of each eye's picture now.
-  std::array<nlp::Gaze, 32> gaze_{};
-  size_t gaze_pos_ = 0;
-  int64_t gaze_ms_ = 0, gaze_valid_ms_ = 0;   // last Gaze message, last valid direction
-  float fovea_[2][2] = {{0.5f, 0.5f}, {0.5f, 0.5f}};   // per eye: x, y (0..1), as sent
-  float gaze_smooth_[2][2] = {{0.5f, 0.5f}, {0.5f, 0.5f}};   // the gaze with the eye tracker's jitter smoothed out
-  std::atomic<bool> fovea_on_{true};
-  std::atomic<bool> resize_pending_{false};   // pending_* under gpu_mu_
-  int pending_encode_size_ = 0, pending_warp_edge_pct_ = 0;
-  int fovea_moves_ = 0;   // centre jumps since the last statistics
-  float fovea_goal_[2][2] = {{0.5f, 0.5f}, {0.5f, 0.5f}};   // where the zone glides to (fovea_: where it is now)
-  int64_t fovea_step_ms_ = 0;   // last glide step
-  void FoveaFor(const TrackedPose& render, uint8_t out[2][2], bool* moved);
+  // Foveated encoder: the last valid gaze and when it came, and where each eye's disc is, 0..1 of the view (under track_mu_).
+  nlp::Gaze gaze_{};
+  int64_t gaze_ms_ = 0;
+  float fovea_at_[2][2] = {{0.5f, 0.5f}, {0.5f, 0.5f}};
+  std::atomic<bool> fovea_show_{false};
+  // What is sent of the picture: as set now or, while resize_pending_, for the next frame (under gpu_mu_).
+  struct Sizes {
+    int encode, edge_pct;
+    bool fovea;
+    int zone, outside;
+    bool operator==(const Sizes& o) const {
+      return encode == o.encode && edge_pct == o.edge_pct && fovea == o.fovea && zone == o.zone && outside == o.outside;
+    }
+  };
+  Sizes sizes_{};
+  std::atomic<bool> resize_pending_{false};
+  std::atomic<bool> headset_fovea_{false};   // from HeadsetInfo (kInfoFovea)
+  nlp::Fovea fovea_;                         // the foveated encoder's picture, off without one; written while both encoders are idle
+  nlp::EdgeWarp Warp() const { return fovea_.on() ? nlp::EdgeWarp{} : s_.Warp(); }
+  int EncodeWidth() const { return fovea_.on() ? fovea_.width() : s_.EncodeSize(); }
+  int EncodeHeight() const { return fovea_.on() ? fovea_.height() : s_.EncodeSize(); }
+  void PlaceZones(uint8_t out[2][2]);   // the middle of each eye's sharp zone, in 1/255 of the view
   size_t history_pos_ = 0;
 
   // GPU and encoding.
   Microsoft::WRL::ComPtr<ID3D11Device> device_;
   Microsoft::WRL::ComPtr<ID3D11DeviceContext> ctx_;
   std::mutex gpu_mu_;
+  // Where the left eye's encode time goes (the "video:" line): the GPU signals fence_ once the eye images are drawn,
+  // which waits for the game's own picture, then once the left one is ready for the encoder. Null before Windows 10 1703.
+  Microsoft::WRL::ComPtr<ID3D11DeviceContext4> fence_ctx_;
+  Microsoft::WRL::ComPtr<ID3D11Fence> fence_;
+  uint64_t fence_value_ = 0;   // last value signalled, under gpu_mu_
+  uint64_t SignalGpu() { return fence_ && SUCCEEDED(fence_ctx_->Signal(fence_.Get(), fence_value_ + 1)) ? ++fence_value_ : 0; }
   Microsoft::WRL::ComPtr<ID3D11VertexShader> vs_;
   Microsoft::WRL::ComPtr<ID3D11PixelShader> ps_;
   Microsoft::WRL::ComPtr<ID3D11Buffer> cb_;
@@ -309,8 +360,8 @@ class StreamServer {
   struct EyePipe {
     Microsoft::WRL::ComPtr<ID3D11Texture2D> copy;  // composited eye image (RGBA)
     Microsoft::WRL::ComPtr<ID3D11RenderTargetView> rtv;
-    // Edge compression: copy (with mipmaps, so the squeezed borders do not alias) drawn warped into `warped`, which
-    // is what the encoder gets.
+    // Edge compression, foveated encoder: copy (with mipmaps, so what is made smaller does not alias) drawn into
+    // `warped`, which is what the encoder gets.
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> copy_srv;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> warped;
     Microsoft::WRL::ComPtr<ID3D11RenderTargetView> warped_rtv;
@@ -335,23 +386,26 @@ class StreamServer {
     bool copy_free = true;   // the encoder has read the eye image: the next frame may be drawn into it
     bool encoding = false;   // a job taken, its encode and send not finished
     uint32_t frame = 0;
+    uint64_t drawn = 0;   // fence_ value once this frame's eye images are drawn (0: not timed)
     TrackedPose pose;
     bool key = false;
     double encode_ms = 0;
     int enc_kbps = 0;   // bitrate the encoder was last given
     BitrateCalibration calib;   // how many times more the encoder makes than it is given (bitrate_calibration.h)
     float calib_logged = 1.0f;  // gain last logged
-    bool fovea = false;          // this frame's centre zone follows the eyes
-    uint8_t fovea_xy[2] = {128, 128};   // its position (nl_protocol.h, kVideoFovea)
+    uint8_t fovea_xy[2] = {128, 128};   // the middle of this frame's edge compression (nl_protocol.h, kVideoFovea)
   } eye_[2];
   bool InitWarp(std::string* err);
-  void DrawWarp(EyePipe& p, float cx, float cy);   // centre zone at (cx, cy), 0.5 without foveated encoding
+  void DrawWarp(EyePipe& p, float cx, float cy, bool round);   // centre zone at (cx, cy)
   Microsoft::WRL::ComPtr<ID3D11Buffer> fovea_cb_;   // the warp's centre zone, per draw
+  // The foveated encoder's picture (fovea.h), the inset's left and top at `at` in the view.
+  void DrawFovea(EyePipe& p, const int at[2]);
+  Microsoft::WRL::ComPtr<ID3D11PixelShader> fovea_ps_;
   bool InitSharpen(std::string* err);
   // Sharpens src (w x h) into dst. Edge compression: the full-size picture, centre of the sharp zone at (cx, cy),
   // edges kept within their neighbours. Otherwise the picture as encoded, edges overshooting a little (overshoot).
   void DrawSharpen(ID3D11ShaderResourceView* src, ID3D11RenderTargetView* dst, int w, int h, float cx, float cy,
-                   float overshoot);
+                   float overshoot, bool round = false);
   // Without edge compression, a picture encoded below the rendered size: Lanczos-3, across then down.
   bool InitScale(std::string* err);
   void ScaleSharpen(EyePipe& p);
@@ -359,11 +413,10 @@ class StreamServer {
   Microsoft::WRL::ComPtr<ID3D11Buffer> scale_cb_;
   void DrawPass(ID3D11PixelShader* ps, ID3D11Buffer* cb, ID3D11ShaderResourceView* src, ID3D11RenderTargetView* dst,
                 int w, int h);
-  // Strength of the PC's sharpening before encoding, in percent (0: off): the setting sharpenPercent, else full
-  // strength when the headset asks for it (kInfoSharpenOnPc, PICO's super resolution), or what its menu chose.
-  int SharpenPct() const { return s_.sharpen_pct > 0 ? s_.sharpen_pct : headset_sharpen_pct_.load(); }
+  int SharpenPct() const { return SharpenOf(s_.sharpen_pct, headset_sharpen_pct_); }
   bool PcSharpen() const { return SharpenPct() > 0; }
-  std::atomic<int> headset_sharpen_pct_{0};   // from HeadsetInfo: 0 when the headset sharpens the video itself
+  std::atomic<bool> headset_round_{false};   // from HeadsetInfo (kInfoRoundWarp)
+  std::atomic<int> headset_sharpen_pct_{0};   // from HeadsetInfo, or kSharpenAuto; 0 when the headset sharpens the video itself
   Microsoft::WRL::ComPtr<ID3D11PixelShader> sharpen_ps_;
   Microsoft::WRL::ComPtr<ID3D11Buffer> sharpen_cb_;
   uint32_t frame_index_ = 0;
@@ -403,6 +456,9 @@ class StreamServer {
   int64_t last_stats_ms_ = 0, last_snapshot_check_ms_ = 0;
   double enc_sum_ = 0;
   int enc_n_ = 0;
+  double split_ms_[4] = {};   // left eye's encoder thread: hand over, picture drawn, own passes, encoder
+  int split_n_ = 0;
+  std::atomic<int> present_us_{0}, present_max_us_{0};   // time SubmitFrame held SteamVR's Present, frames taken only
   size_t bytes_ = 0;
   // SubmitFrame: longest wait for the previous encode inside SteamVR's Present, and frames left out after it.
   static constexpr int kEncoderWaitMs = 3;
@@ -417,6 +473,7 @@ class StreamServer {
   int64_t rate_log_ms_ = 0;
   bool rate_low_logged_ = false;
   std::atomic<int> rate_kbps_{0};
+  FrameBudget budget_;   // what a slow game leaves of it goes to the pictures it makes
   std::atomic<bool> rate_skip_{false};
   std::atomic<int> rate_skips_{0};
   std::atomic<bool> bitrate_refused_{false};   // logged once

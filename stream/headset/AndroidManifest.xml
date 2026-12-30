@@ -24,6 +24,9 @@
   <!-- Meta Horizon OS: lets the low-latency Wi-Fi lock (wifi_lock.h) take effect on Quest. -->
   <uses-permission android:name="com.oculus.permission.WIFI_LOCK" />
   <uses-permission android:name="android.permission.RECORD_AUDIO" />
+  <!-- Update from the paired PC (Update.java), confirmed by the user in Android's installer. The Meta Horizon Store
+       refuses this permission: a build for it leaves the line out, and gets its updates from the store. -->
+  <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
   <!-- PICO's face and eye data (PICO 4 Pro / Enterprise); unknown permissions are ignored by other headsets. -->
   <uses-permission android:name="com.picovr.permission.FACE_TRACKING" />
   <uses-permission android:name="com.picovr.permission.EYE_TRACKING" />
@@ -31,15 +34,24 @@
   <uses-permission android:name="com.oculus.permission.HAND_TRACKING" />
   <!-- Eye gaze for the foveated encoding on Meta headsets with eye tracking (PICO's is EYE_TRACKING above). -->
   <uses-permission android:name="com.oculus.permission.EYE_TRACKING" />
+  <uses-permission android:name="android.permission.EYE_TRACKING_FINE" />   <!-- Android XR -->
   <uses-feature android:name="oculus.software.eye_tracking" android:required="false" />
   <!-- Face expressions on Meta Quest Pro (XR_FB_face_tracking2): a runtime permission, asked at the stream's start. -->
   <uses-permission android:name="com.oculus.permission.FACE_TRACKING" />
   <uses-feature android:name="oculus.software.face_tracking" android:required="false" />
   <uses-feature android:name="oculus.software.handtracking" android:required="false" />
-  <!-- HTC VIVE (Wave runtime): starts its hand, eye and lip tracking services for the app. Not required, so stores
-       do not hide the app from headsets without them (HTC's own samples mark hand tracking required: check on a
-       VIVE that hands still work with required="false"). -->
-  <uses-feature android:name="wave.feature.handtracking" android:required="false" />
+  <!-- Body tracking on Quest (XR_FB_body_tracking), and the wide motion hands that come from it (hand_modes.h): used only
+       when turned on in the PC app. -->
+  <uses-permission android:name="com.oculus.permission.BODY_TRACKING" />
+  <uses-feature android:name="com.oculus.software.body_tracking" android:required="false" />
+  <!-- The real room around the panel (src/passthrough.cpp): Meta offers XR_FB_passthrough only to apps that declare it,
+       and hides the boundary meanwhile only for those with the permission. -->
+  <uses-feature android:name="com.oculus.feature.PASSTHROUGH" android:required="false" />
+  <uses-permission android:name="com.oculus.permission.BOUNDARY_VISIBILITY" />
+  <!-- HTC VIVE (Wave runtime): starts its hand, eye and lip tracking services for the app. Hand tracking must be marked
+       required, as HTC documents: with "false" an XR Elite asked for the controllers instead of using the hands. Other
+       headsets install the app all the same (ALVR's single APK does it too). -->
+  <uses-feature android:name="wave.feature.handtracking" android:required="true" />
   <uses-feature android:name="wave.feature.eyetracking" android:required="false" />
   <uses-feature android:name="wave.feature.lipexpression" android:required="false" />
   <uses-permission android:name="org.khronos.openxr.permission.OPENXR" />
@@ -76,6 +88,7 @@
     <meta-data android:name="com.htc.vr.content.NumController" android:value="0,1,2" />
     <meta-data android:name="com.htc.vr.content.NumDoFController" android:value="3,6DoF" />
     <meta-data android:name="com.htc.vr.content.NumDoFHmd" android:value="6DoF" />
+    <receiver android:name="io.github.imryuma.newlink.Update" android:exported="false" />
     <!-- Home: a floating window in the PICO home (PICO's 2D shell), with the PC list, the choice between SteamVR and
          the desktop, and the PC's desktop itself. -->
     <activity

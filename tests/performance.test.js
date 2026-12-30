@@ -20,8 +20,8 @@ const ANALYSIS = {
   system: { gpus: [{ name: "NVIDIA GeForce RTX 4070 Laptop GPU", tested: true }, { name: "AMD Radeon 610M", tested: false }] },
 };
 const PRESETS = { smooth: { width: 1728 }, sd: { width: 1920 }, hd: { width: 2208 }, ultra: { width: 2592 } };
-// Foveated, balanced (engine.js warpEncodeSize): 1728 -> 1280, 1920 -> 1424, 2208 -> 1632, 2592 -> 1920.
-const foveated = (w) => require("../src/service/engine").warpEncodeSize(w, { foveaPreset: "balanced" });
+// Edges compressed (engine.js warpEncodeSize): 1728 -> 1280, 1920 -> 1424, 2208 -> 1632, 2592 -> 1920.
+const foveated = (w) => require("../src/service/engine").warpEncodeSize(w, { edgePreset: "custom", edgeSize: 30, edgeQuality: 25 });
 
 module.exports = [
   ["verdict: room to spare, tight, too heavy, not measured", () => {
@@ -29,7 +29,7 @@ module.exports = [
     assert.strictEqual(perf.verdict(ANALYSIS, 2096, 90).level, "tight");    // 9.36: 84 %, stuttered in game
     assert.strictEqual(perf.verdict(ANALYSIS, 2096, 120).level, "over");
     assert.strictEqual(perf.verdict(ANALYSIS, 2208, 120).level, "over");    // skipped after a smaller size failed
-    assert.strictEqual(perf.verdict(ANALYSIS, 1792, 72).level, "unknown");  // rate not measured
+    assert.strictEqual(perf.verdict(ANALYSIS, 1792, 144).level, "unknown");  // beyond the highest rate measured
     assert.strictEqual(perf.verdict(null, 1792, 90).level, "unknown");
   }],
   ["verdict: a size between two tested ones takes the larger one's result", () => {
@@ -37,6 +37,8 @@ module.exports = [
     assert.strictEqual(v.size, 2096);
     assert.strictEqual(v.level, "tight");
     assert.strictEqual(perf.verdict(ANALYSIS, 2400, 90).level, "unknown");   // beyond the largest, which passed
+    assert.strictEqual(perf.verdict(ANALYSIS, 1792, 100).busyMs, 6.91, "a rate not tested takes the next higher one");
+    assert.deepStrictEqual([perf.ratesFor(90), perf.ratesFor(144), perf.ratesFor(100)], [[72, 90, 120], [72, 90, 120, 144], [72, 90, 100, 120]]);
     assert.strictEqual(perf.verdict(ANALYSIS, 2400, 120).level, "over");     // beyond the largest, which failed
   }],
   ["recommend: the best preset with room to spare, keeping foveated encoding", () => {
@@ -93,6 +95,15 @@ module.exports = [
       return p;
     };
     await assert.rejects(perf.run({ exe, file: path.join(dir, "p.json"), spawnFn }), /cannot write/);
+    const noEncoder = (_exe, a) => {
+      const p = new EventEmitter();
+      p.stdout = new EventEmitter();
+      p.stderr = new EventEmitter();
+      fs.writeFileSync(a[a.indexOf("--out") + 1], JSON.stringify({ runs: [{ size: 1408, fps: 72, ok: false, error: "no encoder" }] }));
+      setImmediate(() => p.emit("close", 0));
+      return p;
+    };
+    await assert.rejects(perf.run({ exe, file: path.join(dir, "p.json"), spawnFn: noEncoder }), /no encoder/);
     assert.strictEqual(perf.load(path.join(dir, "p.json")), null);
     fs.rmSync(dir, { recursive: true, force: true });
   }],

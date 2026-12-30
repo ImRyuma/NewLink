@@ -29,7 +29,8 @@ You do not need write access.
    had no headset, say so: "not tried in a headset" is a fine answer, a guess is not.
 5. ImRyuma reviews it, tries it on a real headset when it touches the picture, the tracking or the sound, and merges it.
 
-`main` is published in large updates, one commit each: if it moves meanwhile, rebase your branch.
+All the work on NewLink happens in this repository, ImRyuma's included: one branch and one pull request per problem. If
+`main` moves meanwhile, rebase your branch.
 
 NewLink is under the GPL-3.0 (or later). Only bring code you wrote, or code under a permissive licence (MIT, BSD, Apache
 2.0) that you name in the pull request, with its notices. Ask in an issue before bringing GPL or LGPL code.
@@ -60,9 +61,9 @@ powershell -ExecutionPolicy Bypass -File tools/package.ps1                      
 To see the interface without building anything, serve the repository's folder (`python -m http.server 8080 --bind
 127.0.0.1`) and open `http://127.0.0.1:8080/app/ui/index.html`: it runs on sample data.
 
-C++ tests are targets of `stream/build.ps1`, and programs in `build/stream` that return 0 when they pass: `warp_test`,
-`auth_test`, `keyboard_test`, `pacer_test`, `hand_test`, `mic_gain_test`, `compositor_test` (needs a GPU). Run the ones
-near your change. `nl_runtime_test` must not run while NewLink streams.
+`warp_test`, `auth_test`, `keyboard_test`, `update_test`, `pacer_test`, `hand_test`, `body_fb_test`, `chaperone_test`,
+`space_warp_test`, `chroma_key_test`, `mic_gain_test`, `compositor_test` (needs a GPU). Run the ones near your change.
+`nl_runtime_test` must not run while NewLink streams.
 
 Outputs: `build/stream/newlink` (driver), `build/stream/headset/NewLink.apk`, `build/NewLink/` (app).
 Logs: `tools/headset-log.ps1 [-Setup|-Errors|-Follow] [-Device <ip>:5555]` for the headset (never dump the full logcat);

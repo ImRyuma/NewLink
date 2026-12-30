@@ -72,9 +72,14 @@ int AudioOut::buffered_ms() {
 }
 
 void AudioOut::Push(const int16_t* pcm, size_t frames) {
-  if (restart_.exchange(false)) {  // the output device went away (e.g. headphones): reopen, unless stopped meanwhile
+  // The output device went away (e.g. headphones): reopen, unless stopped meanwhile; a failure is tried again in a second.
+  if (restart_ && std::chrono::steady_clock::now() >= retry_at_) {
     std::lock_guard<std::recursive_mutex> life(life_mu_);
-    if (wanted_) Start();
+    restart_ = false;
+    if (wanted_ && !Start()) {
+      restart_ = true;
+      retry_at_ = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    }
   }
   std::lock_guard<std::mutex> l(mu_);
   if (ring_.empty()) return;
@@ -158,6 +163,7 @@ bool Microphone::Start(BlockFn fn, bool voice) {
     LOGI("microphone: shared with the headset's services%s", set ? "" : ": not possible");
   }
   AAudioStreamBuilder_setDataCallback(b, &Microphone::OnData, this);
+  AAudioStreamBuilder_setErrorCallback(b, &Microphone::OnError, this);
   aaudio_result_t r = AAudioStreamBuilder_openStream(b, &stream_);
   AAudioStreamBuilder_delete(b);
   if (r != AAUDIO_OK) {
@@ -180,10 +186,16 @@ void Microphone::Stop() {
     AAudioStream_close(stream_);
     stream_ = nullptr;
   }
+  lost_ = false;   // after the close: no callback is left to set it
   { std::lock_guard<std::mutex> l(mu_); run_ = false; }
   cv_.notify_all();
   if (sender_.joinable()) sender_.join();
   queue_.clear();
+}
+
+void Microphone::OnError(AAudioStream*, void* user, aaudio_result_t error) {
+  LOGE("microphone error: %s", AAudio_convertResultToText(error));
+  static_cast<Microphone*>(user)->lost_ = true;
 }
 
 aaudio_data_callback_result_t Microphone::OnData(AAudioStream*, void* user, void* data, int32_t frames) {

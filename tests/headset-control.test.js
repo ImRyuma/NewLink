@@ -103,6 +103,20 @@ module.exports = [
       { family: "IPv6", address: "fe80::1", netmask: "ffff::", internal: false }], lo: [{ family: "IPv4", address: "127.0.0.1", netmask: "255.0.0.0", internal: true }] });
     assert.deepStrictEqual(a.sort(), ["10.0.0.255", "255.255.255.255"]);
   }],
+  ["each neighbour is told when broadcasts are lost, as behind a shared connection", async () => {
+    const arp = "\r\nInterface\u00a0: 192.168.137.1 --- 0x7\r\n  Adresse Internet      Adresse physique      Type\r\n" +
+      "  192.168.137.52        a4-5e-60-01-02-03     dynamique \r\n  192.168.137.255       ff-ff-ff-ff-ff-ff     statique  \r\n" +
+      "  224.0.0.22            01-00-5e-00-00-16     statique  \r\n  8.8.8.8               a4-5e-60-01-02-04     dynamic   \r\n";
+    assert.deepStrictEqual(hc.neighbours(arp), ["192.168.137.52"]);
+    const h = fakeHeadset();
+    await h.ready;
+    const c = new hc.HeadsetControl({ pcId: Buffer.alloc(16, 9), pairing: paired(Buffer.alloc(16, 9)), name: "TEST-PC", port: h.port(),
+      addresses: () => [], neighbours: async () => ["127.0.0.1"], intervalMs: 50 });
+    try {
+      c.start();
+      await until(() => h.got.authed);
+    } finally { c.stop(); h.close(); }
+  }],
   ["announce carries the id, flags and a name cut on a character boundary", () => {
     const b = hc.encodeAnnounce(Buffer.alloc(16, 1), 3, "é".repeat(40));
     assert.strictEqual(b.length, hc.ANNOUNCE_SIZE);
@@ -255,6 +269,9 @@ module.exports = [
     assert.deepStrictEqual(c.features, ["handTracking", "eyeGaze", "picoLayerSettings", "edgeWarp", "colorModes"]);
     assert.deepStrictEqual(c.refreshRates, [72, 90]);
     assert.strictEqual(c.wifi, null);
+    const quest = Buffer.from(b);   // rates above 180 Hz are unstable: never offered
+    quest.writeUInt32LE(3, 172); quest.writeFloatLE(144, 176); quest.writeFloatLE(180, 180); quest.writeFloatLE(207, 184);
+    assert.deepStrictEqual(hc.decodeCapabilities(quest).refreshRates, [144, 180]);
     b.writeUInt32LE(5745, 208); b.writeInt32LE(-48, 212); b.writeUInt32LE(1201, 216);
     assert.deepStrictEqual(hc.decodeCapabilities(b).wifi, { mhz: 5745, rssiDbm: -48, linkMbps: 1201 });
     assert.strictEqual(hc.decodeCapabilities(b.subarray(0, 100)), null);
@@ -306,6 +323,86 @@ module.exports = [
       h.send(hc.T.telemetry, b);
       await until(() => got.length === 1);
       assert.strictEqual(got[0].telemetry.battery.percent, 76);
+    } finally { c.stop(); h.close(); }
+  }],
+  ["an older headset app is offered the shipped APK, sent whole when its user asks, never while streaming", async () => {
+    const pcId = Buffer.alloc(16, 9), data = crypto.randomBytes(10000);
+    const apk = { versionCode: 70, versionName: "0.1.69", data, sha256: crypto.createHash("sha256").update(data).digest() };
+    const caps = (code, features) => { const b = capabilities(); b.writeUInt16LE(code, 2); b.writeBigUInt64LE(features, 164); return b; };
+    const can = 1n << BigInt(hc.FEATURES.appUpdate);
+    const h = fakeHeadset();
+    await h.ready;
+    const c = new hc.HeadsetControl({ pcId, pairing: paired(pcId), name: "TEST-PC", port: h.port(), addresses: () => ["127.0.0.1"], intervalMs: 50, apk: () => apk });
+    const of = (type) => h.got.messages.filter((m) => m.type === type).map((m) => m.payload);
+    let told = 0;
+    c.on("capabilities", () => told++);
+    try {
+      c.start();
+      await until(() => h.got.authed);
+      h.send(hc.T.updateRequest, Buffer.alloc(0));      // nothing was offered
+      h.send(hc.T.capabilities, caps(70, can));         // up to date
+      h.send(hc.T.capabilities, caps(64, 0n));          // older, but it does not know updates
+      await until(() => told === 2);
+      assert.deepStrictEqual([of(hc.T.updateOffer).length, of(hc.T.updateData).length], [0, 0]);
+      h.send(hc.T.capabilities, caps(69, can));
+      h.send(hc.T.capabilities, caps(69, can));         // sent again when it changes: one offer
+      await until(() => told === 4 && of(hc.T.updateOffer).length);
+      const [offer] = of(hc.T.updateOffer);
+      assert.strictEqual(of(hc.T.updateOffer).length, 1);
+      assert.ok(offer.equals(hc.encodeOffer(apk, KEY, c.peer.pcNonce, c.peer.hsNonce)));
+      const telemetry = Buffer.alloc(hc.TELEMETRY_SIZE);
+      telemetry.writeUInt16LE(1, 0); telemetry[7] = 1;
+      h.send(hc.T.telemetry, telemetry);
+      h.send(hc.T.updateRequest, Buffer.alloc(0));
+      await until(() => of(hc.T.updateData).length === 1);
+      assert.strictEqual(of(hc.T.updateData)[0].length, 4);   // no bytes: not now
+      telemetry[7] = 0;
+      h.send(hc.T.telemetry, telemetry);
+      h.send(hc.T.updateRequest, Buffer.alloc(0));
+      await until(() => of(hc.T.updateData).length === 4);
+      const parts = of(hc.T.updateData).slice(1);
+      assert.ok(parts.every((p) => p.length <= 4096));
+      assert.deepStrictEqual(parts.map((p) => p.readUInt32LE(0)), [0, 4092, 8184]);
+      assert.ok(Buffer.concat(parts.map((p) => p.subarray(4))).equals(data));
+    } finally { c.stop(); h.close(); }
+  }],
+  ["a headset that is not paired gets neither the offer nor the APK", async () => {
+    const pcId = Buffer.alloc(16, 9), data = Buffer.alloc(100);
+    const h = fakeHeadset({ key: null });
+    await h.ready;
+    const c = new hc.HeadsetControl({ pcId, pairing: new MemoryPairing(pcId), name: "TEST-PC", port: h.port(), addresses: () => ["127.0.0.1"], intervalMs: 50,
+      apk: () => ({ versionCode: 70, versionName: "0.1.69", data, sha256: Buffer.alloc(32) }) });
+    try {
+      c.start();
+      await until(() => h.got.messages.some((m) => m.type === hc.T.pairStart));
+      const b = capabilities();
+      b.writeBigUInt64LE(1n << BigInt(hc.FEATURES.appUpdate), 164);
+      h.send(hc.T.capabilities, b);
+      h.send(hc.T.updateRequest, Buffer.alloc(0));
+      await new Promise((r) => setTimeout(r, 200));
+      assert.ok(!h.got.messages.some((m) => m.type === hc.T.updateOffer || m.type === hc.T.updateData));
+    } finally { c.stop(); h.close(); }
+  }],
+  ["signs an update offer as the headset checks it (stream/tools/update_test.cpp)", () => {
+    const data = Buffer.from(Array.from({ length: 10000 }, (_, i) => (i * 7) & 255));
+    const o = hc.encodeOffer({ versionCode: 70, versionName: "0.1.69", data, sha256: crypto.createHash("sha256").update(data).digest() },
+      KEY, Buffer.alloc(16, 3), Buffer.alloc(16, 4));
+    assert.strictEqual(o.length, 88);
+    assert.strictEqual(o.subarray(56).toString("hex"), "b5b4c5f7e5b1e1a2cad2cc47415415fc62f795113e526d1a72ba65ab99c1dc51");
+  }],
+  ["the headset sends its log when asked; an older app or no headset gives an empty one", async () => {
+    const pcId = Buffer.alloc(16, 9), h = fakeHeadset();
+    await h.ready;
+    const c = new hc.HeadsetControl({ pcId, pairing: paired(pcId), name: "TEST-PC", port: h.port(), addresses: () => ["127.0.0.1"], intervalMs: 50 });
+    try {
+      assert.strictEqual(await c.headsetLog(), "");
+      c.start();
+      await until(() => h.got.authed && c.peer && c.peer.ready);
+      assert.strictEqual(await c.headsetLog(50), "", "no answer");
+      const asked = c.headsetLog();
+      await until(() => h.got.messages.filter((m) => m.type === hc.T.logRequest).length === 2);
+      for (const part of ["first ", "last", ""]) h.send(hc.T.logData, Buffer.from(part));
+      assert.strictEqual(await asked, "first last");
     } finally { c.stop(); h.close(); }
   }],
   ["encodes the Library as nl_control.h LibraryHeader + LibraryEntry, names cut on a character boundary", () => {

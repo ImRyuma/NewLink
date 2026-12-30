@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -24,7 +25,7 @@ struct EncoderConfig {
   // cost. Ignored for H.264.
   bool ten_bit = false;
   // Encoders with a QP map (HasQualityZone): quantizer offsets of the sharp zone and of the picture's borders (SetZone). Negative: more detail.
-  int zone_qp = -4, edge_qp = 6;
+  int zone_qp = -3, edge_qp = 3;
   // NVENC preset, 1 (fastest) to 7 (best quality). Ignored by the other encoders.
   int nvenc_preset = 1;
 };
@@ -42,12 +43,16 @@ class VideoEncoder {
   // Whether the encoder can spend more bits in one zone of the picture (SetZone).
   virtual bool HasQualityZone() const { return false; }
   // The sharp zone of the next frames, in fractions of the picture (x from the left, y from the top). An empty zone
-  // (x1 <= x0) turns it off: the same quality everywhere.
-  virtual void SetZone(float x0, float y0, float x1, float y1) {}
+  // (x1 <= x0) turns it off: the same quality everywhere. The offsets replace EncoderConfig's from then on.
+  virtual void SetZone(float x0, float y0, float x1, float y1, int zone_qp, int edge_qp) {}
+  // Called by Encode (NVENC in asynchronous mode only) once the picture is queued and before waiting for it, so that
+  // timing the GPU's work on the picture does not delay the encoder. Must return before long.
+  std::function<void()> on_queued;
 };
 
-// The QP map of a sharp zone (SetZone: x0, y0, x1, y1 in fractions of the picture): zone_qp inside it, edge_qp from a
-// quarter of the picture away from it, linear in between, 0 everywhere when the zone is empty. One value per block of
+// The QP map of a sharp zone (SetZone: x0, y0, x1, y1 in fractions of the picture): zone_qp inside it, edge_qp far
+// from it, 0 everywhere when the zone is empty. A slow, smooth fall: -4 to 6 in a straight line over a quarter of the
+// picture lost 7 dB from the zone's very edge on, seen as a circle in detailed scenes; this one loses 3 dB further out. One value per block of
 // block pixels, map_w x map_h blocks in raster order.
 inline void BuildZoneQpMap(const EncoderConfig& c, const float zone[4], int block, int map_w, int map_h, int8_t* map) {
   const bool on = zone[2] > zone[0] && zone[3] > zone[1];
@@ -56,12 +61,24 @@ inline void BuildZoneQpMap(const EncoderConfig& c, const float zone[4], int bloc
       int q = 0;
       if (on) {
         const float u = (bx + 0.5f) * block / float(c.width), v = (by + 0.5f) * block / float(c.height);
-        const float dx = std::max({zone[0] - u, u - zone[2], 0.0f}), dy = std::max({zone[1] - v, v - zone[3], 0.0f});
-        const float t = std::min(1.0f, std::max(dx, dy) / 0.25f);
+        // The ellipse inside the zone's box: a square of better quality showed its edges.
+        const float hx = (zone[2] - zone[0]) / 2, hy = (zone[3] - zone[1]) / 2;
+        const float out = std::hypot((u - zone[0]) / hx - 1, (v - zone[1]) / hy - 1) - 1;
+        const float x = std::clamp(out * std::min(hx, hy) / 0.45f, 0.0f, 1.0f), t = x * x * (3 - 2 * x);
         q = int(std::lround(c.zone_qp + (c.edge_qp - c.zone_qp) * t));
       }
       map[size_t(by) * size_t(map_w) + size_t(bx)] = int8_t(std::clamp(q, -51, 51));
     }
+}
+
+// A dotted circle, as squares of 2 * dot px to paint on a picture.
+constexpr int kRingDots = 48;
+inline void RingDots(int cx, int cy, float radius, int dot, D3D11_RECT out[kRingDots]) {
+  for (int i = 0; i < kRingDots; ++i) {
+    const float a = 6.2831853f * i / kRingDots;
+    const long x = cx + std::lround(radius * std::cos(a)), y = cy + std::lround(radius * std::sin(a));
+    out[i] = {x - dot, y - dot, x + dot, y + dot};
+  }
 }
 
 }  // namespace newlink
