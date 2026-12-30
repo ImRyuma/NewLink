@@ -1,5 +1,6 @@
 #include "panel.h"
 
+#include "chroma_key.h"
 #include "shared.h"
 
 #include <android/bitmap.h>
@@ -41,8 +42,11 @@ struct Strings {
       *library_desc, *beta, *big_screen, *leave_big_screen, *recenter,
       *usb_cable, *remote_connecting, *remote_hint,
       *link_title, *link_mode, *link_now, *link_none, *choose, *chosen, *back,
-      *address, *address_title, *address_hint, *call_unreachable, *call_refused, *pair_hint_away;
+      *address, *address_title, *address_hint, *call_unreachable, *call_unreachable_lan, *call_refused, *pair_hint_away,
+      *passthrough, *around, *around_note, *virtual_room, *real_room,
+      *key, *key_note, *key_color, *green, *blue, *magenta, *black, *hue, *tolerance, *tolerance_note;
   const char *link_names[5], *link_notes[5];   // by nlc::Link, 0: automatic
+  const char *update, *update_notes[9];               // by UpdateState (control.h)
 };
 const Strings kEn = {
     "Choose your PC",
@@ -72,7 +76,7 @@ const Strings kEn = {
     "Esc", "Enter", "Shift", "Caps",
     "Picture and sound", "Post-Sharpening", "Colours", "PC sound", "Microphone", "Auto", "Off", "Low", "Medium", "High",
     "Max", "Natural", "Vivid", "Saturated", "On", "Muted",
-    "The headset's super resolution sharpens the picture.", "The PC does not use it.",
+    "The headset already does it.", "The PC does not use it.",
     "Kept on this headset. Auto follows the settings of NewLink on the PC.",
     "Local dimming", "Deeper blacks; may glow around bright objects.",
     "Open the Library", "Library",
@@ -89,14 +93,28 @@ const Strings kEn = {
     "Enter an address", "PC at an address",
     "For a PC elsewhere, yours or a friend's. Its address is in NewLink on that PC: Settings > General, Remote access.",
     "No answer. On that PC, NewLink must be open and remote access turned on and ready.",
+    "No answer. On that PC, open NewLink, then Settings > General, Remote access: turn it on if it shows no address, and choose Allow for Windows Firewall.",
     "That PC did not accept. Try again, and check that NewLink is up to date on it.",
     "Give this code to the person at that PC: a window of NewLink asks for it there. Only once: the headset then finds this PC by itself.",
+    "Passthrough", "Around you", "Around NewLink's menus in VR and the desktop on the big screen.", "Virtual room", "Real room",
+    "Chroma key", "In a game: the real room in place of one colour.", "Key colour", "Green", "Blue", "Magenta", "Black",
+    "Hue", "Tolerance", "Higher: more shades of the colour vanish.",
     {"Automatic", "USB cable", "Hotspot", "Wi-Fi", "Internet"},
     {"The best one there is: a cable, then the network the headset is on, then the Internet.",
      "A cable to the PC, with USB tethering turned on (button below).",
      "The PC's own Wi-Fi, without a router: turn it on in NewLink on the PC, Settings > General.",
      "Your router's network, at home.",
      "From elsewhere: turn on remote access in NewLink on the PC, Settings > General."},
+    "Update",
+    {"",
+     "Update available: %s.",
+     "Receiving version %s…",
+     "Receiving version %s…",
+     "Confirm in the headset's window. NewLink then closes: open it again from your apps. No window? Install NewLink.apk from the PC by hand.",
+     "Allow NewLink to install apps in the settings (unknown apps), then press Update again. Otherwise, install NewLink.apk from the PC by hand.",
+     "The update did not arrive. Try again while nothing is streaming.",
+     "The update was not installed. Try again, or install NewLink.apk from the PC by hand.",
+     "Version %s is signed with another key: uninstall NewLink from this headset, then install NewLink.apk from the PC by hand."},
 };
 const Strings kFr = {
     "Choisis ton PC",
@@ -127,7 +145,7 @@ const Strings kFr = {
     "Échap", "Entrée", "Maj", "Verr. Maj",
     "Image et son", "Post-Sharpening", "Couleurs", "Son du PC", "Micro", "Auto", "Aucune", "Faible", "Moyenne", "Forte",
     "Max", "Naturelles", "Vives", "Saturées", "Activé", "Coupé",
-    "La super résolution du casque rend déjà l'image nette.", "Le PC ne l'utilise pas.",
+    "Le casque s'en charge déjà.", "Le PC ne l'utilise pas.",
     "Gardé sur ce casque. Auto suit les réglages de NewLink sur le PC.",
     "Local dimming", "Noirs plus profonds ; léger halo autour des objets clairs.",
     "Ouvrir la Bibliothèque", "Bibliothèque",
@@ -145,14 +163,28 @@ const Strings kFr = {
     "Saisir une adresse", "PC à une adresse",
     "Pour un PC ailleurs, le tien ou celui d'un ami. Son adresse est dans NewLink sur ce PC : Paramètres > Général, Accès à distance.",
     "Pas de réponse. Sur ce PC, NewLink doit être ouvert et l'accès à distance activé et prêt.",
+    "Pas de réponse. Sur ce PC, ouvre NewLink, puis Paramètres > Général, Accès à distance : active-le s'il n'affiche pas d'adresse, et choisis Autoriser pour le pare-feu Windows.",
     "Ce PC n'a pas accepté. Réessaie, et vérifie que NewLink y est à jour.",
     "Donne ce code à la personne devant ce PC : une fenêtre de NewLink le lui demande. Une seule fois : le casque retrouve ensuite ce PC tout seul.",
+    "Passthrough", "Autour de toi", "Autour des menus de NewLink en VR et du bureau sur grand écran.", "Pièce virtuelle", "Pièce réelle",
+    "Chroma key", "En jeu : la pièce réelle à la place d'une couleur.", "Couleur à remplacer", "Vert", "Bleu", "Magenta", "Noir",
+    "Teinte", "Tolérance", "Plus haute : plus de nuances de la couleur disparaissent.",
     {"Automatique", "Câble USB", "Hotspot", "Wi-Fi", "Internet"},
     {"La meilleure disponible : un câble, puis le réseau du casque, puis Internet.",
      "Un câble vers le PC, avec « Partage via USB » activé (bouton ci-dessous).",
      "Le Wi-Fi créé par le PC, sans routeur : active-le dans NewLink sur le PC, Paramètres > Général.",
      "Le réseau de ton routeur, à la maison.",
      "Depuis ailleurs : active l'accès à distance dans NewLink sur le PC, Paramètres > Général."},
+    "Mettre à jour",
+    {"",
+     "Mise à jour disponible : %s.",
+     "Réception de la version %s…",
+     "Réception de la version %s…",
+     "Confirme dans la fenêtre du casque. NewLink se ferme ensuite : rouvre-le depuis tes applis. Pas de fenêtre ? Installe NewLink.apk depuis le PC à la main.",
+     "Autorise NewLink à installer des applis dans les paramètres (applis inconnues), puis appuie encore sur Mettre à jour. Sinon, installe NewLink.apk depuis le PC à la main.",
+     "La mise à jour n'est pas arrivée. Réessaie quand rien n'est en cours de streaming.",
+     "La mise à jour n'a pas été installée. Réessaie, ou installe NewLink.apk depuis le PC à la main.",
+     "La version %s est signée avec une autre clé : désinstalle NewLink de ce casque, puis installe NewLink.apk depuis le PC à la main."},
 };
 
 std::string Format(const char* f, const std::string& a) {
@@ -572,6 +604,9 @@ void Panel::ConnectionChip(const std::string& pc, float right) {
 void Panel::Footer() {
   const Strings& t = french_ ? kFr : kEn;
   Text(Format(t.footer, kAppVersionName), L, kHeight - 26.0f, 16, kFaint);
+  // Under every screen, between their own bottom buttons.
+  if ((model_.features & nlc::kFeatPassthrough) && !passthrough_open_)
+    ButtonAt(kWidth / 2 - 140, 744, 280, 44, t.passthrough, {PanelAction::kPassthroughPage, {}}, false);
 }
 
 void Panel::ButtonAt(int x, int y, int w, int h, const std::string& label, PanelAction a, bool primary, bool enabled) {
@@ -730,6 +765,60 @@ void Panel::PaintLink() {
   Footer();
 }
 
+void Panel::PaintPassthrough() {
+  const Strings& t = french_ ? kFr : kEn;
+  const MenuSettings& s = model_.settings;
+  Header(t.passthrough);
+  const int rh = 70, ch = 46, step = 76, cx = int(L + 420), cw = int(R - L - 440);
+  float y = 150;
+  auto row = [&](const char* name, const char* note) {
+    Glass(L, y, W, rh, 20, 0x0AFFFFFF);
+    Text(name, L + 24, y + (note ? 28 : 42), 21, kText, true);
+    if (note) Wrap(note, L + 24, y + 47, 15, 17, 380, kDim);
+  };
+  auto action = [](int MenuSettings::*setting, int value) {
+    PanelAction a{PanelAction::kSetting, {}};
+    a.value = value;
+    a.setting = setting;
+    return a;
+  };
+  // One choice per value of a setting; ends the row.
+  auto choices = [&](const std::vector<std::string>& labels, const std::vector<int>& values, int MenuSettings::*setting,
+                     bool enabled = true) {
+    std::vector<PanelAction> acts;
+    int sel = -1;
+    for (int v : values) {
+      if (v == s.*setting) sel = int(acts.size());
+      acts.push_back(action(setting, v));
+    }
+    Choices(cx, int(y) + (rh - ch) / 2, cw, ch, labels, sel, acts, enabled);
+    y += step;
+  };
+  row(t.around, t.around_note);
+  choices({t.virtual_room, t.real_room}, {0, 1}, &MenuSettings::passthrough);
+  row(t.key, t.key_note);
+  choices({t.off, t.on}, {0, 1}, &MenuSettings::key);
+  row(t.key_color, nullptr);
+  {
+    const ChromaKey k = ChromaKey::Make(s.key_color, s.key_tolerance);
+    uint32_t argb = s.key ? 0xFF : 0x40;
+    for (float c : k.rgb) argb = argb << 8 | uint32_t(c * 255 + 0.5f);
+    Circle(cx - 40, y + rh / 2, 15, 0x66FFFFFF);
+    Circle(cx - 40, y + rh / 2, 13, argb);
+  }
+  choices({t.green, t.blue, t.magenta, t.black}, {120, 240, 300, ChromaKey::kBlack}, &MenuSettings::key_color, s.key);
+  row(t.hue, nullptr);
+  Slider(cx, int(y) + (rh - ch) / 2, cw, ch, std::max(0, s.key_color), 0, 345, 15, action(&MenuSettings::key_color, 0),
+         s.key_color < 0 ? "–" : std::to_string(s.key_color) + "°", s.key);
+  y += step;
+  row(t.tolerance, t.tolerance_note);
+  Slider(cx, int(y) + (rh - ch) / 2, cw, ch, s.key_tolerance, 5, 100, 5, action(&MenuSettings::key_tolerance, 0),
+         std::to_string(s.key_tolerance) + " %", s.key);
+  y += step;
+  ButtonAt(int(L), 696, 220, 52, t.back, {PanelAction::kPassthroughPage, {}}, false);
+  Footer();
+}
+
 void Panel::PaintGameMenu() {
   const Strings& t = french_ ? kFr : kEn;
   const PanelModel& m = model_;
@@ -780,7 +869,7 @@ void Panel::PaintGameMenu() {
       PanelAction a{PanelAction::kSharpen, {}};
       a.value = levels[i];
       acts.push_back(a);
-      if (levels[i] == m.sharpen) sel = i;
+      if (levels[i] == (m.sharpen_by_runtime ? 0 : m.sharpen)) sel = i;
     }
     Choices(cx, int(y + pad), cw, ch, labels, sel, acts, !m.sharpen_by_runtime);
     y += step;
@@ -885,9 +974,9 @@ void Panel::PaintLibrary() {
   Footer();
 }
 
-void Panel::Slider(int x, int y, int w, int h, int value, int lo, int hi, int step, PanelAction::Kind kind,
+void Panel::Slider(int x, int y, int w, int h, int value, int lo, int hi, int step, PanelAction a,
                    const std::string& label, bool enabled) {
-  PanelAction down{kind, {}}, up{kind, {}};
+  PanelAction down = a, up = a;
   down.value = std::max(lo, value - step);
   up.value = std::min(hi, value + step);
   ButtonAt(x, y, 80, h, "−", down, false, enabled && value > lo);
@@ -900,7 +989,6 @@ void Panel::Slider(int x, int y, int w, int h, int value, int lo, int hi, int st
   Text(label, bx + bw / 2, by - 14, 19, kText, true, 1);
   const int n = (hi - lo) / step;
   for (int i = 0; i <= n; i++) {   // invisible targets, one per value, over the bar
-    PanelAction a{kind, {}};
     a.value = lo + i * step;
     const float sx = bx + bw * (i - 0.5f) / n;
     buttons_.push_back({int(sx), y, int(bw / n) + 1, h, a, enabled});
@@ -924,11 +1012,11 @@ void Panel::PaintLibrarySettings() {
   char v[64];
   row(t.render_res, t.render_note);
   std::snprintf(v, sizeof v, t.per_eye, int(s.eye_size));
-  Slider(cx, int(y + (rh - ch) / 2), cw, ch, int(s.eye_size), 1440, 3168, 96, PanelAction::kRenderSize, v);
+  Slider(cx, int(y + (rh - ch) / 2), cw, ch, int(s.eye_size), 1440, 3168, 96, {PanelAction::kRenderSize, {}}, v);
   y += rh + 14;
   row(t.bitrate, t.bitrate_note);
   std::snprintf(v, sizeof v, "%d Mb/s", int(s.mbps));
-  Slider(cx, int(y + (rh - ch) / 2), cw, ch, int(s.mbps), 20, 200, 10, PanelAction::kLibBitrate, v);
+  Slider(cx, int(y + (rh - ch) / 2), cw, ch, int(s.mbps), 20, 200, 10, {PanelAction::kLibBitrate, {}}, v);
   y += rh + 14;
   row(t.pc_sound, nullptr);
   PanelAction on{PanelAction::kLibAudio, {}}, off{PanelAction::kLibAudio, {}};
@@ -1009,6 +1097,13 @@ void Panel::PaintHome() {
   else ButtonAt(int(dx + 32), by, bw, 64, t.show_desktop, {PanelAction::kLaunchDesktop, {}}, false);
 
   Text(t.menu_hint_home, L, 676, kSmall, kFaint, false, 0, W);
+  if (c.update > kNoUpdate && c.update <= kUpdateOtherKey) {   // a newer version of this app, on the PC
+    const bool coming = c.update == kUpdateDownloading || c.update == kUpdateReady;
+    ButtonAt(int(L), 696, 200, 52, coming ? std::to_string(c.update_percent) + " %" : t.update, {PanelAction::kUpdate, {}}, true, !coming);
+    const bool warn = c.update >= kUpdateNotAllowed;
+    const bool line = c.update <= kUpdateReady;   // one line, level with the button
+    Wrap(Format(t.update_notes[c.update], c.update_version), L + 216, line ? 728 : 708, line ? kSmall : 16, 20, W - 216 - 396, warn ? kWarn : kDim);
+  }
   LinkButton(int(R) - 380, 696, 380, 52);
   Footer();
 }
@@ -1048,7 +1143,7 @@ void Panel::PaintPcList() {
       Rect(L + 28, y + 30, 52, 36, 6, p.last_used ? kAccent : kDim, 3);
       Rect(L + 46, y + 70, 16, 6, 2, p.last_used ? kAccent : kDim);
       Text(p.name, L + 104, y + 48, 26, kText, true, 0, W - 400);
-      std::string sub = p.away ? t.link_names[nlc::kLinkInternet] : p.last_used ? t.last_used : t.available;
+      std::string sub = p.away ? t.link_names[p.lan ? nlc::kLinkWifi : nlc::kLinkInternet] : p.last_used ? t.last_used : t.available;
       if (p.flags & nlc::kSteamVrRunning) sub += std::string(" · ") + t.steamvr_open;
       Text(sub, L + 104, y + 80, kSmall, kDim, false, 0, W - 400);
       PanelAction a{PanelAction::kChoose, p.id};
@@ -1069,7 +1164,7 @@ void Panel::PaintAddress() {
   Glass(L, 176, cw, 88, 24, kSurface);
   Text(address_.empty() ? "0.0.0.0" : address_, L + 28, 234, 38, address_.empty() ? kFaint : kText, true, 0, cw - 56);
   const bool failed = c.call == Control::Snapshot::kUnreachable || c.call == Control::Snapshot::kRefused;
-  Wrap(failed ? c.call == Control::Snapshot::kRefused ? t.call_refused : t.call_unreachable : t.address_hint, L, 310, 22, 32, cw,
+  Wrap(failed ? c.call == Control::Snapshot::kRefused ? t.call_refused : c.lan ? t.call_unreachable_lan : t.call_unreachable : t.address_hint, L, 310, 22, 32, cw,
        failed ? kWarn : kDim);
   in_addr parsed;
   PanelAction call{PanelAction::kCallAddress, {}};
@@ -1140,6 +1235,7 @@ void Panel::Paint() {
 
   Background();
   if (link_open_ && !c.pairing) { PaintLink(); return; }
+  if (passthrough_open_ && !c.pairing) { PaintPassthrough(); return; }
 
   // The immersive activity before SteamVR's picture arrives.
   if (m.vr_activity && !m.streaming && !(m.vr_home && c.launch_target == 0)) {
@@ -1182,8 +1278,8 @@ void Panel::Paint() {
     std::string name = c.wanted.name.empty() ? "PC" : c.wanted.name;
     Header("NewLink");
     Dots(270);
-    Text(Format(c.remote ? t.remote_connecting : heard ? t.connecting_to : t.waiting_for, name), kWidth / 2.0f, 350, 36, kText, true, 1, W);
-    if (!heard) Text(c.remote ? t.remote_hint : t.waiting_hint, kWidth / 2.0f, 404, 22, kDim, false, 1, W);
+    Text(Format(c.remote && !c.lan ? t.remote_connecting : heard ? t.connecting_to : t.waiting_for, name), kWidth / 2.0f, 350, 36, kText, true, 1, W);
+    if (!heard) Text(c.remote && !c.lan ? t.remote_hint : t.waiting_hint, kWidth / 2.0f, 404, 22, kDim, false, 1, W);
     ButtonAt(kWidth / 2 - 200, 500, 400, 64, t.other_pc, {PanelAction::kShowList, {}}, false);
     LinkButton(kWidth / 2 - 200, 584, 400, 64);
     Footer();
@@ -1193,7 +1289,7 @@ void Panel::Paint() {
   if (c.call == Control::Snapshot::kCalling) {
     Header("NewLink");
     Dots(270);
-    Text(Format(t.remote_connecting, c.call_host), kWidth / 2.0f, 350, 36, kText, true, 1, W);
+    Text(Format(c.lan ? t.connecting_to : t.remote_connecting, c.call_host), kWidth / 2.0f, 350, 36, kText, true, 1, W);
     ButtonAt(kWidth / 2 - 200, 500, 400, 64, t.other_pc, {PanelAction::kShowList, {}}, false);
     Footer();
     return;
@@ -1223,9 +1319,12 @@ PanelAction Panel::Update(const PanelModel& m, float u, float v, bool click) {
   s += "|z" + std::to_string(m.desktop_size) + "|lp" + std::to_string(m.library_page) + "|ls" + std::to_string(m.library_settings) + std::to_string(c.has_lib_settings) + "," +
        std::to_string(c.lib_settings.eye_size) + "," + std::to_string(c.lib_settings.mbps) + "," +
        std::to_string(c.lib_settings.audio);
+  s += "|u" + std::to_string(c.update) + "," + std::to_string(c.update_percent) + c.update_version;
   if (dots_) s += "|d" + std::to_string(NowNs() / 33000000);   // the loading dots move: 30 repaints per second
   if (m.streaming && !m.menu_open) link_open_ = false;   // the menu closed
   s += std::string("|r") + (c.remote ? "1" : "0") + (m.usb_sharing ? "1" : "0") + std::to_string(c.link) + std::to_string(c.link_mode) + (link_open_ ? "o" : "");
+  s += std::string("|p") + (passthrough_open_ ? "o" : "") + ((m.features & nlc::kFeatPassthrough) ? "1" : "0") + std::to_string(m.settings.passthrough) +
+       std::to_string(m.settings.key) + "," + std::to_string(m.settings.key_color) + "," + std::to_string(m.settings.key_tolerance);
   if (c.connected || c.wanting) address_open_ = false;   // the address led to a PC
   s += "|a" + std::to_string(c.call) + (address_open_ ? "o" + address_ : "");
   signature_ = s;
@@ -1243,6 +1342,10 @@ PanelAction Panel::Update(const PanelModel& m, float u, float v, bool click) {
   if (click && hover >= 0) act = buttons_[size_t(hover)].action;
   if (act.kind == PanelAction::kLinkPage) {   // painted from the next frame on
     link_open_ = !link_open_;
+    act = {};
+  } else if (act.kind == PanelAction::kPassthroughPage) {
+    passthrough_open_ = !passthrough_open_;
+    link_open_ = false;
     act = {};
   } else if (act.kind == PanelAction::kAddressPage) {
     address_open_ = !address_open_;

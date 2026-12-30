@@ -21,7 +21,7 @@ constexpr uint32_t kDecoderCodecs = (1u << nlp::kH264) | (1u << nlp::kHevc);
 // What this app does with the NewLink stream (Capabilities::features, high bits).
 constexpr uint64_t kAppFeatures = nlc::kFeatEdgeWarp | nlc::kFeatColorModes | nlc::kFeatAudioOut |
                                   nlc::kFeatMicrophone | nlc::kFeatSharpen | nlc::kFeatSaturation |
-                                  nlc::kFeatAudioSettings;
+                                  nlc::kFeatAudioSettings | nlc::kFeatAppUpdate;
 
 // The control channel (PC list, connection to the chosen PC, launch requests), started once for the process.
 Control& SharedControl();
@@ -43,6 +43,10 @@ constexpr const char* kMicPermission = "android.permission.RECORD_AUDIO";
 bool HasPermission(JNIEnv* env, jobject activity, const char* name);
 // Asks for those of `names` not granted yet, in one request (the headset shows one dialog after the other).
 void RequestPermissions(JNIEnv* env, jobject activity, std::initializer_list<const char*> names);
+
+// The update of this app (Control::Snapshot::update), once a frame: `asked` when the user pressed its button. Hands an APK
+// that arrived to Android's installer and follows its answer.
+void FollowUpdate(JNIEnv* env, jobject activity, const Control::Snapshot& s, bool asked);
 
 // Starts recording the headset microphone for the PC (kMicrophone, mono 10 ms blocks, numbered with *seq), while the
 // PC asks for it (StreamConfig kMicToPc). muted (may be null): silence instead. voice: Microphone::Start's.

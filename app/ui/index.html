@@ -80,6 +80,7 @@
             <div class="eyebrow" data-i18n="app.home.headset">Headset</div>
             <h2 id="hmdName">—</h2>
             <div class="meta" id="hmdMeta"></div>
+            <p class="note" id="hmdUpdate" hidden></p>
             <div class="actions">
               <button class="btn primary" id="steamvrBtn" data-i18n="app.home.launchSteamVR">Launch SteamVR</button>
             </div>
@@ -95,8 +96,10 @@
         <div class="tiles" id="tiles"></div>
         <div id="linkMode"></div>
 
-        <div class="section-title"><h3 data-i18n="app.home.presets">Streaming presets</h3><span class="sub" id="presetState"></span></div>
-        <div class="presets" id="presets"></div>
+        <details id="presetFold" open>
+          <summary class="section-title"><h3 data-i18n="app.home.presets">Streaming presets</h3><span class="sub" id="presetState"></span></summary>
+          <div class="presets" id="presets"></div>
+        </details>
       </section>
 
       <!-- Settings -->
@@ -119,7 +122,7 @@
             <div class="card body-card">
               <div class="body-head">
                 <div>
-                  <h3 data-i18n="app.tracking.body.title">Full body · PICO Motion Tracker</h3>
+                  <h3 id="bodyTitle" data-i18n="app.tracking.body.title">Full body · PICO Motion Tracker</h3>
                   <p class="sub" id="trackerState"></p>
                 </div>
                 <label class="switch"><input type="checkbox" id="bodySwitch" aria-label="PICO Motion Tracker"><span></span></label>

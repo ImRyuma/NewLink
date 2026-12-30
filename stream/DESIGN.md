@@ -69,5 +69,5 @@ devices. Not followed yet: the render size (`eyeSize`), set when SteamVR starts.
    tracking, desktop mode, adaptive bitrate, edge compression and the foveated encoder (PICO 4 Pro eye tracking).
 2. Other headsets with the same app: Meta Quest, VIVE (standard OpenXR, vendor extensions optional).
 3. Native NVENC / AMF paths (lower latency than Media Foundation, slices, intra refresh), AV1 where the headset
-   decodes it, and per-region quality (a QP map) as an alternative to the foveated warp.
+   decodes it.
 4. UDP transport with loss recovery. (Pairing with a code: done; the stream stays unencrypted on the local network.)

@@ -104,6 +104,22 @@ module.exports = [
     assert.strictEqual(p.rename(f, a, ""), null);
     assert.throws(() => p.rename(f, "default", "x"));
   }],
+  ["moves a headset in the list, and keeps the order in the file", () => {
+    const f = p.normalize(p.migrate(flat(), { deviceId: "A", now }));
+    const [a, b, c] = ["A", "B", "C"].map(p.deviceKey);
+    p.ensureProfile(f, b);
+    p.ensureProfile(f, c);
+    const ids = (x) => p.listHeadsets(x).map((h) => h.id);
+    p.move(f, c, -1);
+    assert.deepStrictEqual(ids(f), [a, c, b]);
+    p.move(f, a, 1);
+    p.move(f, b, 1);    // already last
+    p.move(f, c, -1);   // already first
+    p.ensureProfile(f, a, { reportedName: "PICO 4" });   // connecting again does not move it
+    assert.deepStrictEqual(ids(p.normalize(JSON.parse(JSON.stringify(f)))), [c, a, b]);
+    assert.throws(() => p.move(f, "default", 1));
+    assert.throws(() => p.move(f, a, 2));
+  }],
   ["merges the two identities of one headset", () => {
     const f = p.normalize(p.migrate(flat(), { deviceId: "pico-id", modelId: "pico4pro", now }));
     const pico = p.deviceKey("pico-id"), app = p.deviceKey("app-id");
@@ -129,6 +145,13 @@ module.exports = [
     assert.deepStrictEqual(Object.keys(g.profiles), ["default"]);
     assert.strictEqual(g.global.lastUsedDeviceId, "default");
     assert.throws(() => p.merge(g, "default", pico));
+  }],
+  ["does not merge two different headset models", () => {
+    const f = p.normalize(p.migrate(flat(), { deviceId: "A", modelId: "vivexrelite", now }));
+    const a = p.deviceKey("A"), b = p.deviceKey("B");
+    p.ensureProfile(f, b, { modelId: "vivefocus3", now });
+    assert.throws(() => p.merge(f, b, a), /two headset models/);
+    assert.ok(f.headsets[a] && f.headsets[b] && f.profiles[b], "both are left as they were");
   }],
   ["a new headset starts from its model's preset on top of the copied settings", () => {
     const f = p.migrate(flat());

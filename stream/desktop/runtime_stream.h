@@ -8,10 +8,13 @@
 #include <vector>
 
 // The headset microphone, shared with desktop mode (desktop.cpp).
-// Output it plays into, from --mic: "" the first virtual audio cable (FindVirtualCable), "off" none, else that name.
-std::string MicOutput(const std::string& option);
 // A kMicrophone message as 48 kHz stereo samples for AudioPlayback::Push (mono doubled); empty when malformed.
 std::vector<int16_t> MicStereo(const uint8_t* data, size_t size);
+
+// The settings NewLink changes while it streams (engine.js writeStreamLive, "key=N" lines), "" when it wrote none, and
+// one of them (`missing` when it is not there).
+std::string LiveSettings();
+int LiveSetting(const std::string& text, const std::string& key, int missing);
 
 struct RuntimeStreamOptions {
   std::string host, audio;

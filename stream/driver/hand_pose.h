@@ -114,4 +114,16 @@ inline void BuildHand(bool left, const FingerCurl& curl, vr::VRBoneTransform_t* 
   for (int j = 0; j < 2; j++) out[3 + j].orientation = TurnAboutZ(out[3 + j].orientation, thumb_fist[j] * curl.thumb);
 }
 
+// An angular velocity in the room's axes (OpenXR) as SteamVR wants it: in the axes of the device itself, turned by q
+// (x y z w). Valve's documentation says "driver world space", but SteamVR turns the device about its own axes: with the
+// room's, a tilted controller is predicted about the wrong one and a straight swing bends. Monado, ALVR and OpenVR Space
+// Calibrator (for PICO) convert it the same way.
+inline void TurnInOwnAxes(const float q[4], const float room[3], double own[3]) {
+  const double x = -q[0], y = -q[1], z = -q[2], w = q[3];   // the inverse rotation
+  const double tx = 2 * (y * room[2] - z * room[1]), ty = 2 * (z * room[0] - x * room[2]), tz = 2 * (x * room[1] - y * room[0]);
+  own[0] = room[0] + w * tx + y * tz - z * ty;
+  own[1] = room[1] + w * ty + z * tx - x * tz;
+  own[2] = room[2] + w * tz + x * ty - y * tx;
+}
+
 }  // namespace newlink

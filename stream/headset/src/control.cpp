@@ -1,5 +1,6 @@
 #include "control.h"
 #include "links.h"
+#include "shared.h"
 
 #include "../../src/nl_auth.h"
 
@@ -50,6 +51,7 @@ constexpr int64_t kCallNs = 15000000000;    // an Internet call without an answe
 void Control::Start(const std::string& files_dir, const std::string& headset_name) {
   dir_ = files_dir;
   name_ = headset_name;
+  std::remove(UpdatePath().c_str());   // left by an update that ended this app
   // Headset identifier (created once) and the paired PCs.
   SharedPairing().Init(dir_);
   headset_id_ = SharedPairing().headset_id();
@@ -123,10 +125,20 @@ void Control::SaveRemote() {
 
 bool Control::LinkAllowed(int link) const {
   if (!link_mode_ || link == link_mode_) return true;
+  // Windows gives 192.168.137.x to its hotspot and to any connection it shares (ICS), such as an access point plugged
+  // into the PC: for the headset both are Wi-Fi.
+  if (link_mode_ == int(nlc::kLinkWifi) && link == int(nlc::kLinkHotspot)) return true;
+  if (link == int(nlc::kLinkInternet) && Near(wanted_)) return link_mode_ != int(nlc::kLinkUsb);   // called at an address of this network
   // The PC gives its Internet address over a local connection only: without one, or with one that no longer answers,
   // the Internet mode would wait forever next to the PC.
   return link_mode_ == int(nlc::kLinkInternet) &&
          (!remotes_.count(wanted_) || (remote_on_ && client_ < 0 && NowNs() - calling_ns_ > kCallNs));
+}
+
+// Whether this PC is known at an address of the local network, typed by the user. mu_ held.
+bool Control::Near(const Id& id) const {
+  const auto it = remotes_.find(id);
+  return it != remotes_.end() && links::IsLocal(FixedString(it->second.host, sizeof it->second.host));
 }
 
 void Control::SetLinkMode(int mode) {
@@ -160,7 +172,7 @@ void Control::FollowRemote() {
     const auto it = remotes_.find(wanted_);
     // A connection that works stays, even back home: the next one is made over the local network.
     const bool only = link_mode_ == int(nlc::kLinkInternet);
-    const bool away = only || (!link_mode_ && now - wanting_ns_ > kForgetNs && (!heard || (remote_on_ && client_ >= 0)));
+    const bool away = only || ((!link_mode_ || (Near(wanted_) && link_mode_ != int(nlc::kLinkUsb))) && now - wanting_ns_ > kForgetNs && (!heard || (remote_on_ && client_ >= 0)));
     const bool here = client_ >= 0 && client_link_ != int(nlc::kLinkInternet);   // the next call takes the address given here
     const bool want = wanting_ && it != remotes_.end() && away && !here && SharedPairing().Find(wanted_, &key);
     stop = remote_on_ && (!want || remote_id_ != wanted_);
@@ -175,7 +187,7 @@ void Control::FollowRemote() {
   }
   if (stop) links::StopRemote();
   if (start) {
-    LOGI("control: the PC is not on this network, calling it over the Internet");
+    LOGI("control: the PC is not heard on this network, calling its address");
     links::StartRemote(FixedString(r.host, sizeof r.host), r.port, headset_id_.data(), key.data(), r.fingerprint);
   }
 }
@@ -233,7 +245,8 @@ void Control::FollowCall() {
     wanting_ = true;
     wanted_ = id;
     wanting_ns_ = NowNs() - kForgetNs - 1;   // not heard here for long enough: called at once
-    if (link_mode_ && link_mode_ != int(nlc::kLinkInternet)) SetLinkModeLocked(nlc::kLinkAuto);
+    if (link_mode_ && link_mode_ != int(nlc::kLinkInternet) && !(Near(id) && link_mode_ != int(nlc::kLinkUsb)))
+      SetLinkModeLocked(nlc::kLinkAuto);
     LOGI("control: the address answers, %s", state.size() > 168 ? "paired" : "a PC paired already");
   }
 }
@@ -254,6 +267,7 @@ Control::Snapshot Control::Get() {
     c.id = id;
     c.name = SharedPairing().Name(id);
     c.away = true;
+    c.lan = Near(id);
     c.last_used = has_last_ && id == last_id_;
     if (!c.name.empty() && std::none_of(s.pcs.begin(), s.pcs.end(), [&](const Pc& p) { return p.id == c.id; })) s.pcs.push_back(c);
   }
@@ -266,6 +280,8 @@ Control::Snapshot Control::Get() {
   if (wanting_ && s.wanted.name.empty() && has_last_ && wanted_ == last_id_) s.wanted.name = last_name_;
   if (wanting_ && s.wanted.name.empty()) s.wanted.name = SharedPairing().Name(wanted_);
   s.link = client_ >= 0 && authed_ ? client_link_ : 0;
+  if (s.link == int(nlc::kLinkInternet) && Near(pc_id_)) s.link = int(nlc::kLinkWifi);
+  s.lan = call_ == Snapshot::kNoCall ? Near(wanted_) : links::IsLocal(call_host_);
   s.link_mode = link_mode_;
   s.remote = remote_on_;
   s.connected = client_ >= 0 && authed_;
@@ -285,12 +301,16 @@ Control::Snapshot Control::Get() {
     s.pairing_wrong = call_wrong_;
   }
   s.flags = flags_;
+  s.steamvr_closed_ns = steamvr_closed_ns_;
   s.launch_target = launch_target_;
   s.launch_result = launch_result_;
   s.launch_ns = launch_ns_;
   s.library = library_;
   s.has_lib_settings = has_lib_settings_;
   s.lib_settings = lib_settings_;
+  s.update = update_;
+  s.update_percent = update_file_.percent();
+  s.update_version = FixedString(offer_.version, sizeof offer_.version);
   return s;
 }
 
@@ -311,10 +331,26 @@ void Control::ShowList() {
   if (client_ >= 0) shutdown(client_, SHUT_RDWR);
 }
 
+// The end of Android's log for this app (it can read no other's): NewLink's lines and any error.
+static std::string OwnLog() {
+  constexpr size_t kKept = 256 << 10;
+  std::string s;
+  FILE* p = popen("logcat -d -v time NewLink:V '*:E' 2>/dev/null", "r");
+  if (!p) return s;
+  char b[4096];
+  for (size_t n; (n = fread(b, 1, sizeof b, p)) > 0;) {
+    s.append(b, n);
+    if (s.size() > 2 * kKept) s.erase(0, s.size() - kKept);
+  }
+  pclose(p);
+  if (s.size() > kKept) s.erase(0, s.size() - kKept);
+  return s;
+}
+
 bool Control::SendLocked(uint8_t type, const void* data, size_t size) {
   if (client_ < 0) return false;
-  uint8_t m[5 + 512];
-  if (size > 512) return false;
+  uint8_t m[5 + nlc::kMaxPayload];
+  if (size > nlc::kMaxPayload) return false;
   m[0] = type;
   uint32_t n = uint32_t(size);
   std::memcpy(m + 1, &n, 4);
@@ -342,10 +378,17 @@ bool Control::Launch(uint32_t target) {
   nlc::Launch l{target};
   if (!authed_ || !SendLocked(nlc::kLaunch, &l, sizeof l)) return false;
   launch_target_ = int(target);
+  steamvr_closed_ns_ = 0;
   launch_result_ = -1;
   launch_ns_ = NowNs();
   LOGI("control: asked the PC to start target %u", target);
   return true;
+}
+
+void Control::SetFlags(uint32_t flags) {
+  if (flags & nlc::kSteamVrRunning) steamvr_closed_ns_ = 0;
+  else if (flags_ & nlc::kSteamVrRunning) steamvr_closed_ns_ = NowNs();
+  flags_ = flags;
 }
 
 void Control::ClearLaunch() {
@@ -359,6 +402,7 @@ bool Control::LaunchGame(uint32_t id) {
   nlc::LaunchGame l{id};
   if (!authed_ || !SendLocked(nlc::kLaunchGame, &l, sizeof l)) return false;
   launch_target_ = nlc::kGame;
+  steamvr_closed_ns_ = 0;
   launch_result_ = -1;
   launch_ns_ = NowNs();
   LOGI("control: asked the PC to start game %u", id);
@@ -369,6 +413,18 @@ void Control::SetLibrarySettings(const nlc::LibrarySettings& s) {
   std::lock_guard<std::mutex> g(mu_);
   lib_settings_ = s;
   if (authed_) SendLocked(nlc::kLibrarySettings, &s, sizeof s);
+}
+
+void Control::StartUpdate() {
+  std::lock_guard<std::mutex> g(mu_);
+  if (!authed_ || update_ == kNoUpdate || update_ == kUpdateDownloading) return;
+  update_ = update_file_.Begin(offer_, UpdatePath()) && SendLocked(nlc::kUpdateRequest, nullptr, 0) ? kUpdateDownloading : kUpdateFailed;
+  LOGI("control: asked the PC for version %u of this app", offer_.version_code);
+}
+
+void Control::SetUpdateState(int state) {
+  std::lock_guard<std::mutex> g(mu_);
+  update_ = state;
 }
 
 void Control::QuitGame() {
@@ -506,7 +562,7 @@ void Control::Serve(int c) {
     code_.clear();
     pc_id_ = id;
     connected_name_ = FixedString(h.name, sizeof h.name);
-    flags_ = h.flags;
+    SetFlags(h.flags);
     launch_target_ = 0;
     launch_result_ = -1;
     library_.clear();
@@ -520,12 +576,23 @@ void Control::Serve(int c) {
     if (n > nlc::kMaxPayload) break;
     buf.resize(n);
     if (n && !RecvAll(c, buf.data(), n)) break;
+    if (head[0] == nlc::kLogRequest && authed_) {
+      const std::string log = OwnLog();   // read without the lock, which the display takes
+      for (size_t at = 0;; at += nlc::kMaxPayload) {
+        const size_t len = at < log.size() ? std::min<size_t>(log.size() - at, nlc::kMaxPayload) : 0;
+        std::lock_guard<std::mutex> g(mu_);
+        if (!SendLocked(nlc::kLogData, log.data() + std::min(at, log.size()), len) || !len) break;
+      }
+      continue;
+    }
     std::lock_guard<std::mutex> g(mu_);
     if (head[0] >= nlc::kAuth && head[0] <= nlc::kPairResult) {
       if (!OnSecurity(head[0], buf.data(), n)) break;
     } else if (head[0] == nlc::kStatus && n >= sizeof(nlc::Status)) {
       const uint32_t was = flags_;
-      std::memcpy(&flags_, buf.data(), 4);
+      uint32_t now;
+      std::memcpy(&now, buf.data(), 4);
+      SetFlags(now);
       NoteDriverLink();
       // The Library's game ended (quit or closed by itself): its launch is over, the list is free again.
       if ((was & nlc::kGameRunning) && !(flags_ & nlc::kGameRunning) && launch_target_ == nlc::kGame)
@@ -555,10 +622,29 @@ void Control::Serve(int c) {
       nlc::Remote r;
       std::memcpy(&r, buf.data(), sizeof r);
       r.host[sizeof r.host - 1] = 0;
+      // The address of the local network the user typed, in use now, is not lost for the Internet one.
+      if (client_link_ == int(nlc::kLinkInternet) && Near(pc_id_)) continue;
       if (r.port && r.host[0]) remotes_[pc_id_] = r;
       else remotes_.erase(pc_id_);
       SaveRemote();
       LOGI("control: remote access to %s %s", connected_name_.c_str(), r.port ? "on" : "off");
+    } else if (head[0] == nlc::kUpdateOffer && n >= sizeof(nlc::UpdateOffer) && authed_) {
+      nlc::UpdateOffer o;
+      std::memcpy(&o, buf.data(), sizeof o);
+      Pairing::Key key;
+      // Not while one is on its way to the installer: the user may be confirming it.
+      const bool busy = update_ == kUpdateDownloading || update_ == kUpdateReady || update_ == kUpdateInstalling;
+      if (!busy && SharedPairing().Find(pc_id_, &key) && UpdateFile::Genuine(o, kAppVersionCode, key.data(), pc_nonce_, hs_nonce_)) {
+        offer_ = o;
+        update_ = kUpdateOffered;
+        LOGI("control: %s has version %u of this app", connected_name_.c_str(), o.version_code);
+      }
+    } else if (head[0] == nlc::kUpdateData && update_ == kUpdateDownloading) {
+      const auto r = update_file_.Add(buf.data(), n);
+      if (r != UpdateFile::kMore) {
+        update_ = r == UpdateFile::kDone ? kUpdateReady : kUpdateFailed;
+        LOGI("control: the update %s", r == UpdateFile::kDone ? "is here" : "did not arrive whole");
+      }
     } else if (head[0] == nlc::kLibrarySettings && n >= sizeof(nlc::LibrarySettings)) {
       std::memcpy(&lib_settings_, buf.data(), sizeof lib_settings_);
       has_lib_settings_ = true;
@@ -582,6 +668,8 @@ void Control::Serve(int c) {
   client_ = -1;
   calling_ns_ = NowNs();
   authed_ = false;
+  if (update_ == kUpdateDownloading) update_file_.Fail();
+  if (update_ != kUpdateReady && update_ != kUpdateInstalling) update_ = kNoUpdate;   // offered again by the next connection
   NoteDriverLink();
   code_.clear();
   LOGI("control: disconnected from %s", connected_name_.c_str());

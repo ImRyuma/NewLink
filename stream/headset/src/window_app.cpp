@@ -121,6 +121,9 @@ void RequestPermissions(JNIEnv* env, jobject activity, std::initializer_list<con
     if (!HasPermission(env, activity, n)) missing.push_back(n);
   if (missing.empty()) return;
   jclass cls = env->GetObjectClass(activity);
+  // StreamActivity asks for them one request after the other; the window, a plain NativeActivity, only ever makes one.
+  jmethodID queue = env->GetMethodID(cls, "queuePermissions", "([Ljava/lang/String;)V");
+  if (env->ExceptionCheck()) env->ExceptionClear();
   jmethodID req = env->GetMethodID(cls, "requestPermissions", "([Ljava/lang/String;I)V");
   jclass str = env->FindClass("java/lang/String");
   jobjectArray arr = env->NewObjectArray(jsize(missing.size()), str, nullptr);
@@ -130,11 +133,26 @@ void RequestPermissions(JNIEnv* env, jobject activity, std::initializer_list<con
     env->DeleteLocalRef(p);
     LOGI("asking for %s", missing[i]);
   }
-  if (req) env->CallVoidMethod(activity, req, arr, 1);
+  if (queue) env->CallVoidMethod(activity, queue, arr);
+  else if (req) env->CallVoidMethod(activity, req, arr, 1);
   if (env->ExceptionCheck()) env->ExceptionClear();
   env->DeleteLocalRef(arr);
   env->DeleteLocalRef(str);
   env->DeleteLocalRef(cls);
+}
+
+void FollowUpdate(JNIEnv* env, jobject activity, const Control::Snapshot& s, bool asked) {
+  Control& c = SharedControl();
+  if (asked) {
+    if (links::MayInstall(env, activity)) c.StartUpdate();
+    else c.SetUpdateState(kUpdateNotAllowed);   // Android's setting for it was opened
+  } else if (s.update == kUpdateReady) {
+    c.SetUpdateState(kUpdateInstalling);
+    links::InstallUpdate(env, activity, c.UpdatePath());
+  } else if (s.update == kUpdateInstalling) {
+    const int state = links::InstallState();
+    if (state != kUpdateInstalling) c.SetUpdateState(state);
+  }
 }
 
 bool StartMicToPc(Microphone& mic, Net& net, uint32_t* seq, const std::atomic<bool>* muted, bool voice) {
@@ -248,6 +266,8 @@ class WindowApp {
   android_app* app_;
   JNIEnv* env_ = nullptr;
   std::string files_, device_name_;
+  uint64_t features_ = 0;   // nlc::Feature, as the VR view last saw them
+  MenuSettings menu_settings_;
   // EGL
   EGLDisplay display_ = EGL_NO_DISPLAY;
   EGLConfig config_ = nullptr;
@@ -635,6 +655,7 @@ void WindowApp::UpdateMicrophone() {
     if (mic_.running()) { mic_.Stop(); LOGI("microphone stopped"); }
     return;
   }
+  if (mic_.lost()) mic_.Stop();   // its device went away: reopened just below
   const int64_t now = NowNs();
   if (mic_.running() || now - mic_tried_ns_ < 1000000000) return;   // a refusal or a failure: again in a second
   mic_tried_ns_ = now;
@@ -704,6 +725,8 @@ void WindowApp::Frame() {
       (ctl.launch_result == nlc::kStarted || ctl.launch_result == nlc::kAlreadyRunning))
     m.ctl.launch_target = 0;
   m.window = true;
+  m.features = features_;
+  m.settings = menu_settings_;
   m.usb_sharing = usb_sharing_;
   m.streaming = showing;
   m.desktop = showing;
@@ -724,12 +747,18 @@ void WindowApp::Frame() {
   PanelAction a = panel_ok_ ? panel_.Update(m, pu, pv, click_) : PanelAction{};
   if (click_ && !panel_.keyboard()) LOGI("window: click at %.2f, %.2f -> action %d", pu, pv, int(a.kind));
   click_ = false;
+  FollowUpdate(env_, app_->activity->clazz, ctl, a.kind == PanelAction::kUpdate);
   switch (a.kind) {
     case PanelAction::kChoose: SharedControl().Choose(a.pc); break;
     case PanelAction::kShowList: SharedControl().ShowList(); break;
     case PanelAction::kLinkMode: SharedControl().SetLinkMode(a.value); break;
     case PanelAction::kCallAddress: SharedControl().CallAddress(a.text); break;
     case PanelAction::kUsbSharing: links::UsbSharing(env_, app_->activity->clazz, true); break;
+    case PanelAction::kSetting:   // for the VR view, which reads the file when it is shown and may have changed it
+      menu_settings_.Load(files_ + "/menu-settings.txt");
+      menu_settings_.*a.setting = a.value;
+      if (!menu_settings_.Save(files_ + "/menu-settings.txt")) LOGE("window: could not save the menu settings");
+      break;
     case PanelAction::kLaunchSteamVr:
       SharedControl().Launch(nlc::kSteamVr);   // an open SteamVR: the PC stops the Library's runtime server
       StartStreamActivity();
@@ -829,6 +858,8 @@ void WindowApp::Run() {
   nlc::Capabilities caps;
   if (!LoadCapabilities(files_, &caps)) BasicCapabilities(&caps);
   SharedControl().SetCapabilities(caps);
+  features_ = caps.features;
+  menu_settings_.Load(files_ + "/menu-settings.txt");
   device_.Start(app_->activity->vm, app_->activity->clazz);
   if (!InitEgl()) LOGE("window: EGL unavailable");
   LOGI("window: ready, %s", device_name_.c_str());
