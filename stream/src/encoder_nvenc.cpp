@@ -182,6 +182,9 @@ bool NvencEncoder::Init(ID3D11Device* device, const EncoderConfig& c, std::strin
     h.idrPeriod = cfg.gopLength;
     h.repeatSPSPPS = 1;
     h.chromaFormatIDC = 1;
+    // CAVLC, not CABAC: 0.6 to 0.9 dB less at the same bitrate, but a PICO 4 Pro decodes 300 Mb/s in 6 ms a picture instead
+    // of 39 (HEVC: 167), and 150 in 5 instead of 7.
+    h.entropyCodingMode = NV_ENC_H264_ENTROPY_CODING_MODE_CAVLC;
     Bt709(h.h264VUIParameters);
   }
   NV_ENC_INITIALIZE_PARAMS& ip = api_->init;

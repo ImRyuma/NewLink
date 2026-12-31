@@ -257,6 +257,8 @@ bool MfEncoder::Open(IMFActivate* act, ID3D11Device* device, std::string* error)
     // shortcut: the value's meaning is undocumented (any nonzero value enables it); check on an Intel or AMD encoder.
     if (SUCCEEDED(SetUi4(codec_.Get(), CODECAPI_AVEncVideoGradualIntraRefresh, 10))) name_ += ", intra refresh";
     SetUi4(codec_.Get(), CODECAPI_AVEncCommonQualityVsSpeed, 33);       // favour speed
+    if (!c.hevc && FAILED(SetBool(codec_.Get(), CODECAPI_AVEncH264CABACEnable, false)))   // CAVLC: see encoder_nvenc.cpp
+      name_ += " (CABAC)";
     if (c.min_qp > 0 && FAILED(SetUi4(codec_.Get(), CODECAPI_AVEncVideoMinQP, ULONG(c.min_qp))))
       name_ += " (no QP floor)";
   }

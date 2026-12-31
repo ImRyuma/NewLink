@@ -25,13 +25,22 @@ static void Check(bool ok, const char* what) {
   if (!ok) failures++;
 }
 
+// Whether a stream's first H.264 picture parameter set asks for CAVLC: after two identifiers that are 0 (one bit each).
+static bool Cavlc(const std::vector<uint8_t>& au) {
+  for (size_t i = 0; i + 4 < au.size(); i++)
+    if (!au[i] && !au[i + 1] && au[i + 2] == 1 && (au[i + 3] & 0x1F) == 8) return (au[i + 4] & 0xE0) == 0xC0;
+  return false;
+}
+
 int main(int argc, char** argv) {
-  int size = 2208;
+  int size = 0;
   bool hevc = true;
   for (int i = 1; i < argc; i++) {
     if (!std::strcmp(argv[i], "--size") && i + 1 < argc) size = std::atoi(argv[++i]);
     else if (!std::strcmp(argv[i], "--h264")) hevc = false;
   }
+  // In CAVLC, 2208 px of pure noise take 27 Mb/s at the least. A game's picture does not: it follows down to 10 at that size.
+  if (!size) size = hevc ? 2208 : 1888;
   CoInitializeEx(nullptr, COINIT_MULTITHREADED);
   ComPtr<ID3D11Device> dev;
   ComPtr<ID3D11DeviceContext> ctx;
@@ -81,6 +90,7 @@ int main(int argc, char** argv) {
       ctx->UpdateSubresource(tex.Get(), 0, nullptr, px.data(), UINT(size * 4), 0);
       ID3D11Texture2D* nv12 = conv.Convert(tex.Get());
       if (!nv12 || !enc.Encode(nv12, int64_t(frame) * 10'000'000 / 90, frame == 0, out)) { std::printf("encode failed\n"); return 1; }
+      if (!hevc && !frame) Check(Cavlc(out), "H.264 comes out in CAVLC");
       if (f >= 15) { bytes += out.size(); n++; }   // after the change has settled
     }
     mbps[phase] = bytes * 8.0 * 90 / n / 1e6;

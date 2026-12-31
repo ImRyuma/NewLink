@@ -78,7 +78,7 @@
   "app.streaming.rate.cost": "Above 90 Hz, the game and the graphics card's encoder have less time for each picture, the bitrate is shared between more pictures, and the headset heats up and uses more battery.",
   "app.streaming.rate.high": "Above 120 Hz, expect to lower the resolution and to need very good Wi-Fi; if the picture stutters or shows lines, go back to 120 or 90 Hz.",
   "app.streaming.codec": "Codec",
-  "app.streaming.codec.desc": "HEVC is the best choice on most PCs",
+  "app.streaming.codec.desc": "HEVC is the best choice up to 150 Mb/s. Above that, with a very good link, H.264 is decoded much faster by the headset",
   "app.streaming.tenBit": "10-bit colour",
   "app.streaming.tenBit.desc": "Encodes HEVC with 10 bits per colour instead of 8: smoother gradients and less banding in dark scenes, at the same cost. Falls back to 8 bits by itself if the graphics card can't.",
   "app.streaming.sharpen": "Pre-Sharpening",
