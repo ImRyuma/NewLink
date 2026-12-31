@@ -10,7 +10,9 @@
 // Times are the headset's OpenXR XrTime (nanoseconds).
 #pragma once
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 
 namespace nlp {
 
@@ -58,6 +60,7 @@ enum Type : uint8_t {
   kVideoPath = 35,   // PC -> headset: uint8, only to a headset that answered on UDP. 1: the pictures sent over UDP from now on
                      // follow those sent before over TCP; 0: the pictures on their way over UDP are lost, TCP from now on
   kSpaceWarp = 33,   // PC -> headset: uint32, after StreamConfig and whenever the setting changes
+  kPerformance = 34, // PC -> headset, once per second: Performance, for the headset's overlay (ignored by older headsets)
   kFingers = 28,     // headset -> PC: Hands, once per headset frame while StreamConfig.tracking has kTrackCapsense and a
                      // Quest controller is held; each hand's joints are in its controller's grip space, not Tracking's
   kFingerRange = 29, // PC -> headset: uint32 FingerRange, after StreamConfig and whenever it changes
@@ -454,6 +457,14 @@ struct Battery {                // 0 the headset, 1 the left controller, 2 the r
   int8_t charging[3];           // 0 or 1, -1: unknown
 };
 
+struct Performance {
+  float game_fps;               // pictures the game gave during the last second
+  float encode_ms;              // average
+  float network_ms;             // one way, with what waits to be sent
+  float target_mbps;            // both eyes, as adapted to the network
+  char encoder[32];             // ASCII, zero-terminated
+};
+
 struct Ping { uint64_t pc_time_ns; };
 struct Pong { uint64_t pc_time_ns; int64_t headset_time; };
 
@@ -470,7 +481,17 @@ struct Stats {
   float slack_avg_ms;
   float slack_p05_ms;           // 5th and 95th percentiles: the PC aims the 5th percentile at a small margin
   float slack_p95_ms;
+  // Came later (ReadStats).
+  float loop_hz;                // frames of the headset app itself: under the display's rate, it is too slow
 };
 #pragma pack(pop)
+
+// Reads a kStats message; an older headset app sends it without the last field (0 then). False: cut short.
+inline bool ReadStats(const uint8_t* d, size_t n, Stats* out) {
+  *out = {};
+  if (n < offsetof(Stats, loop_hz)) return false;
+  std::memcpy(out, d, n < sizeof *out ? n : sizeof *out);
+  return true;
+}
 
 }  // namespace nlp

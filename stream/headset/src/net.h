@@ -23,6 +23,7 @@ class Net {
   bool connected() const { return client_ >= 0; }
   bool Send(uint8_t type, const void* data, size_t size);
   std::atomic<uint64_t> bytes_received{0};
+  int64_t receive_ns = 0;   // the message being handled: from its first bytes to its last (the handler's thread only)
 
  private:
   void AnnounceLoop();

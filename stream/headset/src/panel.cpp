@@ -44,6 +44,8 @@ struct Strings {
       *link_title, *link_mode, *link_now, *link_none, *choose, *chosen, *back,
       *address, *address_title, *address_hint, *call_unreachable, *call_unreachable_lan, *call_refused, *pair_hint_away,
       *passthrough, *around, *around_note, *virtual_room, *real_room,
+      *performance_on, *performance_off, *images, *latency, *lat_parts[5] /* as perf::Latency */, *lost, *app, *headset, *encoder,
+      *game, *target,
       *key, *key_note, *key_color, *green, *blue, *magenta, *black, *hue, *tolerance, *tolerance_note;
   const char *link_names[5], *link_notes[5];   // by nlc::Link, 0: automatic
   const char *update, *update_notes[9];               // by UpdateState (control.h)
@@ -97,6 +99,8 @@ const Strings kEn = {
     "That PC did not accept. Try again, and check that NewLink is up to date on it.",
     "Give this code to the person at that PC: a window of NewLink asks for it there. Only once: the headset then finds this PC by itself.",
     "Passthrough", "Around you", "Around NewLink's menus in VR and the desktop on the big screen.", "Virtual room", "Real room",
+    "Performance overlay: on", "Performance overlay: off", "Pictures/s", "Latency",
+    {"Game + SteamVR", "Encoding", "Network", "Decoding", "Display"}, "Lost", "Headset app", "Headset", "Encoder", "Game", "Target",
     "Chroma key", "In a game: the real room in place of one colour.", "Key colour", "Green", "Blue", "Magenta", "Black",
     "Hue", "Tolerance", "Higher: more shades of the colour vanish.",
     {"Automatic", "USB cable", "Hotspot", "Wi-Fi", "Internet"},
@@ -167,6 +171,8 @@ const Strings kFr = {
     "Ce PC n'a pas accepté. Réessaie, et vérifie que NewLink y est à jour.",
     "Donne ce code à la personne devant ce PC : une fenêtre de NewLink le lui demande. Une seule fois : le casque retrouve ensuite ce PC tout seul.",
     "Passthrough", "Autour de toi", "Autour des menus de NewLink en VR et du bureau sur grand écran.", "Pièce virtuelle", "Pièce réelle",
+    "Overlay de performance : activé", "Overlay de performance : éteint", "Images/s", "Latence",
+    {"Jeu + SteamVR", "Encodage", "Réseau", "Décodage", "Affichage"}, "Perdues", "Appli casque", "Casque", "Encodeur", "Jeu", "Débit visé",
     "Chroma key", "En jeu : la pièce réelle à la place d'une couleur.", "Couleur à remplacer", "Vert", "Bleu", "Magenta", "Noir",
     "Teinte", "Tolérance", "Plus haute : plus de nuances de la couleur disparaissent.",
     {"Automatique", "Câble USB", "Hotspot", "Wi-Fi", "Internet"},
@@ -310,6 +316,7 @@ bool Panel::Init(JNIEnv* env, jobject activity) {
   erase_ = env->GetMethodID(bmp, "eraseColor", "(I)V");
   draw_round_rect_ = env->GetMethodID(canvas, "drawRoundRect", "(FFFFFFLandroid/graphics/Paint;)V");
   draw_circle_ = env->GetMethodID(canvas, "drawCircle", "(FFFLandroid/graphics/Paint;)V");
+  draw_lines_ = env->GetMethodID(canvas, "drawLines", "([FLandroid/graphics/Paint;)V");
   draw_text_ = env->GetMethodID(canvas, "drawText", "(Ljava/lang/String;FFLandroid/graphics/Paint;)V");
   set_color_ = env->GetMethodID(paint, "setColor", "(I)V");
   set_text_size_ = env->GetMethodID(paint, "setTextSize", "(F)V");
@@ -364,7 +371,7 @@ bool Panel::Init(JNIEnv* env, jobject activity) {
   }
   for (jclass c : {bmp, cfg, canvas, paint, style, face, gradient, tile}) env->DeleteLocalRef(c);
   if (env->ExceptionCheck() || !bitmap_ || !canvas_ || !paint_ || !draw_text_ || !measure_ || !gradient_ctor_ ||
-      !set_shader_ || !draw_circle_ || !clamp_) {
+      !set_shader_ || !draw_circle_ || !draw_lines_ || !clamp_) {
     env->ExceptionClear();
     LOGE("panel: Canvas setup failed");
     return false;
@@ -679,13 +686,13 @@ void Panel::Choices(int x, int y, int w, int h, const std::vector<std::string>& 
   }
 }
 
-void Panel::Upload() {
+void Panel::Upload(int w, int h) {
   void* px = nullptr;
   AndroidBitmapInfo info;
   if (AndroidBitmap_getInfo(env_, bitmap_, &info) != 0 || AndroidBitmap_lockPixels(env_, bitmap_, &px) != 0) return;
   glBindTexture(GL_TEXTURE_2D, tex_);
   glPixelStorei(GL_UNPACK_ROW_LENGTH, int(info.stride / 4));
-  glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, kWidth, kHeight, GL_RGBA, GL_UNSIGNED_BYTE, px);
+  glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px);
   glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
   AndroidBitmap_unlockPixels(env_, bitmap_);
 }
@@ -819,6 +826,106 @@ void Panel::PaintPassthrough() {
   Footer();
 }
 
+void Panel::Sparkline(float x, float y, float w, float h, const std::vector<float>& values, float top) {
+  if (values.size() < 2 || top <= 0) return;
+  const float step = w / (perf::History::kSeconds - 1);
+  const auto at = [&](size_t i) { return y + h - h * std::clamp(values[i] / top, 0.0f, 1.0f); };
+  float px = x + w - step * float(values.size() - 1);   // now is on the right
+  std::vector<jfloat> lines;
+  for (size_t i = 1; i < values.size(); i++, px += step) lines.insert(lines.end(), {px, at(i - 1), px + step, at(i)});
+  jfloatArray a = env_->NewFloatArray(jsize(lines.size()));
+  if (!a) { env_->ExceptionClear(); return; }
+  env_->SetFloatArrayRegion(a, 0, jsize(lines.size()), lines.data());
+  env_->CallVoidMethod(paint_, set_color_, jint(kGrad0));
+  env_->CallVoidMethod(paint_, set_stroke_width_, 2.5f);
+  env_->CallVoidMethod(canvas_, draw_lines_, a, paint_);
+  env_->DeleteLocalRef(a);
+}
+
+// Over the game: three numbers with their last minute, the latency's parts, then the headset's and the PC's state.
+void Panel::PaintPerformance(const perf::History& h) {
+  const Strings& t = french_ ? kFr : kEn;
+  constexpr float kW = kPerfWide, kPad = 24, kIn = kW - 2 * kPad;
+  Rect(0, 0, kW, kPerfHigh, 24, 0xD907061A);
+  if (h.samples().empty()) { Text("…", kW / 2, kPerfHigh / 2.0f, 28, kDim, true, 1); return; }
+  const perf::Sample& s = h.samples().back();
+  char v[64], v2[64];
+
+  std::vector<float> fps, lat, mbps;
+  for (const perf::Sample& p : h.samples()) {
+    fps.push_back(p.fps);
+    lat.push_back(p.latency.total);
+    mbps.push_back(p.mbps);
+  }
+  const auto peak = [](const std::vector<float>& x) { return *std::max_element(x.begin(), x.end()); };
+  const float tw = (kIn - 40) / 3;
+  const auto tile = [&](int i, const char* label, const char* value, const char* unit, const std::vector<float>& past, float top) {
+    const float x = kPad + i * (tw + 20);
+    Text(label, x, 40, 19, kDim);
+    const float w = Text(value, x, 78, 34, kText, true);
+    Text(unit, x + w + 8, 78, 19, kDim, false, 0, tw - w - 8);
+    Sparkline(x, 92, tw, 44, past, top);
+    Rect(x, 138, tw, 1, 0, kEdge);
+  };
+  std::snprintf(v, sizeof v, "%.0f", s.fps);
+  std::snprintf(v2, sizeof v2, "/ %.0f Hz", s.hz);
+  tile(0, t.images, v, v2, fps, std::max(s.hz, peak(fps)));
+  std::snprintf(v, sizeof v, "%.0f", s.latency.total);
+  tile(1, t.latency, v, "ms", lat, std::max(60.0f, peak(lat)));
+  std::snprintf(v, sizeof v, "%.0f", s.mbps);
+  tile(2, t.bitrate, v, "Mb/s", mbps, peak(mbps) * 1.15f);
+
+  // The latency's parts: a bar, and each one's name and time under it. Without the PC's numbers, the first three are one.
+  const uint32_t colors[5] = {0xFF338CED, 0xFFE76624, 0xFF00A888, 0xFFD28E05, 0xFFE24D8B};
+  const float parts[5] = {s.latency.game, s.latency.encode, s.latency.network, s.latency.decode, s.latency.display};
+  float sum = 0, x = kPad;
+  for (float p : parts) sum += p;
+  for (int i = 0; i < 5 && sum > 0; i++) {
+    const float w = kIn * parts[i] / sum;
+    if (w > 2) Rect(x, 160, w - 2, 22, 4, colors[i]);
+    x += w;
+  }
+  for (int i = 0; i < 5; i++) {
+    const float lx = kPad + (i % 3) * 212, ly = 214 + (i / 3) * 32.0f;
+    Rect(lx, ly - 13, 13, 13, 3, colors[i]);
+    if (s.pc || i > 2) std::snprintf(v, sizeof v, i ? "%.1f" : "%.0f", parts[i]);
+    else std::snprintf(v, sizeof v, "–");
+    const float w = Text(v, lx + 21, ly, 19, kText, true);
+    Text(t.lat_parts[i], lx + 29 + w, ly, 19, kDim, false, 0, 175 - w);
+  }
+
+  // The headset on the left, the stream and the PC on the right.
+  Rect(kPad, 268, kIn, 1, 0, kEdge);
+  const auto line = [&](int col, int row, const char* label, const std::string& value) {
+    const float lx = kPad + col * (kIn / 2 + 10), ly = 304 + row * 36.0f, w = kIn / 2 - 10;
+    const float lw = Text(label, lx, ly, 19, kDim);
+    Text(value, lx + w, ly, 19, kText, true, 2, w - lw - 12);
+  };
+  std::snprintf(v, sizeof v, "%d /s", s.lost);
+  line(0, 0, t.lost, v);
+  std::snprintf(v, sizeof v, "%.0f Hz", s.loop_hz);
+  line(0, 1, t.app, v);
+  std::string wifi = "–";
+  if (s.wifi_mhz > 0) {
+    std::snprintf(v, sizeof v, "%d Mb/s, %d dBm", s.wifi_mbps, s.wifi_dbm);
+    wifi = v;
+  }
+  line(0, 2, "Wi-Fi", wifi);
+  std::string device = "–";
+  if (s.battery >= 0) {
+    device = std::to_string(s.battery) + " %";
+    if (s.temp_dc > 0) device += ", " + std::to_string((s.temp_dc + 5) / 10) + " °C";
+  }
+  line(0, 3, t.headset, device);
+  line(1, 0, t.encoder, s.encoder.empty() ? "–" : s.encoder);
+  std::snprintf(v, sizeof v, "%d px, %s", s.width, s.hevc ? "HEVC" : "H.264");
+  line(1, 1, t.picture, v);
+  std::snprintf(v, sizeof v, "%.0f /s", s.game_fps);
+  line(1, 2, t.game, s.pc ? v : "–");
+  std::snprintf(v, sizeof v, "%.0f Mb/s", s.target_mbps);
+  line(1, 3, t.target, s.pc ? v : "–");
+}
+
 void Panel::PaintGameMenu() {
   const Strings& t = french_ ? kFr : kEn;
   const PanelModel& m = model_;
@@ -844,6 +951,13 @@ void Panel::PaintGameMenu() {
     Text(tiles[i].label, x + 22, ty + 34, kSmall, kDim);
     const float vw = Text(tiles[i].value, x + 22, ty + 74, 28, kText, true, 0, tw - 44);
     if (!tiles[i].sub.empty()) Text(tiles[i].sub, x + 34 + vw, ty + 74, kSmall, kDim, false, 0, tw - 56 - vw);
+  }
+
+  {
+    PanelAction a{PanelAction::kSetting, {}};
+    a.setting = &MenuSettings::performance;
+    a.value = !m.settings.performance;
+    ButtonAt(int(R) - 420, 226, 420, 44, a.value ? t.performance_off : t.performance_on, a, !a.value);
   }
 
   // Settings, one row each: name (and a note) on the left, the choices on the right.
@@ -1325,6 +1439,7 @@ PanelAction Panel::Update(const PanelModel& m, float u, float v, bool click) {
   s += std::string("|r") + (c.remote ? "1" : "0") + (m.usb_sharing ? "1" : "0") + std::to_string(c.link) + std::to_string(c.link_mode) + (link_open_ ? "o" : "");
   s += std::string("|p") + (passthrough_open_ ? "o" : "") + ((m.features & nlc::kFeatPassthrough) ? "1" : "0") + std::to_string(m.settings.passthrough) +
        std::to_string(m.settings.key) + "," + std::to_string(m.settings.key_color) + "," + std::to_string(m.settings.key_tolerance);
+  s += "|o" + std::to_string(m.settings.performance);
   if (c.connected || c.wanting) address_open_ = false;   // the address led to a PC
   s += "|a" + std::to_string(c.call) + (address_open_ ? "o" + address_ : "");
   signature_ = s;
@@ -1370,6 +1485,25 @@ PanelAction Panel::Update(const PanelModel& m, float u, float v, bool click) {
     painted_hover_ = hover_;
   }
   return act;
+}
+
+bool Panel::UpdatePerformance(const perf::History& h) {
+  const std::string s = "performance" + std::to_string(h.count());
+  if (painted_ == s) return false;
+  buttons_.clear();   // the menu's, painted over
+  Clear();
+  PaintPerformance(h);
+  Upload(kPerfWide, kPerfHigh);
+  painted_ = s;
+  return true;
+}
+
+void Panel::DrawPerformance() {
+  cursor_u_ = cursor_v_ = -1;
+  glEnable(GL_SCISSOR_TEST);
+  glScissor(0, kHeight - kPerfHigh, kPerfWide, kPerfHigh);   // GL: row 0 is the bottom
+  Draw();
+  glDisable(GL_SCISSOR_TEST);
 }
 
 void Panel::HideKeyboard() {

@@ -1128,10 +1128,11 @@ function registerIpc(win) {
     const findings = diagnostics.checks(facts, []);
     const en = readJson(path.join(ROOT, "locales", "en.json")) || {};
     const vrserver = steamvrLog();
+    const headset = live || diagnostics.tail(KEPT_HEADSET, 2 << 20);
     const logs = diagnostics.reportLogs({
       session: diagnostics.tail(SESSION_LOG, 256 << 10),
       kept: diagnostics.tail(KEPT_SESSION, 4 << 20),
-      headset: live || diagnostics.tail(KEPT_HEADSET, 256 << 10),
+      headset,
       runtime: diagnostics.tail(path.join(process.env.LOCALAPPDATA || "", "NewLink", "openxr-runtime.log")),
       vrserver: vrserver ? diagnostics.tail(vrserver, 4 << 20) : "",
       previous: vrserver ? diagnostics.tail(path.join(path.dirname(vrserver), "vrserver.previous.txt"), 2 << 20) : "",
@@ -1140,6 +1141,8 @@ function registerIpc(win) {
     const file = path.join(app.getPath("userData"), "logs", "newlink-report-" + new Date().toISOString().replace(/[:.]/g, "-") + ".txt");
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, text);
+    const { csv } = diagnostics.splitMeasures(headset);   // all of them, for a spreadsheet
+    if (csv) fs.writeFileSync(file.replace("newlink-report-", "newlink-headset-measures-").replace(/txt$/, "csv"), csv);
     shell.showItemInFolder(file);
     return { ok: true, file };
   });

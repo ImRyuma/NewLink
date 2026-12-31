@@ -30,6 +30,7 @@ struct MenuSettings {
   int key = 0;              // 1: a game's pixels near a key colour show the real room (chroma_key.h)
   int key_color = 120;      // its hue in degrees, or -1: black
   int key_tolerance = 40;   // percent
+  int performance = 0;      // 1: the performance overlay over the game (performance.h)
 
   void Load(const std::string& path) {
     FILE* f = std::fopen(path.c_str(), "r");
@@ -50,6 +51,7 @@ struct MenuSettings {
       else if (!std::strcmp(line, "key")) key = v != 0;
       else if (!std::strcmp(line, "keyColor")) key_color = std::max(-1, std::min(359, v));
       else if (!std::strcmp(line, "keyTolerance")) key_tolerance = std::max(5, std::min(100, v));
+      else if (!std::strcmp(line, "performance")) performance = v != 0;
     }
     std::fclose(f);
   }
@@ -61,7 +63,8 @@ struct MenuSettings {
     if (!f) return false;
     std::fprintf(f, "sharpen=%d\ncolor=%d\nvolume=%d\nmic=%d\ndimming=%d\ndesktopSize=%d\n", sharpen, color, volume,
                  mic ? 1 : 0, dimming ? 1 : 0, desktop_size);
-    std::fprintf(f, "passthrough=%d\nkey=%d\nkeyColor=%d\nkeyTolerance=%d\n", passthrough, key, key_color, key_tolerance);
+    std::fprintf(f, "passthrough=%d\nkey=%d\nkeyColor=%d\nkeyTolerance=%d\nperformance=%d\n", passthrough, key, key_color,
+                 key_tolerance, performance);
     const bool ok = std::fclose(f) == 0;
     return ok && std::rename(tmp.c_str(), path.c_str()) == 0;
   }

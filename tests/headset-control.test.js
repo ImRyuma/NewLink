@@ -401,6 +401,7 @@ module.exports = [
       assert.strictEqual(await c.headsetLog(50), "", "no answer");
       const asked = c.headsetLog();
       await until(() => h.got.messages.filter((m) => m.type === hc.T.logRequest).length === 2);
+      assert.strictEqual(h.got.messages.find((m) => m.type === hc.T.logRequest).payload.readUInt32LE(0), 1, "with its measures");
       for (const part of ["first ", "last", ""]) h.send(hc.T.logData, Buffer.from(part));
       assert.strictEqual(await asked, "first last");
     } finally { c.stop(); h.close(); }

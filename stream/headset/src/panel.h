@@ -12,6 +12,7 @@
 #include "control.h"
 #include "keyboard.h"
 #include "menu_settings.h"
+#include "performance.h"
 
 struct PanelModel {
   Control::Snapshot ctl;
@@ -82,6 +83,10 @@ class Panel {
   // Desktop mode's keyboard, next to the bar: shown by the bar's button until it is pressed again or HideKeyboard.
   bool keyboard() const { return keyboard_open_; }
   void HideKeyboard();
+  // The performance overlay, painted in the panel's top left corner while no menu needs it. True: it changed, to draw again.
+  static constexpr int kPerfWide = 640, kPerfHigh = 440;
+  bool UpdatePerformance(const perf::History& h);
+  void DrawPerformance();
   int DesktopStrip() const { return kDesktopBar + (keyboard_open_ ? kKeyboard : 0); }   // both, panel pixels
   bool Hit(float u, float v) const;   // over a part of the panel that reacts
 
@@ -102,6 +107,8 @@ class Panel {
               const std::string& label, bool enabled = true);
   void PaintHome();
   void PaintLink();   // how the headset reaches the PC
+  void PaintPerformance(const perf::History& h);
+  void Sparkline(float x, float y, float w, float h, const std::vector<float>& values, float top);
   void PaintPassthrough();   // the real room: where it shows
   void LinkButton(int x, int y, int w, int h);
   std::string PcAndLink();
@@ -131,7 +138,7 @@ class Panel {
   // A row of choices side by side; the selected one is highlighted.
   void Choices(int x, int y, int w, int h, const std::vector<std::string>& labels, int selected,
                const std::vector<PanelAction>& actions, bool enabled = true);
-  void Upload();
+  void Upload(int w = kWidth, int h = kHeight);
   // A Library game: its cover (or a question mark) and its name under it, clickable.
   void CoverAt(int x, int y, int w, int h, const Control::Snapshot::Game& g, PanelAction a, bool enabled);
   jobject CoverBitmap(const Control::Snapshot::Game& g, int w, int h);
@@ -144,7 +151,7 @@ class Panel {
   jmethodID erase_ = nullptr, draw_round_rect_ = nullptr, draw_text_ = nullptr, set_color_ = nullptr,
             set_text_size_ = nullptr, set_typeface_ = nullptr, set_style_ = nullptr, set_stroke_width_ = nullptr,
             measure_ = nullptr, gradient_ctor_ = nullptr, set_shader_ = nullptr, draw_circle_ = nullptr,
-            draw_bitmap_ = nullptr;
+            draw_bitmap_ = nullptr, draw_lines_ = nullptr;
   jclass factory_ = nullptr, bitmap_class_ = nullptr;
   jmethodID decode_ = nullptr, scale_ = nullptr;
   // Decoded covers by game id, with the JPEG they came from (a new one is decoded again).

@@ -319,13 +319,11 @@ void RuntimeStream::OnMessage(uint8_t type, const uint8_t* data, size_t size) {
         arrivals_[arrival_++ % arrivals_.size()] = {t.time, at};
       }
       break;
-    case nlp::kStats:
-      if (size >= sizeof(nlp::Stats)) {
-        nlp::Stats s;
-        std::memcpy(&s, data, sizeof s);
-        OnStats(s);
-      }
+    case nlp::kStats: {
+      nlp::Stats s;
+      if (nlp::ReadStats(data, size, &s)) OnStats(s);
       break;
+    }
     case nlp::kHands:
       if (size >= sizeof(nlp::Hands)) {
         nlp::Hands h;
@@ -644,6 +642,12 @@ void RuntimeStream::WriteLive() {
     queue_ms = queue_ms_;
     rtt_ms = rtt_ms_;
     kbps = rate_kbps_ ? rate_kbps_ : o_.bitrate_kbps;
+  }
+  if (streaming) {
+    nlp::Performance p{float(live.taken / secs), live.encoded ? float(live.enc_ms_sum / live.encoded) : 0.0f,
+                       rtt_ms / 2 + queue_ms, kbps * 2 / 1000.0f, {}};
+    std::snprintf(p.encoder, sizeof p.encoder, "%s", encoder.c_str());
+    link_.Send(nlp::kPerformance, &p, sizeof p);
   }
   char b[1536];
   std::snprintf(b, sizeof b,

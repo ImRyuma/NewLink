@@ -444,6 +444,8 @@ class App {
   void UpdateVideoPair();
   bool UpdateVideo(int eye, uint32_t min_frame, uint32_t keep);
   void CountSlack(int64_t ready_ns);
+  bool LeftHand(const nlp::Tracking& t, XrTime time, XrVector3f* at);
+  void AddPerformance(const nlp::Stats& s, float secs, float display_ms);
   void ReleaseVideo(int eye);
   void RetireVideo(int eye);     // ReleaseVideo once the GPU is done with the picture
   void ReapRetired(bool wait);   // gives back the retired pictures the GPU is done with (all of them with wait)
@@ -700,6 +702,13 @@ class App {
   bool menu_was_ = false, menu_consumed_ = false;
   int64_t menu_down_ns_ = 0, menu_forward_until_ns_ = 0;
   float stat_mbps_ = 0, stat_decode_ms_ = 0;
+  perf::History performance_;     // the overlay's (performance.h); empty while no stream runs
+  std::mutex pc_performance_mu_;
+  nlp::Performance pc_performance_{};
+  int64_t pc_performance_ns_ = 0;   // when it came, 0: never
+  std::atomic<int64_t> receive_ns_{0};   // spent receiving both eyes' pictures, since the last statistics
+  double display_sum_ms_ = 0;       // from a picture being ready to its display, slack_n_ of them
+  XrTime display_time_ = 0;         // of the frame being made
   // Desktop mode
   Swapchain desktop_sc_;
   XrPosef desktop_pose_{{0, 0, 0, 1}, {0, 1.5f, -2}};
@@ -1410,9 +1419,63 @@ void App::CountSlack(int64_t ready_ns) {
   if (!ready_ns) return;
   const double slack = double(NowNs() - ready_ns) / 1e6;
   slack_sum_ += slack;
+  display_sum_ms_ += std::clamp(double(display_time_ - ready_ns) / 1e6, 0.0, 200.0);
   slack_n_++;
   slacks_.push_back(float(slack));
   if (slack < slack_min_) slack_min_ = slack;
+}
+
+// The left hand: its controller, else the bare hand (tracked when the PC or a home in VR asks for hands).
+bool App::LeftHand(const nlp::Tracking& t, XrTime time, XrVector3f* at) {
+  constexpr XrSpaceLocationFlags kPosition = XR_SPACE_LOCATION_POSITION_VALID_BIT;
+  if (t.hand[0].flags & 1) {   // located again: the pose in t is the PC's, further ahead
+    XrSpaceLocation l{XR_TYPE_SPACE_LOCATION};
+    if (XR_FAILED(xrLocateSpace(grip_space_[0], base_space_, time, &l)) || !(l.locationFlags & kPosition)) return false;
+    *at = l.pose.position;
+    return true;
+  }
+  nlp::Hands hands;
+  if (!body_face_.ReadHands(base_space_, time, &hands) || !hands.flags[0]) return false;
+  const nlp::HandJoint& palm = hands.joints[0][XR_HAND_JOINT_PALM_EXT];
+  if (!(palm.flags & kPosition)) return false;
+  *at = GetPose(palm.pose).position;
+  return true;
+}
+
+// The overlay's next second. Counted whether or not it is shown: turned on, it has its last minute at once.
+void App::AddPerformance(const nlp::Stats& s, float secs, float display_ms) {
+  const float receive_ms = s.frames_received ? receive_ns_.exchange(0) / 1e6f * 2 / s.frames_received : 0;   // both eyes'
+  if (!s.frames_received) {
+    if (!performance_.samples().empty()) performance_.Clear();
+    return;
+  }
+  nlp::Performance pc;
+  perf::Sample p;
+  {
+    std::lock_guard<std::mutex> l(pc_performance_mu_);
+    pc = pc_performance_;
+    p.pc = pc_performance_ns_ && NowNs() - pc_performance_ns_ < 3000000000;
+  }
+  if (!p.pc) pc = {};
+  p.fps = s.frames_shown / secs;
+  p.hz = display_hz_;
+  p.loop_hz = s.loop_hz;
+  p.mbps = s.network_kbps / 1000;
+  p.lost = int(s.frames_replaced / secs + 0.5f);
+  p.latency = perf::Split(latency_ns_ / 1e6f, pc.encode_ms, p.pc ? pc.network_ms + receive_ms : 0, s.decode_ms, display_ms);
+  const DeviceState d = device_.Get();
+  p.battery = d.battery_pct;
+  p.temp_dc = d.battery_temp_dc;
+  p.wifi_mhz = d.wifi_mhz;
+  p.wifi_mbps = d.wifi_rx_mbps;
+  p.wifi_dbm = d.wifi_rssi_dbm;
+  p.width = int(cfg_.width);
+  p.hevc = cfg_.codec == nlp::kHevc;
+  p.game_fps = pc.game_fps;
+  p.target_mbps = pc.target_mbps;
+  p.encoder = pc.encoder;
+  performance_.Add(p);
+  perf::SharedLog().Add(p, std::time(nullptr));
 }
 
 void App::ApplyPendingConfig() {
@@ -1574,6 +1637,7 @@ void App::OnMessage(uint8_t type, const uint8_t* data, size_t size) {
       std::memcpy(&h, data, sizeof h);
       if (h.eye > 1) break;
       frames_received_++;
+      receive_ns_ += net_.receive_ns;
       std::lock_guard<std::mutex> l(dec_mu_);
       const bool taken = !video_ready_ || decoders_[h.eye].Submit(h, data + sizeof h, size - sizeof h);
       refused_in_a_row_[h.eye] = taken ? 0 : refused_in_a_row_[h.eye] + 1;
@@ -1592,6 +1656,16 @@ void App::OnMessage(uint8_t type, const uint8_t* data, size_t size) {
       }
       break;
     }
+    case nlp::kPerformance:
+      if (size >= sizeof(nlp::Performance)) {
+        std::lock_guard<std::mutex> l(pc_performance_mu_);
+        std::memcpy(&pc_performance_, data, sizeof pc_performance_);
+        char* name = pc_performance_.encoder;
+        name[sizeof pc_performance_.encoder - 1] = 0;
+        for (; *name; name++) if (*name < 32 || *name > 126) *name = '?';   // Java refuses broken UTF-8
+        pc_performance_ns_ = NowNs();
+      }
+      break;
     case nlp::kDesktopInfo:
       if (size >= sizeof(nlp::DesktopInfo)) {
         std::lock_guard<std::mutex> l(desktop_mu_);
@@ -2423,18 +2497,23 @@ void App::SendStats() {
     s.slack_p05_ms = slacks_[slacks_.size() * 5 / 100];
     s.slack_p95_ms = slacks_[slacks_.size() * 95 / 100];
   }
+  const float display_ms = slack_n_ ? float(display_sum_ms_ / slack_n_) : 0;
+  display_sum_ms_ = 0;
   slacks_.clear();
   slack_sum_ = 0;
   slack_min_ = 1e9;
   slack_n_ = 0;
   s.decode_ms = s.frames_decoded ? float(double(dns - last_decode_ns_) / 1e6 / s.frames_decoded) : 0;
   s.network_kbps = float(double(bytes - last_bytes_) * 8 / 1000 / secs);
+  s.loop_hz = float(loops_ / secs);
+  loops_ = 0;
   last_decoded_ = dec;
   last_decode_ns_ = dns;
   last_bytes_ = bytes;
   frames_shown_ = 0;
   stat_mbps_ = s.network_kbps / 1000;
   if (s.frames_decoded) stat_decode_ms_ = s.decode_ms;
+  AddPerformance(s, float(secs), display_ms);
   {
     // To the PC app (control channel), whether or not the stream runs: NewLink and the VR Performance Logger use it.
     DeviceState d = device_.Get();
@@ -2483,7 +2562,7 @@ void App::SendStats() {
            eye_wait_);
     if (warp_frames_)
       LOGI("space warp: %u frames %s (%u of the same picture) in %.1f s, display %.0f Hz, app loop %.0f Hz",
-           warp_frames_, space_warp_.own() ? "made by NewLink" : "sent to the runtime", warp_repeats_, secs, display_hz_, loops_ / secs);
+           warp_frames_, space_warp_.own() ? "made by NewLink" : "sent to the runtime", warp_repeats_, secs, display_hz_, s.loop_hz);
     if (eye_gaps_ && picks_)
       LOGI("eyes: %.1f ms apart when received, %.1f ms when decoded; picture picked %.1f ms into the display frame",
            eye_in_gap_ns_ / 1e6 / eye_gaps_, eye_out_gap_ns_ / 1e6 / eye_gaps_, pick_ns_ / 1e6 / picks_);
@@ -2498,7 +2577,7 @@ void App::SendStats() {
     head_jump_mm_ = 0;
     empty_ = 0;
     eye_wait_ = 0;
-    warp_frames_ = warp_repeats_ = loops_ = 0;
+    warp_frames_ = warp_repeats_ = 0;
     if (audio_state_ & nlp::kAudioToHeadset)
       LOGI("audio: buffered %d ms, underruns %u, dropped %u frames, peak %d of 32767%s, microphone %s",
            audio_out_.buffered_ms(), audio_out_.underruns.exchange(0), audio_out_.dropped_frames.exchange(0),
@@ -2619,6 +2698,7 @@ void App::Frame() {
     vli.space = view_space_;  // eye poses relative to the head
     uint32_t vc = 0;
     xrLocateViews(session_, &vli, &vs, 2, &vc, views);
+    display_time_ = fs.predictedDisplayTime;
     ReapRetired(false);
     const bool desktop = Desktop();
     const bool video_ready = video_ready_;
@@ -2972,6 +3052,37 @@ void App::Frame() {
         bar.size = {Panel::kMetersWide, BarHigh()};
         layers[layer_count++] = reinterpret_cast<XrCompositionLayerBaseHeader*>(&bar);
       }
+    }
+    if (menu_settings_.performance && streaming && !desktop && !panel && (t.hand[0].buttons & t.hand[1].buttons & nlp::kBtnStickClick)) {
+      menu_settings_.performance = 0;   // both sticks pressed: away at once, back from the menu
+      SaveMenuSettings();
+    }
+    XrVector3f left_hand;
+    if (menu_settings_.performance && panel_ok_ && streaming && !desktop && !panel &&
+        LeftHand(t, fs.predictedDisplayTime, &left_hand)) {
+      if (panel_.UpdatePerformance(performance_)) {   // once a second: the runtime shows the last image meanwhile
+        uint32_t idx = 0;
+        XrSwapchainImageAcquireInfo ai{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+        xrAcquireSwapchainImage(panel_sc_.handle, &ai, &idx);
+        XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
+        wi.timeout = XR_INFINITE_DURATION;
+        xrWaitSwapchainImage(panel_sc_.handle, &wi);
+        glBindFramebuffer(GL_FRAMEBUFFER, panel_sc_.fbos[idx]);
+        glViewport(0, 0, panel_sc_.width, panel_sc_.height);
+        panel_.DrawPerformance();
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+        xrReleaseSwapchainImage(panel_sc_.handle, &ri);
+      }
+      static XrCompositionLayerQuad overlay{XR_TYPE_COMPOSITION_LAYER_QUAD};
+      overlay.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+      overlay.space = base_space_;
+      overlay.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+      overlay.subImage.swapchain = panel_sc_.handle;
+      overlay.subImage.imageRect = {{0, panel_sc_.height - Panel::kPerfHigh}, {Panel::kPerfWide, Panel::kPerfHigh}};
+      overlay.pose = OverlayByHand(head.pose.position, left_hand);
+      overlay.size = {0.18f, 0.18f * Panel::kPerfHigh / Panel::kPerfWide};
+      layers[layer_count++] = reinterpret_cast<XrCompositionLayerBaseHeader*>(&overlay);
     }
     if (panel) {
       uint32_t idx = 0;

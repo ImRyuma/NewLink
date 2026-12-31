@@ -310,6 +310,12 @@ function lastSession(vrserver) {
   return lines.filter((l) => /\[NewLink\]|\[Error\]/.test(l)).join("\n");
 }
 
+/** What the headset sent (headset-control.js, headsetLog): its log, and its measures as CSV, one line a second ("" from an older app). */
+function splitMeasures(text) {
+  const mark = "\n=== measures ===\n", at = String(text || "").lastIndexOf(mark);   // nl_control.h kMeasuresMark
+  return at < 0 ? { log: String(text || ""), csv: "" } : { log: text.slice(0, at), csv: text.slice(at + mark.length) };
+}
+
 /**
  * The parts of NewLink's logs worth sending. vrserver: SteamVR's vrserver.txt (current session), previous:
  * vrserver.previous.txt, kept: the lastSession() saved when SteamVR closed, session: NewLink's session.log, headset:
@@ -346,7 +352,10 @@ function reportLogs({ vrserver = "", previous = "", kept = "", session = "", hea
   const prev = newlink(previous);
   out["vrserver.previous.txt, NewLink: problems and last lines"] = prev.filter((l) => trouble.test(l)).slice(-40)
     .concat(["..."], prev.slice(-30)).join("\n");
-  out["Headset app's log, statistics thinned"] = timeline(lines(headset)).slice(-500).join("\n");
+  const { log, csv } = splitMeasures(headset);
+  out["Headset app's log, statistics thinned"] = timeline(lines(log)).slice(-500).join("\n");
+  const measures = lines(csv);
+  out["Headset's measures, the last 15 minutes"] = measures.slice(0, 1).concat(measures.slice(1).slice(-900)).join("\n");
   out["openxr-runtime.log (NLXR)"] = lines(runtime).slice(-60).join("\n");
   // session.log: the headset's capabilities come at every connection; keep only the ones that changed.
   let lastCaps = "";
@@ -441,4 +450,4 @@ function tail(file, bytes = 64 * 1024) {
   } catch (_) { return ""; }
 }
 
-module.exports = { KNOWN_SOFTWARE, COLLECT_SCRIPT, collectMore, scrubLog, timeline, lastSession, gpuVendor, isIntegrated, hybridGpus, findSoftware, collect, checks, report, scrub, tail, steamvrInfo, reportLogs, summary };
+module.exports = { KNOWN_SOFTWARE, COLLECT_SCRIPT, collectMore, scrubLog, timeline, lastSession, gpuVendor, isIntegrated, hybridGpus, findSoftware, collect, checks, report, scrub, tail, steamvrInfo, reportLogs, splitMeasures, summary };

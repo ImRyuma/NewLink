@@ -42,6 +42,19 @@ int main() {
       Near("pinch", PointWithHand(head, j, right).pinch, 1, 1e-6f);
     }
   }
+  // The overlay by the left hand: looking ahead, then to the right, at a hand 40 cm away and 30 cm lower.
+  for (float yaw : {0.0f, -1.5707963f}) {
+    const XrVector3f head{1, 1.6f, 2}, hand{1 - 0.4f * std::sin(yaw), 1.3f, 2 - 0.4f * std::cos(yaw)};
+    const XrPosef o = OverlayByHand(head, hand);
+    Near("overlay to the left x", o.position.x - hand.x, -0.15f * std::cos(yaw), 1e-4f);
+    Near("overlay to the left z", o.position.z - hand.z, 0.15f * std::sin(yaw), 1e-4f);
+    const XrVector3f f = Forward(o.orientation);   // away from the head
+    const float dx = o.position.x - head.x, dy = o.position.y - head.y, dz = o.position.z - head.z;
+    const float n = std::sqrt(dx * dx + dy * dy + dz * dz);
+    Near("overlay faces the head", (f.x * dx + f.y * dy + f.z * dz) / n, 1, 1e-4f);
+    const XrQuaternionf& q = o.orientation;
+    Near("overlay level", 2 * (q.x * q.y + q.w * q.z), 0, 1e-4f);
+  }
   const struct { int cm, w, h; float wide, high; } screens[] = {
       {220, 1920, 1080, 2.2f, 1.2375f}, {220, 1920, 1200, 2.2f, 1.375f}, {220, 1280, 1024, 2.2f, 1.76f},
       {220, 3440, 1440, 2.2f, 0.9209f}, {220, 480, 1920, 0.3094f, 1.2375f}, {400, 480, 1920, 0.5625f, 2.25f},

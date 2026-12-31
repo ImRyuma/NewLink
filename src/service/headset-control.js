@@ -392,7 +392,7 @@ class HeadsetControl extends EventEmitter {
       peer.socket.write(frame(T.updateData, Buffer.concat([u32s(off), apk.data.subarray(off, off + step)])));
   }
 
-  /** The headset app's own log, "" without a headset, from an app too old to send it, or after waitMs. */
+  /** The headset app's own log, then its measures (diagnostics.js, splitMeasures), "" without a headset, from an app too old to send it, or after waitMs. */
   headsetLog(waitMs = 4000) {
     const p = this.peer;
     if (!p || !p.ready || p.socket.destroyed) return Promise.resolve("");
@@ -402,7 +402,7 @@ class HeadsetControl extends EventEmitter {
         p.log.finish = () => { clearTimeout(timer); const parts = p.log.parts; p.log = null; resolve(Buffer.concat(parts).toString("utf8")); };
         const timer = setTimeout(() => p.log && p.log.finish(), waitMs);
       });
-      p.socket.write(frame(T.logRequest, Buffer.alloc(0)));
+      p.socket.write(frame(T.logRequest, u32s(1)));   // 1: with its measures
     }
     return p.log.done;
   }
