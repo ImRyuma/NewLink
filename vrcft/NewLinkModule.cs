@@ -26,6 +26,7 @@ using VRCFaceTracking;
 using VRCFaceTracking.Core.Library;
 using VRCFaceTracking.Core.Params.Data;
 using VRCFaceTracking.Core.Params.Expressions;
+using VRCFaceTracking.Core.Types;
 
 namespace NewLinkVRCFT
 {
@@ -78,7 +79,8 @@ namespace NewLinkVRCFT
             MouthSmileLeft = L + 13, MouthSadRight = L + 14, MouthSadLeft = L + 15, CheekPuffRight = L + 16,
             CheekPuffLeft = L + 17, CheekSuck = L + 18, MouthUpperUpRight = L + 19, MouthUpperUpLeft = L + 20,
             MouthLowerDownRight = L + 21, MouthLowerDownLeft = L + 22, MouthUpperInside = L + 23,
-            MouthLowerInside = L + 24, MouthLowerOverlay = L + 25, TongueLongStep1 = L + 26, TongueLongStep2 = L + 32;
+            MouthLowerInside = L + 24, MouthLowerOverlay = L + 25, TongueLongStep1 = L + 26, TongueLeft = L + 27,
+            TongueRight = L + 28, TongueUp = L + 29, TongueDown = L + 30, TongueRoll = L + 31, TongueLongStep2 = L + 32;
     }
 
     /// <summary>What a packet carries besides the weights (NewLink's fields in PICO's reserved area).</summary>
@@ -187,6 +189,8 @@ namespace NewLinkVRCFT
             e.Source = BitConverter.ToUInt32(packet, at + 4);
             uint flags = BitConverter.ToUInt32(packet, at + 8);
             e.EyeDirValid = (flags & FaceExtras.FlagEyeDir) != 0;
+            e.EyeWeightsValid = (flags & FaceExtras.FlagEyeWeights) != 0;
+            e.LipWeightsValid = (flags & FaceExtras.FlagLipWeights) != 0;
             if ((flags & (FaceExtras.FlagHasFace | FaceExtras.FlagHasEyes)) != 0)
             {
                 e.HasFace = (flags & FaceExtras.FlagHasFace) != 0;
@@ -221,6 +225,35 @@ namespace NewLinkVRCFT
     /// <summary>Unified Expressions from PICO's weights.</summary>
     internal static class Mapping
     {
+        /// <summary>None of these headsets measures the pupils. Left at 0 mm, VRCFaceTracking works out a full dilation:
+        /// a middle size, on a fixed range, keeps the avatar's pupils normal.</summary>
+        public static void NeutralPupils(UnifiedEyeData eye)
+        {
+            eye.Left.PupilDiameter_MM = eye.Right.PupilDiameter_MM = 5f;
+            eye._minDilation = 0f;
+            eye._maxDilation = 10f;
+        }
+
+        /// <summary>Eyes open and straight ahead, lids and brows at rest.</summary>
+        public static void NeutralEyes(UnifiedEyeData eye, UnifiedExpressionShape[] s)
+        {
+            eye.Left.Openness = eye.Right.Openness = 1f;
+            eye.Left.Gaze = eye.Right.Gaze = Vector2.zero;
+            for (int i = 0; i <= (int)UnifiedExpressions.BrowOuterUpLeft; i++) s[i].Weight = 0f;
+        }
+
+        /// <summary>Every shape but the eyes' and brows', which come first in the list, at rest.</summary>
+        public static void NeutralFace(UnifiedExpressionShape[] s)
+        {
+            for (int i = (int)UnifiedExpressions.BrowOuterUpLeft + 1; i < s.Length; i++) s[i].Weight = 0f;
+        }
+
+        // One eye's height, as VRCFaceTracking takes it (a tangent), from its look weights: straight ahead does not read
+        // zero but about 0.09 up. Fitted on a PICO 4 Pro (stream/headset/src/body_face.cpp, ReadEyeLook: the same
+        // numbers, there for the sum of both eyes).
+        private static float Height(float up, float down, float right, float left) =>
+            MathF.Tan((42.4f * up - 46.6f * down - 2.0f * right + 0.7f * left - 3.3f) * MathF.PI / 180f);
+
         public static void Eyes(float[] p, UnifiedEyeData eye)
         {
             // Openness: closed by the blink weight; squinting narrows a closing eye a little more.
@@ -229,9 +262,10 @@ namespace NewLinkVRCFT
             // Gaze, -1..1 with x to the user's right and y up: for the left eye, looking right is looking in (to the
             // nose); for the right eye it is looking out.
             eye.Left.Gaze.x = p[P.EyeLookIn_L] - p[P.EyeLookOut_L];
-            eye.Left.Gaze.y = p[P.EyeLookUp_L] - p[P.EyeLookDown_L];
+            float right = p[P.EyeLookIn_L] + p[P.EyeLookOut_R], left = p[P.EyeLookIn_R] + p[P.EyeLookOut_L];
+            eye.Left.Gaze.y = Height(p[P.EyeLookUp_L], p[P.EyeLookDown_L], right, left);
             eye.Right.Gaze.x = p[P.EyeLookOut_R] - p[P.EyeLookIn_R];
-            eye.Right.Gaze.y = p[P.EyeLookUp_R] - p[P.EyeLookDown_R];
+            eye.Right.Gaze.y = Height(p[P.EyeLookUp_R], p[P.EyeLookDown_R], right, left);
         }
 
         public static void EyeShapes(float[] p, UnifiedExpressionShape[] s)
@@ -331,7 +365,7 @@ namespace NewLinkVRCFT
                 eye.Left.Gaze.x = Angle(x.LeftX); eye.Left.Gaze.y = Angle(x.LeftY);
                 eye.Right.Gaze.x = Angle(x.RightX); eye.Right.Gaze.y = Angle(x.RightY);
             }
-            else
+            else if (x.EyeWeightsValid)   // neither: the last gaze stays, these weights are then zero, not straight ahead
             {
                 // From the eye-look weights. Meta names the side the eye turns to (the user's left or right).
                 eye.Left.Gaze.x = m[M.EyesLookRight_L] - m[M.EyesLookLeft_L];
@@ -420,6 +454,7 @@ namespace NewLinkVRCFT
             Set(s, UnifiedExpressions.LipSuckLowerRight, m[M.LipSuck_RB]);
 
             Set(s, UnifiedExpressions.TongueOut, m[M.TongueOut]);
+            Set(s, UnifiedExpressions.TongueCurlUp, m[M.TongueTipAlveolar]);   // the tip behind the upper teeth
         }
     }
 
@@ -445,15 +480,24 @@ namespace NewLinkVRCFT
             Set(s, UnifiedExpressions.EyeSquintRight, h[H.RightSqueeze]);
             Set(s, UnifiedExpressions.EyeWideLeft, h[H.LeftWide]);
             Set(s, UnifiedExpressions.EyeWideRight, h[H.RightWide]);
+            // HTC does not track the brows: they follow the eyes, as in HTC's own module.
+            Set(s, UnifiedExpressions.BrowInnerUpLeft, h[H.LeftWide]);
+            Set(s, UnifiedExpressions.BrowOuterUpLeft, h[H.LeftWide]);
+            Set(s, UnifiedExpressions.BrowInnerUpRight, h[H.RightWide]);
+            Set(s, UnifiedExpressions.BrowOuterUpRight, h[H.RightWide]);
+            Set(s, UnifiedExpressions.BrowPinchLeft, h[H.LeftSqueeze]);
+            Set(s, UnifiedExpressions.BrowLowererLeft, h[H.LeftSqueeze]);
+            Set(s, UnifiedExpressions.BrowPinchRight, h[H.RightSqueeze]);
+            Set(s, UnifiedExpressions.BrowLowererRight, h[H.RightSqueeze]);
         }
 
         public static void FaceShapes(float[] h, UnifiedExpressionShape[] s)
         {
-            Set(s, UnifiedExpressions.JawOpen, h[H.JawOpen]);
+            // HTC's "ape shape" is the jaw dropped behind closed lips; VRCFaceTracking closes the mouth relative to the jaw.
+            Set(s, UnifiedExpressions.JawOpen, Math.Min(1f, h[H.JawOpen] + h[H.MouthApeShape]));
             Set(s, UnifiedExpressions.JawLeft, h[H.JawLeft]);
             Set(s, UnifiedExpressions.JawRight, h[H.JawRight]);
             Set(s, UnifiedExpressions.JawForward, h[H.JawForward]);
-            // HTC's "ape shape" is the jaw dropped behind closed lips.
             Set(s, UnifiedExpressions.MouthClosed, h[H.MouthApeShape]);
 
             Set(s, UnifiedExpressions.CheekPuffLeft, h[H.CheekPuffLeft]);
@@ -461,12 +505,15 @@ namespace NewLinkVRCFT
             Set(s, UnifiedExpressions.CheekSuckLeft, h[H.CheekSuck]);
             Set(s, UnifiedExpressions.CheekSuckRight, h[H.CheekSuck]);
 
-            Set(s, UnifiedExpressions.MouthUpperUpLeft, h[H.MouthUpperUpLeft]);
-            Set(s, UnifiedExpressions.MouthUpperUpRight, h[H.MouthUpperUpRight]);
-            Set(s, UnifiedExpressions.MouthUpperDeepenLeft, h[H.MouthUpperUpLeft]);
-            Set(s, UnifiedExpressions.MouthUpperDeepenRight, h[H.MouthUpperUpRight]);
-            Set(s, UnifiedExpressions.MouthLowerDownLeft, h[H.MouthLowerDownLeft]);
-            Set(s, UnifiedExpressions.MouthLowerDownRight, h[H.MouthLowerDownRight]);
+            // Lips turned out (an "O") also raise and lower HTC's lips; VRCFaceTracking has that in the funnel already.
+            float upL = Math.Max(0f, h[H.MouthUpperUpLeft] - h[H.MouthUpperOverturn]);
+            float upR = Math.Max(0f, h[H.MouthUpperUpRight] - h[H.MouthUpperOverturn]);
+            Set(s, UnifiedExpressions.MouthUpperUpLeft, upL);
+            Set(s, UnifiedExpressions.MouthUpperUpRight, upR);
+            Set(s, UnifiedExpressions.MouthUpperDeepenLeft, upL);
+            Set(s, UnifiedExpressions.MouthUpperDeepenRight, upR);
+            Set(s, UnifiedExpressions.MouthLowerDownLeft, Math.Max(0f, h[H.MouthLowerDownLeft] - h[H.MouthLowerOverturn]));
+            Set(s, UnifiedExpressions.MouthLowerDownRight, Math.Max(0f, h[H.MouthLowerDownRight] - h[H.MouthLowerOverturn]));
             Set(s, UnifiedExpressions.MouthUpperLeft, h[H.MouthUpperLeft]);
             Set(s, UnifiedExpressions.MouthUpperRight, h[H.MouthUpperRight]);
             Set(s, UnifiedExpressions.MouthLowerLeft, h[H.MouthLowerLeft]);
@@ -479,6 +526,14 @@ namespace NewLinkVRCFT
             Set(s, UnifiedExpressions.MouthFrownLeft, h[H.MouthSadLeft]);
             Set(s, UnifiedExpressions.MouthFrownRight, h[H.MouthSadRight]);
             Set(s, UnifiedExpressions.MouthRaiserLower, h[H.MouthLowerOverlay]);
+            Set(s, UnifiedExpressions.MouthRaiserUpper, Math.Max(0f, h[H.MouthLowerOverlay] - h[H.MouthUpperInside]));
+            // Not tracked by HTC: they follow the smile and the sad mouth, as in HTC's own module.
+            Set(s, UnifiedExpressions.CheekSquintLeft, h[H.MouthSmileLeft]);
+            Set(s, UnifiedExpressions.CheekSquintRight, h[H.MouthSmileRight]);
+            Set(s, UnifiedExpressions.MouthDimpleLeft, h[H.MouthSmileLeft]);
+            Set(s, UnifiedExpressions.MouthDimpleRight, h[H.MouthSmileRight]);
+            Set(s, UnifiedExpressions.MouthStretchLeft, h[H.MouthSadLeft]);
+            Set(s, UnifiedExpressions.MouthStretchRight, h[H.MouthSadRight]);
 
             Set(s, UnifiedExpressions.LipFunnelUpperLeft, h[H.MouthUpperOverturn]);
             Set(s, UnifiedExpressions.LipFunnelUpperRight, h[H.MouthUpperOverturn]);
@@ -492,7 +547,13 @@ namespace NewLinkVRCFT
             Set(s, UnifiedExpressions.LipSuckLowerLeft, h[H.MouthLowerInside]);
             Set(s, UnifiedExpressions.LipSuckLowerRight, h[H.MouthLowerInside]);
 
-            Set(s, UnifiedExpressions.TongueOut, Math.Max(h[H.TongueLongStep1], h[H.TongueLongStep2]));
+            // Step 1 is the tongue just past the teeth, step 2 carries on from it to the longest.
+            Set(s, UnifiedExpressions.TongueOut, (h[H.TongueLongStep1] + h[H.TongueLongStep2]) / 2f);
+            Set(s, UnifiedExpressions.TongueUp, h[H.TongueUp]);
+            Set(s, UnifiedExpressions.TongueDown, h[H.TongueDown]);
+            Set(s, UnifiedExpressions.TongueLeft, h[H.TongueLeft]);
+            Set(s, UnifiedExpressions.TongueRight, h[H.TongueRight]);
+            Set(s, UnifiedExpressions.TongueRoll, h[H.TongueRoll]);
         }
     }
 
@@ -502,6 +563,8 @@ namespace NewLinkVRCFT
         private readonly float[] _weights = new float[P.Count];
         private long _lastSequence;
         private bool _eye, _expression, _announced, _mismatchLogged;
+        private bool _eyesShown, _faceShown;   // written to the avatar and not put back at rest since
+        private long _idleCheck;
         private (bool Eye, bool Expression)? _wanted;
 
         /// <summary>
@@ -511,7 +574,12 @@ namespace NewLinkVRCFT
         /// </summary>
         private (bool Eye, bool Expression) Wanted()
         {
-            if (_wanted.HasValue) return _wanted.Value;
+            _wanted ??= Mode() switch { 1 => (false, true), 2 => (true, false), _ => (true, true) };
+            return _wanted.Value;
+        }
+
+        private static int Mode()
+        {
             int mode = 0;
             try
             {
@@ -520,8 +588,15 @@ namespace NewLinkVRCFT
                     if (line.StartsWith("faceTracking=", StringComparison.Ordinal)) int.TryParse(line.Substring(13).Trim(), out mode);
             }
             catch (Exception) { }   // no NewLink settings yet
-            _wanted = mode switch { 1 => (false, true), 2 => (true, false), _ => (true, true) };
-            return _wanted.Value;
+            return mode;
+        }
+
+        /// <summary>Puts back at rest the parts NewLink stopped sending: they would stay as they were, eyes half shut.</summary>
+        private void Rest(bool eyes, bool face)
+        {
+            var data = UnifiedTracking.Data;
+            if (eyes && _eyesShown) { Mapping.NeutralEyes(data.Eye, data.Shapes); _eyesShown = false; }
+            if (face && _faceShown) { Mapping.NeutralFace(data.Shapes); _faceShown = false; }
         }
 
         public override (bool SupportsEye, bool SupportsExpression) Supported => Wanted();
@@ -562,10 +637,17 @@ namespace NewLinkVRCFT
             long seq = _receiver.Read(_weights, out var extras);
             if (seq == _lastSequence)
             {
+                // Nothing for a second: turned off in NewLink, or only a stream that stopped (the last face then stays).
+                if ((_eyesShown || _faceShown) && Environment.TickCount64 - _idleCheck > 1000)
+                {
+                    _idleCheck = Environment.TickCount64;
+                    if (Mode() == 0) Rest(true, true);
+                }
                 Thread.Sleep(5);   // nothing new yet (the service sends about 90 packets a second while streaming)
                 return;
             }
             _lastSequence = seq;
+            _idleCheck = Environment.TickCount64;
             if (!_announced)
             {
                 _announced = true;
@@ -576,12 +658,16 @@ namespace NewLinkVRCFT
 
             // Only the parts the packet carries: the others are zero, not a face to show.
             bool eye = _eye && extras.HasEyes, expression = _expression && extras.HasFace;
-            if (!_mismatchLogged && (eye != _eye || expression != _expression))
+            if (!_mismatchLogged && Wanted() != (extras.HasEyes, extras.HasFace))
             {
                 _mismatchLogged = true;
                 Logger.LogWarning("NewLink's face tracking mode changed since VRCFaceTracking started: restart VRCFaceTracking.");
             }
+            Rest(!extras.HasEyes, !extras.HasFace);
+            _eyesShown |= eye;
+            _faceShown |= expression;
             var data = UnifiedTracking.Data;
+            if (eye) Mapping.NeutralPupils(data.Eye);   // never without eyes: a face guessed from the voice has none
             if (extras.Source == FaceExtras.SourceHtc)
             {
                 // HTC's eye and lip trackers are separate devices: each half is applied only while it is valid.

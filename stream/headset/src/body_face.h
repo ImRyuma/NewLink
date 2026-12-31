@@ -116,6 +116,7 @@ class BodyFace {
   PFN_xrGetEyeGazesFB get_gazes_fb_ = nullptr;
   int fb_retry_ = 0;
   XrTime fb_last_time_ = 0;
+  float fb_weights_[nlp::kFaceWeightsFb] = {};   // the last face read
   int fb_eye_state_ = -1;      // last logged: bit 0 left valid, bit 1 right valid
   void StartFb(bool face, bool eyes);
   bool ReadFacePico(nlp::Face* f);
@@ -126,9 +127,9 @@ class BodyFace {
   bool has_face_htc_ = false;                        // extension enabled
   XrFacialTrackerHTC htc_eye_ = XR_NULL_HANDLE, htc_lip_ = XR_NULL_HANDLE;
   PFN_xrGetFacialExpressionsHTC get_htc_ = nullptr;
-  XrTime htc_last_time_ = 0;
+  XrTime htc_eye_time_ = 0, htc_lip_time_ = 0;       // last samples
   bool ReadHtc(XrFacialTrackerHTC tracker, uint32_t count, float* weights, XrTime* time);
-  bool ReadFaceHtc(nlp::Face* f);
+  bool ReadFaceHtc(XrTime time, nlp::Face* f);
   // Face (PICO)
   using SetTrackingMode = XrResult (*)(XrSession, uint32_t);
   using GetFaceData = XrResult (*)(XrSession, int64_t, int32_t, void*);
@@ -142,6 +143,7 @@ class BodyFace {
   // Face data check, logged every 10 s: calls, new samples, largest weight seen.
   int face_calls_ = 0, face_new_ = 0;
   float face_max_ = 0;
+  float pico_valid_[2] = {};
   int64_t face_report_ns_ = 0;
   // ReadEyeLook statistics, logged every 10 s.
   int64_t look_last_time_ = 0, look_report_ns_ = 0;

@@ -238,7 +238,7 @@ void BodyFace::Configure(uint32_t flags) {
     uint32_t m = kModeRotation | kModePosition;
     if (f & nlp::kTrackFace) m |= kModeFace;
     if ((f & nlp::kTrackEyes) || (has_face_ && (f & nlp::kTrackGaze))) m |= kModeEye;
-    if (has_face_ && (f & nlp::kTrackGaze)) m |= kModeFace;   // the eye-look weights come with the face data
+    if (has_face_ && (f & (nlp::kTrackEyes | nlp::kTrackGaze))) m |= kModeFace;   // blinks and eye-look weights come with the face data
     return m;
   };
   const uint32_t face_want = flags & (nlp::kTrackFace | nlp::kTrackEyes);
@@ -429,7 +429,6 @@ bool BodyFace::ReadFaceFb(XrSpace view, XrTime time, nlp::Face* f) {
   if (face_fb_ == XR_NULL_HANDLE || (want_eyes && eyes_fb_ == XR_NULL_HANDLE)) {
     // A tracker refused (permission not granted yet): tried again every few seconds.
     if (++fb_retry_ % 300 == 0) StartFb(true, want_eyes);
-    if (face_fb_ == XR_NULL_HANDLE) return false;
   }
   float w[XR_FACE_EXPRESSION2_COUNT_FB] = {};
   float conf[XR_FACE_CONFIDENCE2_COUNT_FB] = {};
@@ -440,35 +439,51 @@ bool BodyFace::ReadFaceFb(XrSpace view, XrTime time, nlp::Face* f) {
   ew.weights = w;
   ew.confidenceCount = XR_FACE_CONFIDENCE2_COUNT_FB;
   ew.confidences = conf;
-  face_calls_++;
-  const XrResult r = get_weights_fb_(face_fb_, &info, &ew);
-  if (XR_FAILED(r)) {
-    if (++face_errors_ == 1 || face_errors_ % 1000 == 0) LOGI("tracking: Meta face weights unavailable (%d)", int(r));
-    return false;
+  bool got = false;
+  if (face_fb_ != XR_NULL_HANDLE) {
+    face_calls_++;
+    const XrResult r = get_weights_fb_(face_fb_, &info, &ew);
+    if (XR_FAILED(r)) {
+      if (++face_errors_ == 1 || face_errors_ % 1000 == 0) LOGI("tracking: Meta face weights unavailable (%d)", int(r));
+    } else {
+      if (ew.isValid && ew.time == fb_last_time_) { ReportFace(nullptr); return false; }
+      got = ew.isValid;
+    }
   }
-  if (!ew.isValid || ew.time == fb_last_time_) { ReportFace(nullptr); return false; }
   static_assert(XR_FACE_EXPRESSION2_COUNT_FB == nlp::kFaceWeightsFb, "Meta face weight count");
-  if (!fb_last_time_) LOGI("tracking: Meta face data flowing (source %s, eye weights %s)",
+  if (got && !fb_last_time_) LOGI("tracking: Meta face data flowing (source %s, eye weights %s)",
                            ew.dataSource == XR_FACE_TRACKING_DATA_SOURCE2_VISUAL_FB ? "cameras" : "audio",
                            ew.isEyeFollowingBlendshapesValid ? "follow the eyes" : "do not follow the eyes");
-  fb_last_time_ = ew.time;
-  face_new_++;
+  // The gaze still goes when the face cannot be read (not seen, or its permission refused), with the last face.
+  if (got) {
+    fb_last_time_ = ew.time;
+    face_new_++;
+    std::memcpy(fb_weights_, w, sizeof w);
+  }
   *f = nlp::Face{};
-  f->time = ew.time;
+  f->time = got ? ew.time : time;
   f->source = nlp::kFaceFb;
-  f->flags = nlp::kFaceFlagValid | (ew.isEyeFollowingBlendshapesValid ? nlp::kFaceFlagEyeWeights : 0u);
-  std::memcpy(f->weights, w, sizeof w);
-  ReportFace(f->weights);
+  f->flags = nlp::kFaceFlagValid | (got && ew.isEyeFollowingBlendshapesValid ? nlp::kFaceFlagEyeWeights : 0u);
+  std::memcpy(f->weights, fb_weights_, sizeof fb_weights_);
+  ReportFace(got ? f->weights : nullptr);
   bool valid[2];
-  if ((flags_ & nlp::kTrackEyes) && ReadEyesFb(view, time, f->eye_dir, valid) && valid[0] && valid[1])
+  const bool gaze = (flags_ & nlp::kTrackEyes) && ReadEyesFb(view, time, f->eye_dir, valid) && (valid[0] || valid[1]);
+  if (gaze) {
+    // One eye lost (a wink): the eyes move together.
+    if (!valid[0]) std::memcpy(f->eye_dir[0], f->eye_dir[1], sizeof f->eye_dir[0]);
+    if (!valid[1]) std::memcpy(f->eye_dir[1], f->eye_dir[0], sizeof f->eye_dir[0]);
     f->flags |= nlp::kFaceFlagEyeDir;
-  return true;
+  }
+  return got || gaze;
 }
 
-// One HTC tracker's weights: true with an active sample (*time: the newest sample time seen).
+// One HTC tracker's weights: true with an active sample. *time: the frame's time, which the sample's replaces (kept by a runtime
+// that gives none, so that its samples are never taken for old ones); 0 without a sample.
 bool BodyFace::ReadHtc(XrFacialTrackerHTC tracker, uint32_t count, float* weights, XrTime* time) {
-  if (tracker == XR_NULL_HANDLE) return false;
   XrFacialExpressionsHTC e{XR_TYPE_FACIAL_EXPRESSIONS_HTC};
+  e.sampleTime = *time;
+  *time = 0;
+  if (tracker == XR_NULL_HANDLE) return false;
   e.expressionCount = count;
   e.expressionWeightings = weights;
   const XrResult r = get_htc_(tracker, &e);
@@ -477,25 +492,26 @@ bool BodyFace::ReadHtc(XrFacialTrackerHTC tracker, uint32_t count, float* weight
     return false;
   }
   if (!e.isActive) return false;
-  *time = std::max(*time, e.sampleTime);
+  *time = e.sampleTime;
   return true;
 }
 
 // HTC's weights, sent in their own order (nlp::kFaceHtc): the 14 eye expressions, then the 37 lip expressions.
-bool BodyFace::ReadFaceHtc(nlp::Face* f) {
+bool BodyFace::ReadFaceHtc(XrTime time, nlp::Face* f) {
   static_assert(nlp::kFaceHtcLipOffset == XR_FACIAL_EXPRESSION_EYE_COUNT_HTC &&
                 nlp::kFaceHtcLipOffset + XR_FACIAL_EXPRESSION_LIP_COUNT_HTC <= nlp::kFaceWeights, "HTC face weights");
   float w[nlp::kFaceWeights] = {};
-  XrTime time = 0;
+  XrTime eye_time = time, lip_time = time;   // two devices, each at its own pace
   face_calls_++;
-  const bool eyes = ReadHtc(htc_eye_, XR_FACIAL_EXPRESSION_EYE_COUNT_HTC, w, &time);
-  const bool lips = ReadHtc(htc_lip_, XR_FACIAL_EXPRESSION_LIP_COUNT_HTC, w + nlp::kFaceHtcLipOffset, &time);
-  if (!(eyes || lips) || time == htc_last_time_) { ReportFace(nullptr); return false; }
-  if (!htc_last_time_) LOGI("tracking: HTC face data flowing (eyes %s, lips %s)", eyes ? "yes" : "no", lips ? "yes" : "no");
-  htc_last_time_ = time;
+  const bool eyes = ReadHtc(htc_eye_, XR_FACIAL_EXPRESSION_EYE_COUNT_HTC, w, &eye_time);
+  const bool lips = ReadHtc(htc_lip_, XR_FACIAL_EXPRESSION_LIP_COUNT_HTC, w + nlp::kFaceHtcLipOffset, &lip_time);
+  if (!(eyes || lips) || (eye_time == htc_eye_time_ && lip_time == htc_lip_time_)) { ReportFace(nullptr); return false; }
+  if (!htc_eye_time_ && !htc_lip_time_) LOGI("tracking: HTC face data flowing (eyes %s, lips %s)", eyes ? "yes" : "no", lips ? "yes" : "no");
+  htc_eye_time_ = eye_time;
+  htc_lip_time_ = lip_time;
   face_new_++;
   *f = nlp::Face{};
-  f->time = time;
+  f->time = std::max(eye_time, lip_time);
   f->source = nlp::kFaceHtc;
   f->flags = nlp::kFaceFlagValid | (eyes ? nlp::kFaceFlagEyeWeights : 0u) | (lips ? nlp::kFaceFlagLipWeights : 0u);
   std::memcpy(f->weights, w, sizeof w);
@@ -506,7 +522,7 @@ bool BodyFace::ReadFaceHtc(nlp::Face* f) {
 bool BodyFace::ReadFace(XrSpace view, XrTime time, nlp::Face* f) {
   if (!(flags_ & (nlp::kTrackFace | nlp::kTrackEyes))) return false;
   if (has_face_fb_) return ReadFaceFb(view, time, f);
-  if (htc_face_available()) return ReadFaceHtc(f);
+  if (htc_face_available()) return ReadFaceHtc(time, f);
   if (!has_face_) return false;
   return ReadFacePico(f);
 }
@@ -533,6 +549,8 @@ bool BodyFace::ReadFacePico(nlp::Face* f) {
   face_errors_ = 0;
   if (d.time == 0 || d.time == last_face_time_) { ReportFace(nullptr); return false; }
   face_new_++;
+  pico_valid_[0] = d.video_input_valid[0];
+  pico_valid_[1] = d.video_input_valid[1];
   ReportFace(d.weights);
   if (!last_face_time_) LOGI("tracking: face data flowing");
   last_face_time_ = d.time;
@@ -619,7 +637,8 @@ void BodyFace::ReportFace(const float* w) {
   else if (w && htc_face_available())
     LOGI("tracking: face jaw open %.2f, blink %.2f %.2f", w[nlp::kFaceHtcLipOffset + XR_LIP_EXPRESSION_JAW_OPEN_HTC],
          w[XR_EYE_EXPRESSION_LEFT_BLINK_HTC], w[XR_EYE_EXPRESSION_RIGHT_BLINK_HTC]);
-  else if (w) LOGI("tracking: face jaw open %.2f, blink %.2f %.2f", w[7], w[28], w[38]);
+  // PICO's own validity flags, whose meaning is not documented: logged to learn it, not used.
+  else if (w) LOGI("tracking: face jaw open %.2f, blink %.2f %.2f, valid %.0f %.0f", w[7], w[28], w[38], pico_valid_[0], pico_valid_[1]);
   face_calls_ = face_new_ = 0;
   face_max_ = 0;
   face_report_ns_ = now;
