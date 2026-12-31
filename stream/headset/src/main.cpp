@@ -2874,7 +2874,7 @@ void App::Frame() {
         if (__system_property_get("debug.newlink.layerfx", p) > 0 && p[0] >= '0' && p[0] <= '2') want = uint32_t(p[0] - '0');
         if (want != layer_fx_) LOGI("video sharpening: %u", want);
         layer_fx_ = want;
-        uint32_t keep = std::clamp(cfg_.video_buffer, 1u, nlp::kMaxVideoBuffer);
+        uint32_t keep = cfg_.no_video_buffer ? 0 : std::clamp(cfg_.video_buffer, 1u, nlp::kMaxVideoBuffer);
         if (__system_property_get("debug.newlink.keep", p) > 0 && p[0] >= '0' && p[0] <= '3') keep = uint32_t(p[0] - '0');
         if (keep != keep_frames_) LOGI("video jitter buffer: %u", keep);
         keep_frames_ = keep;

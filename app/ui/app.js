@@ -560,7 +560,7 @@
         return r;
       })() : null,
       row(t("app.streaming.videoBuffer"), t("app.streaming.videoBuffer.desc"),
-        segmented("game.videoBuffer", ["1", "2", "3"].map((n) => ({ v: n, label: t("app.streaming.videoBuffer." + n) })), undefined, get("game.videoBuffer") || "1")),
+        segmented("game.videoBuffer", ["0", "1", "2", "3"].map((n) => ({ v: n, label: t("app.streaming.videoBuffer." + n) })), undefined, get("game.videoBuffer") || "1")),
       row(t("app.streaming.codec"), t("app.streaming.codec.desc"), segmented("game.codec", codecs)),
       // HEVC only: Main10, on unless turned off (engine.js newlinkStreamSettings).
       get("game.codec") === "avc" ? null : (() => {
