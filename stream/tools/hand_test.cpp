@@ -96,17 +96,19 @@ int main() {
     HandGestures(j, &pinch, &fist);
     Check(pinch == 0 && fist == 1, "fist without a pinch");
   }
-  {  // Grip from palm: right hand palm down, fingers forward: grip -Z towards the thumb (left), +X into the palm (up).
+  {  // Grip from palm: right hand palm down, fingers forward: the handle's top towards the thumb (left) and the fingers,
+     // +X into the palm (up).
     const float palm[4] = {0, 0, 0, 1};
-    float g[4];
-    PalmToGrip(false, palm, g);
-    const Q q = {g[3], g[0], g[1], g[2]};
-    const V mz = Rot(q, {0, 0, -1}), x = Rot(q, {1, 0, 0});
-    Check(mz.x < -0.99f && x.y > 0.99f, "right grip from the palm");
-    PalmToGrip(true, palm, g);
-    const Q ql = {g[3], g[0], g[1], g[2]};
-    const V mzl = Rot(ql, {0, 0, -1}), xl = Rot(ql, {1, 0, 0});
-    Check(mzl.x > 0.99f && xl.y < -0.99f, "left grip from the palm");
+    for (int left = 0; left < 2; left++) {
+      const float thumb = left ? 1.0f : -1.0f;
+      float g[4];
+      PalmToGrip(left != 0, palm, g);
+      const Q q = {g[3], g[0], g[1], g[2]};
+      const V top = Rot(q, {0, 0, -1}), x = Rot(q, {1, 0, 0});
+      Check(std::fabs(top.x * thumb - 0.866f) < 0.01f && std::fabs(top.z + 0.5f) < 0.01f && std::fabs(top.y) < 0.01f,
+            left ? "left handle across the palm" : "right handle across the palm");
+      Check(x.y * thumb < -0.99f, left ? "left grip from the palm" : "right grip from the palm");
+    }
   }
   {  // Smoothing: a still hand with 3 mm of tremor, then a hand moving at 1 m/s, sampled at 90 Hz.
     HandSmoother sm;

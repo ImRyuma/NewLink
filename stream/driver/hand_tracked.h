@@ -170,14 +170,16 @@ inline void BuildTrackedHand(bool left, const float device_q[4], const float dev
   for (int k = 0; k < 5; k++) put(26 + k, g[0], Pose{Mul(g[distal[k]].q, axes.aux[k]), g[distal[k]].p});
 }
 
-// The controller grip pose OpenXR would give for a hand holding a controller, from the hand's palm joint: +X normal to
-// the palm (away from it on the left hand, into it on the right), -Z from the little finger towards the thumb, Y
-// towards the wrist. Orientation (x, y, z, w).
+// The grip pose of a controller held in this hand, from the hand's palm joint: +X normal to the palm (away from it on the
+// left hand, into it on the right), -Z up the handle, which crosses the palm from the little finger's side to the thumb's
+// and leans towards the fingers: kHandleDeg from where they point, as the pointer of a PICO controller is from its handle.
+// Orientation (x, y, z, w).
+constexpr float kHandleDeg = 60;
 inline void PalmToGrip(bool left, const float palm_q[4], float grip_q[4]) {
   using namespace hand_detail;
-  // Right: grip axes (palm Y, palm Z, palm X); left: (-palm Y, palm Z, -palm X).
-  const Q r = left ? Q{0.5f, 0.5f, -0.5f, -0.5f} : Q{0.5f, 0.5f, 0.5f, 0.5f};
-  const Q q = Mul(Q{palm_q[3], palm_q[0], palm_q[1], palm_q[2]}, r);
+  const float h = 0.70710678f, a = kHandleDeg * 3.14159265f / 360;
+  // -Z along the fingers and +Y towards the thumb (a quarter turn about the hand's length), then the handle raised.
+  const Q q = Mul(Mul(Q{palm_q[3], palm_q[0], palm_q[1], palm_q[2]}, Q{h, 0, 0, left ? -h : h}), Q{std::cos(a), std::sin(a), 0, 0});
   grip_q[0] = q.x; grip_q[1] = q.y; grip_q[2] = q.z; grip_q[3] = q.w;
 }
 
