@@ -148,9 +148,12 @@
       return rows;
     }
     const cur = get("engine.micDevice") || "off";
-    const options = [{ v: "off", label: t("app.engine.mic.off") }].concat((a.outputs || []).map((n) => ({ v: n, label: n })));
-    if (!options.some((o) => o.v === cur)) options.push({ v: cur, label: t("app.engine.mic.absent", { name: cur }) });
-    const pick = select("engine.micDevice", options, t("app.engine.mic.device"), t("app.engine.mic.device.desc"));
+    const options = () => {
+      const l = [{ v: "off", label: t("app.engine.mic.off") }].concat(((state.audio || {}).outputs || []).map((n) => ({ v: n, label: n })));
+      return l.some((o) => o.v === cur) ? l : l.concat({ v: cur, label: t("app.engine.mic.absent", { name: cur }) });
+    };
+    const pick = select("engine.micDevice", options(), t("app.engine.mic.device"), t("app.engine.mic.device.desc"), undefined,
+      { refresh: () => readAudio().then(options) });
     pick.querySelector(".dd").value = cur;  // "" (never chosen) shows as Off
     rows.push(pick);
     if (a.cableDisabled && cur.includes("VB-Audio Virtual Cable")) rows.push(onDemand());
@@ -205,6 +208,7 @@
    * With an array as value, several options can be ticked (at least one): the list stays open while ticking, and
    * "change" fires once it closes, .value being the array of ticked values. opts.count(n): the button's text when
    * more than one is ticked (one ticked shows like a single choice).
+   * opts.refresh(): a promise of the options now, asked when the list opens and every 4 s until it closes.
    */
   function dropdown(options, value, ariaLabel, opts = {}) {
     const multi = Array.isArray(value);
@@ -221,8 +225,8 @@
     list.setAttribute("role", "listbox");
     list.hidden = true;
     root.append(btn, list);
-    let val = String(value), active = -1, watch = 0;
-    const items = options.map((o, i) => {
+    let val = String(value), active = -1, watch = 0, asking = 0;
+    const fill = () => options.map((o, i) => {
       const it = el("div", "dd-item");
       it.setAttribute("role", "option");
       it.appendChild(el("span", "dd-label", o.label));
@@ -232,6 +236,18 @@
       list.appendChild(it);
       return it;
     });
+    let items = fill();
+    async function refresh() {
+      const now = await opts.refresh().catch(() => null);
+      if (!now || list.hidden || JSON.stringify(now) === JSON.stringify(options)) return;
+      const at = options[active] && options[active].v;
+      options = now;
+      list.replaceChildren();
+      items = fill();
+      show();
+      place();
+      mark(Math.max(0, options.findIndex((x) => x.v === at)));
+    }
     if (multi) list.setAttribute("aria-multiselectable", "true");
     const isOn = (x) => (multi ? ticked.includes(String(x.v)) : String(x.v) === val);
     const text = (o) => (o ? o.label + (o.sub ? " · " + o.sub : "") : "");
@@ -269,6 +285,7 @@
       // The settings are redrawn when the state changes: a list whose button went away goes with it.
       watch = setInterval(() => { if (!root.isConnected) close(); }, 250);
       list.hidden = false;
+      if (opts.refresh) { refresh(); asking = setInterval(refresh, 4000); }
       root.classList.add("open");
       btn.setAttribute("aria-expanded", "true");
       place();
@@ -283,6 +300,7 @@
       if (list.hidden) return;
       list.hidden = true;
       clearInterval(watch);
+      clearInterval(asking);
       root.appendChild(list);
       root.classList.remove("open");
       btn.setAttribute("aria-expanded", "false");
@@ -290,6 +308,7 @@
       window.removeEventListener("scroll", onScroll, true);
       window.removeEventListener("resize", close);
       if (multi && changed) { changed = false; root.dispatchEvent(new Event("change")); }
+      queueMicrotask(() => document.dispatchEvent(new Event("list-closed")));   // once what was picked is applied
     }
     function pick(i) {
       if (multi) {
@@ -328,8 +347,8 @@
     return root;
   }
 
-  function select(key, options, title, desc, onPick) {
-    const s = dropdown(options, get(key), title);
+  function select(key, options, title, desc, onPick, opts) {
+    const s = dropdown(options, get(key), title, opts);
     s.addEventListener("change", () => (onPick ? onPick(s.value) : apply({ [key]: s.value })));
     return row(title, desc, s);
   }
@@ -632,11 +651,11 @@
     })];
     rows[0].querySelector(".dd").value = mode;
     if (mode === "pick") {
-      const names = (a.outputs || []).concat(picked.filter((n) => !(a.outputs || []).includes(n)));
+      const names = () => { const l = (state.audio || {}).outputs || []; return l.concat(picked.filter((n) => !l.includes(n))); };
       // Like the headset list: "Speakers (USB Audio)" shows Speakers, with the device on a second line.
       const option = (n) => { const m = /^(.*?) \((.+)\)$/.exec(n); return m ? { v: n, label: m[1], sub: m[2] } : { v: n, label: n }; };
-      const dd = dropdown(names.map(option), picked, t("app.audio.source.outputs"),
-        { count: (k) => t("app.audio.source.count", { n: k }) });
+      const dd = dropdown(names().map(option), picked, t("app.audio.source.outputs"),
+        { count: (k) => t("app.audio.source.count", { n: k }), refresh: () => readAudio().then(() => names().map(option)) });
       dd.addEventListener("change", () => apply({ "audio.source": dd.value.join("|") }));
       rows.push(row(t("app.audio.source.outputs"), t("app.audio.source.pick.desc"), dd));
       // The microphone leaves an output picked here (ChooseMicDevice, stream/src/audio.cpp), or the user would hear themselves.
@@ -1495,7 +1514,7 @@
     guideRefill = step.id !== "audio" ? null : () => {
       extra.replaceChildren(group(t("app.audio.headset.title"), sourceRows()), group(t("app.audio.mic.title"), micRows()));
     };
-    if (guideRefill) guideRefill();
+    if (guideRefill) { guideRefill(); refreshAudio(); }
     $("guideCard").classList.toggle("wide", step.id === "audio");
     extra.hidden = !extra.childElementCount;
     $("guideSkip").textContent = t(last ? "app.guide.perf.later" : "app.guide.skip");
@@ -2034,13 +2053,33 @@
     renderAll();
   }
 
+  // The sound settings on screen (Audio tab, or the guide's Audio step), redrawn when the devices or what is sent change.
+  const audioShown = () => !!guideRefill || (page === "settings" && tab === "audio");
+  let audioStale = false;   // changed while a list was open: drawn again once it closes, or it would close by itself
+  function setAudio(a) {
+    audioStale = audioStale || JSON.stringify(a) !== JSON.stringify(state.audio);
+    state.audio = a;
+    drawAudio();
+  }
+  function drawAudio() {
+    if (!audioStale || document.querySelector(".dd.open")) return;
+    audioStale = false;
+    if (page === "settings" && tab === "audio") renderSettings();
+    if (guideRefill) guideRefill();
+  }
+  document.addEventListener("list-closed", drawAudio);
+  // A reading starts PowerShell, a second of processor time: once when these settings show or the window comes back
+  // (from an audio cable's installer), then only while a list of devices is open (dropdown's refresh).
+  const readAudio = () => api.getState().then((s) => setAudio(s.audio));
+  function refreshAudio() { if (audioShown()) readAudio().catch(() => {}); }
+  window.addEventListener("focus", refreshAudio);
+
   // ------------------------------------------------------------ events
   document.getElementById("nav").addEventListener("click", (e) => { const b = e.target.closest(".tab"); if (b) showPage(b.dataset.page); });
   document.getElementById("settingsTabs").addEventListener("click", (e) => {
     const b = e.target.closest("button"); if (!b) return;
     tab = b.dataset.tab; store.set("tab", tab); renderSettings();
-    // Devices installed or plugged in since NewLink started show when the tab opens.
-    if (tab === "audio") api.getState().then((s) => { state.audio = s.audio; if (page === "settings" && tab === "audio") renderSettings(); }).catch(() => {});
+    refreshAudio();
   });
   // Folded or not, kept when NewLink closes.
   const presetFold = $("presetFold");
@@ -2182,8 +2221,7 @@
   api.on("settings", (s) => { state.settings = s; renderAll(); });
   // What the driver sends to the headset now (written by it once SteamVR runs).
   api.on("audio-sources", (capturing) => {
-    state.audio = Object.assign({}, state.audio, { capturing });
-    if (page === "settings" && tab === "audio") renderSettings();
+    setAudio(Object.assign({}, state.audio, { capturing }));
   });
   api.on("profiles", (p) => {
     const before = JSON.stringify(state.profiles);

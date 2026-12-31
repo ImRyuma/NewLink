@@ -656,7 +656,7 @@ function run(file, args, timeoutMs = 15000) {
  * as the driver names them ("Speakers (Realtek(R) Audio)"), for the manual choice. `cable`: the virtual audio cable
  * the driver picks by itself (FindVirtualCable: Voicemeeter's spare input, Steam Streaming Microphone, VB-Audio
  * Virtual Cable, Virtual Audio Cable), with `mic`, the recording device apps should then choose, and `voicemeeter`
- * when that input must still be routed to a B bus in Voicemeeter. Read from the registry; cached 10 s.
+ * when that input must still be routed to a B bus in Voicemeeter. Read from the registry; cached 3 s.
  * `cableDisabled`: VB-Cable is installed but disabled in Windows (0x10000000 in its state), and no other cable works.
  */
 const AUDIO_DEVICES_SCRIPT = [
@@ -674,7 +674,7 @@ const AUDIO_DEVICES_SCRIPT = [
 ].join("\n");
 let audioCache = { at: 0, value: null };
 async function audioDevices() {
-  if (audioCache.value && Date.now() - audioCache.at < 10000) return audioCache.value;
+  if (audioCache.value && Date.now() - audioCache.at < 3000) return audioCache.value;
   if (!audioReading) audioReading = readAudioDevices().finally(() => { audioReading = null; });
   return audioReading;
 }
@@ -690,6 +690,7 @@ function gpuNames() {
 let disabledCable = null;   // pickDisabledCable, from the last reading
 async function readAudioDevices() {
   const out = await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", AUDIO_DEVICES_SCRIPT]);
+  if (!out.trim() && audioCache.value) return audioCache.value;   // failed or timed out: not "no device any more"
   const lines = out.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
   const list = (k) => lines.filter((l) => l.startsWith(k + "|")).map((l) => l.slice(2));
   const outputs = list("R").sort((a, b) => a.localeCompare(b));
