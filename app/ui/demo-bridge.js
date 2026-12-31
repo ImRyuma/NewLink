@@ -67,11 +67,13 @@
   const vrcft = { available: true, vrcft: true, installed: false, upToDate: false, others: [] };
 
   let startWithWindows = false;   // Windows' startup apps entry (the real app: app.setLoginItemSettings)
+  const logger = { running: true, version: "2.5.0", updatable: true, collect: "full", collectable: true, sessions: 3,
+    lastSession: { start: Date.now() - 3 * 3600e3, durationMin: 366, freezes: 4, crashes: 0 } };
   window.newlink = {
     demo: true,
     async getState() {
       return { app: { version: "0.1.0-dev", startWithWindows }, settings: JSON.parse(JSON.stringify(settings)), headset: Object.assign({}, headset), stats: Object.assign({}, stats),
-        profiles: JSON.parse(JSON.stringify(profiles)), logger: { running: true, sessions: 3, lastSession: { start: Date.now() - 3 * 3600e3, durationMin: 366, freezes: 4, crashes: 0 } },
+        profiles: JSON.parse(JSON.stringify(profiles)), logger: Object.assign({}, logger),
         vrcft: Object.assign({}, vrcft), audio: { cable: null, outputs: ["CABLE Input (VB-Audio Virtual Cable)", "Headphones (USB Audio)", "Speakers (Realtek(R) Audio)"], capturing: ["Headphones (USB Audio)"] } };
     },
     async installVrcft() { await delay(300); Object.assign(vrcft, { installed: true, upToDate: true }); return { ok: true, vrcft: Object.assign({}, vrcft) }; },
@@ -128,6 +130,9 @@
       return window.NewLinkUpdate.checkForUpdate({ current: "0.1.0-dev", repository: "demo/demo", includePrereleases: !!(opts && opts.includePrereleases), fetch: fakeFetch });
     },
     async openExternal() { await delay(50); },
+    async loggerCollect(mode) { await delay(100); logger.collect = mode; return { ok: true, logger: Object.assign({}, logger) }; },
+    async loggerCheckUpdate() { await delay(700); return { status: "available", version: "2.6.0" }; },
+    async loggerUpdate() { await delay(1500); return { ok: true, version: "2.6.0" }; },
     async openViewer() { await delay(200); return { opened: false, reason: "demo" }; },
     async openSessionsFolder() { await delay(200); return { opened: false, reason: "demo" }; },
     async diagnostics() {

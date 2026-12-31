@@ -6,8 +6,15 @@
 const fs = require("fs");
 const path = require("path");
 const { spawn, execFile } = require("child_process");
+const { rename } = require("./logger-update");
 
 const STOP_SCRIPT = "try { $e = [System.Threading.EventWaitHandle]::OpenExisting('Local\\VRPerformanceLogger.Stop'); [void]$e.Set(); $e.Dispose() } catch { }";
+
+// What the logger collects. Kept in its own user.ini (line "collect = full"), which its window changes too: NewLink
+// keeps no copy, and writes it only when the user picks a mode here.
+const COLLECT_MODES = ["essential", "standard", "full", "custom"];
+const COLLECT_SINCE = "2.5.0";   // an older logger ignores the line
+const COLLECT_LINE = /^[ \t]*collect[ \t]*=.*$/gim;
 
 class LoggerControl {
   /** @param {object} o {appDir: folder of NewLink.exe, localAppData, isRunning: async () => boolean} */
@@ -69,6 +76,48 @@ class LoggerControl {
     return { ok: true, sampleSec: sec };
   }
 
+  userFile() { return path.join(this.dataDir(), "user.ini"); }
+
+  /** The mode in user.ini; "full", the logger's default, when it is missing or unknown. */
+  collectMode() {
+    let text = "";
+    try { text = fs.readFileSync(this.userFile(), "utf8"); } catch (_) { /* never written */ }
+    const line = (text.match(COLLECT_LINE) || []).pop() || "";   // the logger keeps the last one too
+    const mode = line.slice(line.indexOf("=") + 1).replace(/ #.*/, "").trim().toLowerCase();
+    return COLLECT_MODES.includes(mode) ? mode : "full";
+  }
+
+  /** Changes that line alone, in one step: the running logger follows it, and its other settings stay as they are. */
+  async setCollectMode(mode) {
+    if (!COLLECT_MODES.includes(mode)) throw new Error("unknown mode: " + mode);
+    const file = this.userFile(), tmp = file + ".newlink.tmp", line = "collect = " + mode;
+    let text = "";
+    try { text = fs.readFileSync(file, "utf8").replace(/^\uFEFF/, ""); }
+    catch (e) { if (e.code !== "ENOENT") throw e; }   // not read: writing would lose the other settings
+    if (text.match(COLLECT_LINE)) text = text.replace(COLLECT_LINE, line);
+    else text += (text && !text.endsWith("\n") ? "\r\n" : "") + line + "\r\n";
+    fs.mkdirSync(this.dataDir(), { recursive: true });
+    fs.writeFileSync(tmp, text);
+    await rename(tmp, file);
+  }
+
+  /**
+   * Calls onChange when user.ini was replaced, by the logger's window for one. The folder is watched, not the file: a
+   * replaced file is another one. The logger's journal is written there too, and is passed over.
+   */
+  watchUserFile(onChange) {
+    if (this.watcher) return;
+    let timer = null;
+    try {
+      this.watcher = fs.watch(this.dataDir(), { persistent: false }, (_event, name) => {
+        if (String(name).toLowerCase() !== "user.ini") return;
+        clearTimeout(timer);
+        timer = setTimeout(onChange, 100);   // several events for one change
+      });
+      this.watcher.on("error", () => { this.watcher.close(); this.watcher = null; });   // the folder is gone
+    } catch (_) { this.watcher = null; }
+  }
+
   /** Where NewLink leaves the headset's live values for the logger (it reads them once a second). */
   liveFile() { return path.join(this.dataDir(), "live", "newlink-headset.json"); }
 
@@ -125,6 +174,22 @@ class LoggerControl {
     return { ok: true };
   }
 
+  /**
+   * Before NewLink's copy of the logger is replaced: the one NewLink started closes its session (up to 30 s), then
+   * whatever still runs from that folder is ended (its session viewer has no other way out). A separate install is
+   * left alone.
+   */
+  async stopForUpdate() {
+    let pid = 0;
+    try { pid = Number(fs.readFileSync(this.markerFile(), "utf8")); } catch (_) { /* not started by NewLink */ }
+    await this.stop();
+    const alive = () => { try { process.kill(pid, 0); return true; } catch (_) { return false; } };
+    for (let i = 0; pid > 0 && i < 120 && alive(); i++) await new Promise((r) => setTimeout(r, 250));
+    await new Promise((resolve) => execFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+      "Get-Process VRPerformanceLogger -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $env:NEWLINK_LOGGER } | Stop-Process -Force"],
+      { windowsHide: true, timeout: 10000, env: Object.assign({}, process.env, { NEWLINK_LOGGER: this.bundledExe() }) }, () => resolve()));
+  }
+
   /** Opens the session viewer: through the running logger, else as a viewer-only process. */
   async openViewer() {
     const exe = this.exe();
@@ -135,4 +200,4 @@ class LoggerControl {
   }
 }
 
-module.exports = { LoggerControl };
+module.exports = { LoggerControl, COLLECT_SINCE };

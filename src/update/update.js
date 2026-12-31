@@ -35,7 +35,7 @@
   }
 
   function summarise(release) {
-    const assets = (release.assets || []).map((a) => ({ name: a.name, url: a.browser_download_url, size: a.size }));
+    const assets = (release.assets || []).map((a) => ({ name: a.name, url: a.browser_download_url, size: a.size, digest: a.digest }));
     const windows = assets.find((a) => /\.(exe|msi|zip)$/i.test(a.name) && !/mac|darwin|linux/i.test(a.name));
     return {
       version: String(release.tag_name || "").replace(/^v/, ""),
@@ -45,6 +45,7 @@
       prerelease: !!release.prerelease,
       notes: String(release.body || "").slice(0, 4000),
       download: windows ? windows.url : null,
+      assets,
     };
   }
 

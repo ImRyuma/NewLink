@@ -1887,6 +1887,50 @@
     $("statusText").textContent = t(h.streaming ? "app.status.streaming" : h.desktop ? "app.status.desktop" : h.name ? "app.status.connected" : "app.status.offline");
   }
 
+  // VRPL's update button: looks for a version, then offers it. Nothing is asked of GitHub before a click, and leaving
+  // the tab forgets the answer. {step: "idle"|"checking"|"latest"|"available"|"updating", version}
+  let loggerUpdate = { step: "idle" };
+  const loggerBusy = () => loggerUpdate.step === "updating";
+  function renderLoggerUpdate() {
+    const b = $("loggerUpdateBtn"), u = loggerUpdate;
+    b.hidden = !(state.logger || {}).updatable;
+    b.disabled = !["idle", "available"].includes(u.step);
+    b.className = "btn" + (u.step === "available" ? " primary" : "");
+    b.textContent = t("app.logger.update." + u.step, { v: u.version });
+    $("viewerBtn").disabled = loggerBusy();   // it would start the version being replaced
+  }
+  function setLoggerUpdate(u) { loggerUpdate = u; renderLoggerUpdate(); }
+  $("loggerUpdateBtn").addEventListener("click", async () => {
+    const found = loggerUpdate;
+    if (found.step === "available") {
+      if (!(await ask(t((state.logger || {}).running ? "app.logger.update.confirm.running" : "app.logger.update.confirm", { v: found.version })))) return;
+      setLoggerUpdate({ step: "updating" });
+      const r = await api.loggerUpdate().catch(() => ({}));
+      toast(t(r.ok ? "app.logger.update.done" : "app.logger.update.failed", { v: found.version }));
+      return setLoggerUpdate(r.ok ? { step: "latest" } : { step: "idle" });
+    }
+    const asked = { step: "checking" };
+    setLoggerUpdate(asked);
+    const r = await api.loggerCheckUpdate().catch(() => ({ status: "error" }));
+    if (loggerUpdate !== asked) return;   // the tab was left meanwhile
+    if (r.status === "available") return setLoggerUpdate({ step: "available", version: r.version });
+    if (r.status === "up-to-date") return setLoggerUpdate({ step: "latest" });
+    toast(t("app.about.error." + (["rate-limited", "timeout", "network"].includes(r.error) ? r.error : "other")));
+    setLoggerUpdate({ step: "idle" });
+  });
+
+  // What VRPL collects: its own file says it, and its window changes it too (main.js, watchUserFile).
+  function collectRow(lg) {
+    const pick = async (mode) => {
+      const r = await api.loggerCollect(mode).catch(() => ({}));
+      if (r.logger) { state.logger = r.logger; if (page === "logger") renderLogger(); }
+      if (!r.ok) toast(t("app.logger.collect.failed"));
+    };
+    const modes = ["essential", "standard", "full", "custom"].map((v) => ({ v, label: t("app.logger.collect." + v), disabled: !lg.collectable }));
+    return row(t("app.logger.collect"), t(lg.collectable ? "app.logger.collect." + lg.collect + ".desc" : "app.logger.collect.old"),
+      segmented("", modes, pick, lg.collect));
+  }
+
   function renderLogger() {
     const lg = state.logger || {};
     const meta = $("loggerMeta");
@@ -1894,11 +1938,18 @@
     const s = el("span", "", t("app.logger.state") + " ");
     s.appendChild(el("b", "", t(lg.running ? "app.logger.running" : "app.logger.stopped")));
     meta.appendChild(s);
+    if (lg.version) {
+      const v = el("span", "", t("app.about.version") + " ");
+      v.appendChild(el("b", "", lg.version));
+      meta.appendChild(v);
+    }
+    renderLoggerUpdate();
     const opts = $("loggerOptions");
     opts.innerHTML = "";
     opts.appendChild(group("", [
       toggle("logger.enabled", t("app.logger.record"), t("app.logger.record.desc")),
       slider("logger.sampleSec", 1, 30, 1, (v) => t("app.logger.sampleSec.value", { n: v }), t("app.logger.sampleSec"), t("app.logger.sampleSec.desc")),
+      lg.version && collectRow(lg),
     ]));
     const box = $("loggerTiles");
     box.innerHTML = "";
@@ -1980,6 +2031,7 @@
   function showPage(p) {
     if (p === "library") libraryAct({ action: "get" });
     page = p;
+    if (!loggerBusy()) loggerUpdate = { step: "idle" };
     for (const b of document.querySelectorAll("#nav .tab")) {
       if (b.dataset.page === p) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
     }
