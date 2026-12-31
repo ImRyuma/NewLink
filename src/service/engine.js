@@ -309,7 +309,7 @@ function applyEngine(on, o = {}) {
 }
 
 // Settings the NewLink driver reads when SteamVR starts.
-const NEWLINK_KEYS = ["game.resolution", "game.bitrate", "game.adaptiveBitrate", "game.frameSync", "game.spaceWarp", "game.videoBuffer", "game.foveated", "game.foveaZone", "game.foveaOutside", "game.foveaShow", "game.edgePreset", "game.edgeSize", "game.edgeQuality", "game.codec", "game.tenBit", "game.sharpenRate",
+const NEWLINK_KEYS = ["game.resolution", "game.bitrate", "game.adaptiveBitrate", "game.udpVideo", "game.frameSync", "game.spaceWarp", "game.videoBuffer", "game.foveated", "game.foveaZone", "game.foveaOutside", "game.foveaShow", "game.edgePreset", "game.edgeSize", "game.edgeQuality", "game.codec", "game.tenBit", "game.sharpenRate",
   "game.edgeCompression", "game.colorMode", "game.saturation", "game.superResolutionMode", "audio.headsetVolume", "audio.micVolume", "audio.micDenoise",
   "audio.micEnabled", "audio.micBoostFix", "audio.source", "game.handTracking", "game.handSmoothing", "game.handSeparateRing", "game.handFastMotion", "game.handWideMotion",
   "game.controllerPrediction", "game.controllerSkeleton", "game.controllerFingers", "lab.faceTrackingMode", "lab.bodyTracking", "bodyPoints"];
@@ -366,6 +366,7 @@ function newlinkStreamSettings(game = {}, widths = {}) {
     encodeSize: game.edgeCompression || game.foveated ? warpEncodeSize(eyeSize, game) : 0,
     bitrateKbps: Math.round(mbps * 1000 / 2),
     adaptiveBitrate: game.adaptiveBitrate === false ? 0 : 1,   // up to bitrateKbps, on unless turned off, applied at once
+    udpVideo: game.udpVideo ? 1 : 0,   // the video over UDP instead of TCP, experimental
     // SteamVR's vsync follows the headset's frames while the game keeps up; on unless turned off, applied at once.
     frameSync: game.frameSync === false ? 0 : 1,
     spaceWarp: game.spaceWarp ? 1 : 0,   // half of the frames made by the headset, experimental, applied at once

@@ -14,7 +14,7 @@ Protocol: [../src/nl_protocol.h](../src/nl_protocol.h).
   the runtime refuses, the stream stays as it is.
 - `src/decoder.cpp`: one MediaCodec decoder per eye in low-latency mode, decoding into GPU buffers
   (AImageReader / AHardwareBuffer) sampled without a copy.
-- `src/net.cpp`: LAN announcement (UDP 9948) and the PC connection (TCP 9947; 9943 and 9944 before, which are ALVR's).
+- `src/net.cpp`: LAN announcement (UDP 9948) and the PC connection (TCP 9947; 9943 and 9944 before, which are ALVR's), and the video on UDP 9947 when the PC sends it there (`../src/udp_video.h`).
 - `src/wifi_lock.h`: Android's low-latency Wi-Fi lock (no power saving between packets, no scans) while a PC is
   connected, in both the immersive stream and the desktop window; released when the PC leaves.
 - `src/panel.cpp`: the panel (PC list, home screen, menu over the game), drawn with Android's Canvas through JNI
@@ -212,7 +212,7 @@ write `micDevice` ("" when automatic, "off", or the chosen output); with "off" t
 microphone, with a device it plays on that device, and `micNoiseSuppression` 0 reaches the headset (voice recognition
 preset).
 
-To do: Opus instead of raw PCM, UDP transport with loss recovery, a panel showing the status
+To do: Opus instead of raw PCM, a panel showing the status
 and the PC list, NewLink virtual audio devices on Windows (needs a signed driver).
 
 ## Links to the PC

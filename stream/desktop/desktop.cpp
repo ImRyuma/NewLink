@@ -530,6 +530,7 @@ int main(int argc, char** argv) {
     else if (k == "--parent") o.parent = DWORD(std::strtoul(v.c_str(), nullptr, 10));
     else if (k == "--snapshot") o.snapshot = v;
     else if (k == "--runtime") runtime = v != "0";
+    else if (k == "--udp") r.udp_video = v != "0";
     else if (k == "--eye-size") r.eye_size = std::clamp(std::atoi(v.c_str()), 512, 4096) / 16 * 16;
     else if (k == "--encode-size") r.encode_size = std::clamp(std::atoi(v.c_str()), 0, 4096) / 16 * 16;
     else if (k == "--warp-edge") r.warp_edge_pct = std::clamp(std::atoi(v.c_str()), 0, 100);

@@ -512,8 +512,9 @@ bool RuntimeStream::AdaptBitrate() {
   queue_ms_ = rate_.standing_ms();
   rtt_ms_ = q.rtt_us / 1000.0f;
   rate_kbps_ = kbps;
-  if (rate_.skip()) live_.skipped_network++;
-  return !rate_.skip();
+  const bool skip = rate_.skip() || q.stalled;
+  if (skip) live_.skipped_network++;
+  return !skip;
 }
 
 void RuntimeStream::EncodeFrame(const nlr::Slot& meta) {
@@ -688,6 +689,7 @@ int RuntimeStream::Run() {
   frames_ = std::thread([this] { FrameLoop(); });
   newlink::SetStreamingThread(THREAD_PRIORITY_ABOVE_NORMAL, L"NewLink runtime");
   timeBeginPeriod(1);   // the short sleep of the loop below lasts up to 15.6 ms otherwise
+  link_.set_udp_video(o_.udp_video);
   link_.on_log([](const std::string& m) { Log("link: " + m); });
   link_.on_message([this](uint8_t t, const uint8_t* d, size_t n) { OnMessage(t, d, n); });
   link_.on_connection([this](bool up) {

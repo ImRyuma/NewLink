@@ -74,6 +74,7 @@ struct ServerSettings {
   bool space_warp = false;   // spaceWarp: the headset makes every other frame, where it can; changed live
   int bitrate_kbps = 60000;  // per eye; with adaptive_bitrate, the most it goes to
   bool adaptive_bitrate = true;  // RateController follows the network, changed live
+  bool udp_video = false;    // video over UDP when the headset app can (udp_video.h)
   bool hevc = true;
   // Lowest encoder quantizer (encoderMinQp, 0: the encoder's own). At a constant bitrate a still picture gets every
   // bit, down to quantizers near 0: frames of near-lossless noise that the PICO 4 Pro took 20 to 30 ms to decode

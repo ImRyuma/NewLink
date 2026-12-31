@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "../../src/nl_protocol.h"
+#include "../../src/udp_video.h"
 
 class Net {
  public:
@@ -26,8 +27,13 @@ class Net {
  private:
   void AnnounceLoop();
   void ServeLoop();
-  bool Authenticate(int c, const char* ip);   // sets pc_
+  bool Authenticate(int c, const char* ip);   // sets pc_ and udp_token_
+  void ReadUdp(int u, nlu::Receiver& video, uint8_t configs);
+  void AskKeyFrame(const nlu::Receiver& video);
   std::array<uint8_t, 16> pc_{};   // the connected PC, to close the stream if its key is removed
+  uint64_t udp_token_ = 0;
+  int64_t key_asked_us_ = 0;
+  std::vector<uint8_t> udp_buf_;
   std::string name_;
   Handler on_message_;
   std::function<void(bool)> on_connection_;

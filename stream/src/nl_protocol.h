@@ -4,6 +4,7 @@
 //   [u8 type][u32 payload length, little endian][payload]
 // The first three messages prove that the PC and the headset are paired (nl_auth.h): kAuthPc, kAuthHeadset,
 // kAuthConfirm. Either side closes the connection when the other is not paired; nothing else is sent before.
+// kVideo may go over UDP instead when both sides can (udp_video.h).
 // All numbers are little endian (x86-64 and arm64 both are), structures are packed.
 // Poses are 7 floats: quaternion x y z w, then position x y z (metres, OpenXR stage space: y up, -z forward).
 // Times are the headset's OpenXR XrTime (nanoseconds).

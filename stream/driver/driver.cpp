@@ -1171,6 +1171,7 @@ class Provider : public IServerTrackedDeviceProvider {
     s.fps = std::clamp(SettingInt("refreshRate", 90), 30, 180);
     s.bitrate_kbps = SettingInt("bitrateKbps", 60000);
     s.adaptive_bitrate = SettingInt("adaptiveBitrate", 1) != 0;
+    s.udp_video = SettingInt("udpVideo", 0) != 0;
     s.hevc = SettingString("codec", "hevc") != "h264";
     s.gpu_priority = std::clamp(SettingInt("gpuPriority", 7), -7, 7);
     s.fov_margin = 1.0f + float(std::clamp(SettingInt("fovMarginPercent", 0), 0, 20)) / 100.0f;

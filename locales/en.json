@@ -162,6 +162,8 @@
   "app.tracking.face.unsupported": "The {model} normally has no face or eye tracking sensors (only the PICO 4 Pro, PICO 4 Enterprise and Meta Quest Pro have them). The settings stay available in case your headset reports another name.",
   "app.streaming.adaptiveBitrate": "Adaptive bitrate",
   "app.streaming.adaptiveBitrate.desc": "Lowers the bitrate as soon as the Wi-Fi carries less than the video, so that the picture stays on time, then goes back up to the value above. Applies at once.",
+  "app.streaming.udpVideo": "Video over UDP",
+  "app.streaming.udpVideo.desc": "Shorter freezes when the Wi-Fi stalls or loses packets. The rest stays on TCP, and the video too when the headset app is too old for it. Applies when SteamVR restarts.",
   "app.streaming.frameSync": "Frame sync",
   "app.streaming.frameSync.desc": "Times SteamVR's frames on the headset's, for less latency while the game keeps up with the refresh rate (below it, a steady clock takes over by itself). Turn it off if a game stutters anyway. Applies at once.",
   "app.streaming.spaceWarp": "Space warp",

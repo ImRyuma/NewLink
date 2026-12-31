@@ -24,6 +24,7 @@ struct RuntimeStreamOptions {
   int warp_edge_pct = 0;        // with it, density at the picture's border relative to its centre's (0: plain scaling)
   int bitrate_kbps = 60000;     // per eye
   int fps = 0;                  // display rate asked of the headset; 0 keeps its own (a Quest starts at 72 Hz)
+  bool udp_video = false;       // NewLinkLink::set_udp_video
   DWORD parent = 0;
 };
 

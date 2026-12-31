@@ -356,7 +356,7 @@
   // Default values used by the reset buttons.
   const GAME_DEFAULTS = {
     "game.resolution": "sd", "game.bitrate.smooth": 20, "game.bitrate.sd": 60, "game.bitrate.hd": 100, "game.bitrate.ultra": 150,
-    "game.bitrate.uhd": 150, "game.bitrate.uhdplus": 150, "game.adaptiveBitrate": true, "game.frameSync": true, "game.spaceWarp": false, "game.videoBuffer": "1", "game.codec": "hevc", "game.tenBit": true,
+    "game.bitrate.uhd": 150, "game.bitrate.uhdplus": 150, "game.adaptiveBitrate": true, "game.udpVideo": false, "game.frameSync": true, "game.spaceWarp": false, "game.videoBuffer": "1", "game.codec": "hevc", "game.tenBit": true,
     "game.sharpenRate": 0, "game.edgeCompression": false, "game.foveated": false, "game.saturation": 140,
     "game.foveaZone": 30, "game.foveaOutside": 40, "game.foveaShow": false,
     "game.edgePreset": "recommended", "game.edgeSize": 65, "game.edgeQuality": 15,
@@ -544,6 +544,11 @@
       (() => {
         const r = toggle("game.adaptiveBitrate", t("app.streaming.adaptiveBitrate"), t("app.streaming.adaptiveBitrate.desc"));
         r.querySelector("input").checked = get("game.adaptiveBitrate") !== false;   // on unless turned off
+        return r;
+      })(),
+      (() => {
+        const r = toggle("game.udpVideo", t("app.streaming.udpVideo"), t("app.streaming.udpVideo.desc"));
+        r.querySelector(".title").appendChild(el("span", "badge", t("app.streaming.spaceWarp.badge")));
         return r;
       })(),
       (() => {

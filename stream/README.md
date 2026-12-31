@@ -53,7 +53,8 @@ By hand:
    from before the port change).
 
 Settings, as `key=value` lines in `driver-settings.txt`, or in the `driver_newlink` section of `steamvr.vrsettings`
-(read when the file lacks a key; the app removes the stream settings older versions wrote there): `frameSync` (1 locks the SteamVR vsync to the headset's frames, 0 keeps a steady
+(read when the file lacks a key; the app removes the stream settings older versions wrote there): `udpVideo` (1: the video over UDP when the headset app can, see `src/udp_video.h`; read when
+SteamVR starts), `frameSync` (1 locks the SteamVR vsync to the headset's frames, 0 keeps a steady
 PC clock), `spaceWarp` (1: SteamVR runs at half of the headset's rate and the headset makes the other frames, on Quest;
 0 by default), `videoBuffer` (1, default, to 3: decoded pictures the headset may keep waiting; changed live), `headsetHost` (empty: discovery), `eyeSize` (pixels per eye), `encodeSize` (encoded size per eye; below
 `eyeSize`, the edges are compressed and expanded back by the headset; with `warpEdgePercent` 0, the whole picture is scaled
