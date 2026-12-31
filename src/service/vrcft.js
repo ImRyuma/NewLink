@@ -23,7 +23,7 @@ function same(a, b) {
 // Modules that give VRCFaceTracking the eyes and face of the headsets NewLink streams. VRCFaceTracking gives the eyes
 // and the face each to the first module that starts: Virtual Desktop's starts whenever its streamer runs (even with
 // the headset on NewLink) and then sends nothing, which freezes the eyes, brows and mouth.
-const COMPETING = /pico|virtual\s*desktop|alvr|alxr|quest|meta\b|steam\s*link/i;
+const COMPETING = /pico|virtual\s*desktop|alvr|alxr|quest|meta\b|steam\s*link|vive\s*(business\s*)?streaming/i;
 
 /** Other installed modules that read face data for the same headsets (eyes and face go to only one): their names. */
 function otherPicoModules(appData) {

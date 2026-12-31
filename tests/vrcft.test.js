@@ -39,10 +39,13 @@ module.exports = [
     const vd = path.join(appData, "VRCFaceTracking", "CustomLibs", "ghi");
     fs.mkdirSync(vd);
     fs.writeFileSync(path.join(vd, "module.json"), JSON.stringify({ ModuleName: "Virtual Desktop", DllFileName: "VirtualDesktop.FaceTracking.dll" }));
+    const vbs = path.join(appData, "VRCFaceTracking", "CustomLibs", "mno");
+    fs.mkdirSync(vbs);
+    fs.writeFileSync(path.join(vbs, "module.json"), JSON.stringify({ ModuleName: "VIVE Business Streaming" }));
     const other2 = path.join(appData, "VRCFaceTracking", "CustomLibs", "jkl");
     fs.mkdirSync(other2);
     fs.writeFileSync(path.join(other2, "module.json"), JSON.stringify({ ModuleName: "Vive SRanipal", DllFileName: "SRanipalExtTrackingModule.dll" }));
-    assert.deepStrictEqual(vrcft.status({ root, appData }).others.sort(), ["ALVR Module", "Pico 4 Pro / Enterprise", "Virtual Desktop"]);
+    assert.deepStrictEqual(vrcft.status({ root, appData }).others.sort(), ["ALVR Module", "Pico 4 Pro / Enterprise", "VIVE Business Streaming", "Virtual Desktop"]);
     const busy = Object.assign({}, fs, { copyFileSync: () => { const e = new Error("busy"); e.code = "EBUSY"; throw e; } });
     assert.deepStrictEqual(vrcft.install({ root, appData, fsx: busy }), { ok: false, reason: "in-use" });
     assert.deepStrictEqual(vrcft.install({ root: path.join(dir, "none"), appData }), { ok: false, reason: "missing" });

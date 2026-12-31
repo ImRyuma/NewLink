@@ -187,6 +187,8 @@ namespace NewLinkVRCFT
             e.Source = BitConverter.ToUInt32(packet, at + 4);
             uint flags = BitConverter.ToUInt32(packet, at + 8);
             e.EyeDirValid = (flags & FaceExtras.FlagEyeDir) != 0;
+            e.EyeWeightsValid = (flags & FaceExtras.FlagEyeWeights) != 0;
+            e.LipWeightsValid = (flags & FaceExtras.FlagLipWeights) != 0;
             if ((flags & (FaceExtras.FlagHasFace | FaceExtras.FlagHasEyes)) != 0)
             {
                 e.HasFace = (flags & FaceExtras.FlagHasFace) != 0;
@@ -221,6 +223,15 @@ namespace NewLinkVRCFT
     /// <summary>Unified Expressions from PICO's weights.</summary>
     internal static class Mapping
     {
+        /// <summary>None of these headsets measures the pupils. Left at 0 mm, VRCFaceTracking works out a full dilation:
+        /// a middle size, on a fixed range, keeps the avatar's pupils normal.</summary>
+        public static void NeutralPupils(UnifiedEyeData eye)
+        {
+            eye.Left.PupilDiameter_MM = eye.Right.PupilDiameter_MM = 5f;
+            eye._minDilation = 0f;
+            eye._maxDilation = 10f;
+        }
+
         public static void Eyes(float[] p, UnifiedEyeData eye)
         {
             // Openness: closed by the blink weight; squinting narrows a closing eye a little more.
@@ -420,6 +431,7 @@ namespace NewLinkVRCFT
             Set(s, UnifiedExpressions.LipSuckLowerRight, m[M.LipSuck_RB]);
 
             Set(s, UnifiedExpressions.TongueOut, m[M.TongueOut]);
+            Set(s, UnifiedExpressions.TongueCurlUp, m[M.TongueTipAlveolar]);   // the tip behind the upper teeth
         }
     }
 
@@ -582,6 +594,7 @@ namespace NewLinkVRCFT
                 Logger.LogWarning("NewLink's face tracking mode changed since VRCFaceTracking started: restart VRCFaceTracking.");
             }
             var data = UnifiedTracking.Data;
+            if (_eye) Mapping.NeutralPupils(data.Eye);
             if (extras.Source == FaceExtras.SourceHtc)
             {
                 // HTC's eye and lip trackers are separate devices: each half is applied only while it is valid.
