@@ -23,10 +23,16 @@ function fromTelemetry(t) {
 }
 
 class LiveStats {
-  /** @param {object} o {onUpdate(stats), headset: () => ({address, telemetry}) or null} */
+  /**
+   * @param {object} o {onUpdate(stats), headset: () => ({address, telemetry}) or null, measureMs: () => time between two
+   * measures of the latency and GPU usage now: each starts two programs (0.2 s of processor time), felt in a game}
+   */
   constructor(o = {}) {
     this.onUpdate = o.onUpdate || (() => {});
     this.headset = o.headset || (() => null);
+    this.measureMs = o.measureMs || (() => 0);
+    this.run = o.run || run;
+    this.measuredAt = -Infinity;
     this.stats = { fps: NaN, latencyMs: NaN, bitrateMbps: NaN, gpu: NaN };
     this.timer = null;
     this.busy = false;
@@ -35,7 +41,7 @@ class LiveStats {
 
   async readGpu() {
     if (this.hasNvidiaSmi === false) return NaN;
-    const out = await run("nvidia-smi", ["--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"]);
+    const out = await this.run("nvidia-smi", ["--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"]);
     if (this.hasNvidiaSmi === null) this.hasNvidiaSmi = out !== "";   // one slow answer later does not end it
     const v = parseFloat(out);
     return Number.isFinite(v) ? v : NaN;
@@ -47,10 +53,15 @@ class LiveStats {
     try {
       const h = this.headset() || {};
       const ip = /^\d{1,3}(\.\d{1,3}){3}$/.test(h.address || "") && !h.address.startsWith("127.") ? h.address : null;   // 127.: remote-link.js, not the headset
-      const [ping, gpu] = await Promise.all([
-        ip ? run("ping", ["-n", "1", "-w", "1000", ip], 3000).then(parsePing) : NaN,
-        this.readGpu(),
-      ]);
+      let { latencyMs: ping, gpu } = this.stats;
+      const every = this.measureMs();
+      if (Number.isFinite(every) && Date.now() - this.measuredAt >= every - 100) {   // timers come a little early or late
+        this.measuredAt = Date.now();
+        [ping, gpu] = await Promise.all([
+          ip ? this.run("ping", ["-n", "1", "-w", "1000", ip], 3000).then(parsePing) : NaN,
+          this.readGpu(),
+        ]);
+      }
       this.stats = Object.assign({ latencyMs: ping, gpu }, fromTelemetry(h.telemetry));
       this.onUpdate(Object.assign({}, this.stats));
     } finally { this.busy = false; }

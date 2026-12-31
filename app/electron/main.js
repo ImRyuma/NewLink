@@ -30,7 +30,7 @@ async function launchSteamVRNow(opts = {}) {
   const mode = steamvrLaunchMode();
   if (mode === "steam") {
     if (opts.restartSteam) {
-      const r = await shutdownSteam({ isRunning: async () => (await processes()).has("steam.exe") });
+      const r = await shutdownSteam({ isRunning: async () => (await processes("steam.exe")).has("steam.exe") });
       sessionLog(Object.assign({ kind: "steam-restart" }, r));
       if (!r.ok) return { ok: false, reason: r.reason };
     } else {
@@ -72,11 +72,14 @@ const shippedApk = () => (headsetApk === undefined ? (headsetApk = loadApk(path.
 const { Hotspot, PREFIX: HOTSPOT_PREFIX } = require(path.join(ROOT, "src", "service", "hotspot.js"));
 const { pickDisabledCable, CableOnDemand } = require(path.join(ROOT, "src", "service", "audio-cable.js"));
 const { PairingStore } = require(path.join(ROOT, "src", "service", "headset-pairing.js"));
+const { ProcessWatch, parseTasklist } = require(path.join(ROOT, "src", "service", "process-watch.js"));
 const { LiveStats } = require(path.join(ROOT, "src", "stats", "live.js"));
 const live = new LiveStats({ onUpdate: (s) => sendToWindow("newlink:stats", s),
+  // Not while nobody sees them; seldom behind another window, a game's for one.
+  measureMs: () => { const w = service.win; return !w || w.isDestroyed() || !w.isVisible() || w.isMinimized() ? Infinity : w.isFocused() ? 2000 : 15000; },
   headset: () => (service.appHeadset ? { address: service.appHeadset.address, telemetry: appTelemetry() } : null) });
 const { LoggerControl } = require(path.join(ROOT, "src", "service", "logger.js"));
-const logger = new LoggerControl({ appDir: path.dirname(process.execPath), isRunning: async () => loggerProcessIn(await processes()) });
+const logger = new LoggerControl({ appDir: path.dirname(process.execPath), isRunning: async () => loggerProcessIn(await processes("vr*")) });
 // "VR Session Logger" was the logger's previous name: a separate install of it may still run.
 function loggerProcessIn(p) { return p.has("vrperformancelogger.exe") || p.has("vrsessionlogger.exe"); }
 /** Starts or stops the VR Performance Logger to match the "record my sessions" option. */
@@ -495,11 +498,11 @@ async function launchLibraryGame(index) {
   if (gamePid) return "alreadyRunning";
   // A Steam game checks that Steam runs (with the app id it is given, it does not start Steam itself).
   // shortcut: Steam's sign-in is not checked, only its process, given 10 s to sign in; ask Steam when that is too short.
-  if (game.appid && !(await processes()).has("steam.exe")) {
+  if (game.appid && !(await processes("steam.exe")).has("steam.exe")) {
     const steamExe = regValue("HKCU\\Software\\Valve\\Steam", "SteamExe");
     if (!steamExe) return "failed";
     spawn(steamExe, ["-silent"], { detached: true, stdio: "ignore" }).unref();
-    for (let i = 0; i < 60 && !(await processes()).has("steam.exe"); i++) await new Promise((r) => setTimeout(r, 1000));
+    for (let i = 0; i < 60 && !(await processes("steam.exe")).has("steam.exe"); i++) await new Promise((r) => setTimeout(r, 1000));
     await new Promise((r) => setTimeout(r, 10000));
   }
   const p = library.launch(game, RUNTIME_JSON);
@@ -562,7 +565,7 @@ function syncControl() {
         if (restart) sessionLog({ kind: "steamvr-start", via: "headset", restart: "driver-inactive" });
         steamvrStarting = (restart ? stopSteamVR() : Promise.resolve())
           .then(() => startSteamVRUnattended({ mode: steamvrLaunchMode(), openLink: (u) => shell.openExternal(u), log: sessionLog,
-            wait: (ms) => waitForSteamVR(ms, { isUp: async () => (await processes()).has("vrserver.exe") }),
+            wait: (ms) => waitForSteamVR(ms, { isUp: async () => (await processes("vrserver.exe")).has("vrserver.exe") }),
             beforeStart: () => { if (!service.steamvrRunning) syncEngine({ forceNext: true }); } }))
           .then((r) => sessionLog(Object.assign({ kind: "steamvr-start" }, r)))
           .catch((e) => sessionLog({ kind: "error", where: "startSteamVRUnattended", message: String(e && e.message) }))
@@ -719,12 +722,18 @@ function audioSources() {
       .split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   } catch (_) { return []; }
 }
-let lastProcesses = new Set();
-async function processes() {
-  const out = await run("tasklist", ["/FO", "CSV", "/NH"]);
-  if (!out.trim()) return lastProcesses;   // failed or timed out: not "SteamVR closed"
-  return lastProcesses = new Set(out.split(/\r?\n/).map((l) => (l.split('","')[0] || "").replace(/^"/, "").toLowerCase()).filter(Boolean));
+/** Windows' processes, all of them or those named `image` ("vr*"): Map name -> id; null when it failed or timed out. */
+async function listProcesses(image) {
+  const out = await run("tasklist", ["/FO", "CSV", "/NH"].concat(image ? ["/FI", "IMAGENAME eq " + image] : []));
+  return out.trim() ? parseTasklist(out) : null;
 }
+const lastProcesses = {};
+async function processes(image = "") {
+  const l = await listProcesses(image);
+  if (l) lastProcesses[image] = new Set(l.keys());   // else the last answer: not "SteamVR closed"
+  return lastProcesses[image] || new Set();
+}
+const processWatch = new ProcessWatch({ list: () => listProcesses("vr*"), driverUp: () => readDriverActive() !== null });
 /** Name of the headset whose profile is in use, as it last reported itself (shown while it is offline). */
 function lastHeadsetName() {
   const e = profileFile && profileFile.headsets[activeProfile];
@@ -747,8 +756,14 @@ function sessionLog(entry) {
 }
 
 /** Follows SteamVR and the logger (running or not), applies the driver once SteamVR closes, runs the control channel. */
+let supervising = false;
 async function superviseService() {
-  const p = await processes();
+  if (supervising) return;   // the last one still waits for Windows
+  supervising = true;
+  try { await superviseNow(); } finally { supervising = false; }
+}
+async function superviseNow() {
+  const p = await processWatch.look();
   const vrWas = service.steamvrRunning;
   service.steamvrRunning = p.has("vrserver.exe");
   if (!vrWas && service.steamvrRunning && steamvrBackBy !== Infinity) steamvrBackBy = 0;   // it is back
@@ -910,7 +925,7 @@ async function stopSteamVR() {
   const graceful = readDriverActive() === true && requestSteamVRQuit();
   if (!graceful) await run("taskkill", ["/IM", "vrmonitor.exe"]);
   for (let i = 0; i < 40; i++) {
-    if (!(await processes()).has("vrserver.exe")) break;
+    if (!(await processes("vrserver.exe")).has("vrserver.exe")) break;
     if (i === 20) {
       if (graceful) await run("taskkill", ["/IM", "vrmonitor.exe"]);
       await run("taskkill", ["/F", "/IM", "vrserver.exe"]);
@@ -1100,7 +1115,7 @@ function registerIpc(win) {
     if (analysisRunning) return { ok: false, reason: "running" };
     // The stream (SteamVR with NewLink's driver, or the desktop mode) uses the same hardware encoder: measured
     // together, the results would be wrong.
-    service.steamvrRunning = (await processes()).has("vrserver.exe");
+    service.steamvrRunning = (await processes("vrserver.exe")).has("vrserver.exe");
     if (service.steamvrRunning) return { ok: false, reason: "steamvr" };
     if (desktopProc) return { ok: false, reason: "desktop" };
     analysisRunning = true;
@@ -1313,7 +1328,7 @@ app.whenReady().then(() => {
   gpuNames();
   syncCable();   // left on by a crash or a reboot: off again unless a headset connects
   audioDevices().catch(() => {});   // ready when the window asks for its first state
-  processes().then((p) => { service.steamvrRunning = p.has("vrserver.exe"); syncEngine(); }).catch(() => {});
+  processWatch.look().then((p) => { service.steamvrRunning = p.has("vrserver.exe"); syncEngine(); }).catch(() => {});
   updateTray();
   // Restarted from the close dialog, the window comes back where the user was.
   const minimized = startedAtLogin || (settings.general.startMinimized && !process.argv.includes("--relaunched"));

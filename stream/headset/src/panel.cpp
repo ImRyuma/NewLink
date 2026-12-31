@@ -218,7 +218,7 @@ const char* kFs = R"(#version 300 es
 precision highp float;   // mediump drew the drifting light in small blocks
 uniform sampler2D tex;
 uniform vec2 cursor;   // texture pixels, negative: no cursor
-uniform float time;    // seconds, wrapped every 60 s
+uniform float time;    // seconds, wrapped every 60 s; negative: no drifting light
 in vec2 uv;
 out vec4 color;
 const vec3 kRib1 = vec3(0.012, 0.023, 0.238), kRib2 = vec3(0.044, 0.014, 0.188), kRib3 = vec3(0.003, 0.069, 0.076);
@@ -227,12 +227,14 @@ void main() {
   vec4 c = texture(tex, uv);
   // Slow light drifting over the backdrop's ribbons, on the dark background only so the text stays as it is. Every
   // speed is a whole multiple of 2 pi / 60 s: the wrap of time is unseen.
-  float t = time * 0.10471976, s = uv.y + 0.25 * (uv.x - 0.5);   // along the ribbons' -14 degree slant
-  vec3 glow = mix(kRib1, kRib2, 0.5 + 0.5 * sin(t + 3.0 * uv.x)) * band(s, 0.28 + 0.10 * sin(t + 2.0 * uv.x), 0.14)
-            + mix(kRib2, kRib3, 0.5 + 0.5 * sin(2.0 * t - 2.0 * uv.x)) * band(s, 0.62 + 0.10 * sin(2.0 * t + 1.0 - 3.0 * uv.x), 0.12)
-            + kRib3 * band(s, 0.95 + 0.08 * sin(3.0 * t + 2.0 + uv.x), 0.12);
-  float dark = 1.0 - smoothstep(0.03, 0.15, max(c.r, max(c.g, c.b)));
-  c.rgb += glow * (0.2 + 0.07 * sin(t)) * dark * c.a;
+  if (time >= 0.0) {
+    float t = time * 0.10471976, s = uv.y + 0.25 * (uv.x - 0.5);   // along the ribbons' -14 degree slant
+    vec3 glow = mix(kRib1, kRib2, 0.5 + 0.5 * sin(t + 3.0 * uv.x)) * band(s, 0.28 + 0.10 * sin(t + 2.0 * uv.x), 0.14)
+              + mix(kRib2, kRib3, 0.5 + 0.5 * sin(2.0 * t - 2.0 * uv.x)) * band(s, 0.62 + 0.10 * sin(2.0 * t + 1.0 - 3.0 * uv.x), 0.12)
+              + kRib3 * band(s, 0.95 + 0.08 * sin(3.0 * t + 2.0 + uv.x), 0.12);
+    float dark = 1.0 - smoothstep(0.03, 0.15, max(c.r, max(c.g, c.b)));
+    c.rgb += glow * (0.2 + 0.07 * sin(t)) * dark * c.a;
+  }
   if (cursor.x >= 0.0) {
     float d = length(uv * vec2(1280.0, 800.0) - cursor);
     float dot_a = 1.0 - smoothstep(7.0, 9.0, d);
@@ -1381,7 +1383,7 @@ void Panel::HideKeyboard() {
 
 bool Panel::Hit(float u, float v) const { return u >= 0 && u <= 1 && v >= 0 && v <= 1; }
 
-void Panel::Draw(bool blend) {
+void Panel::Draw(bool blend, bool light) {
   if (blend) {
     glEnable(GL_BLEND);
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);   // Android bitmaps are premultiplied
@@ -1394,7 +1396,7 @@ void Panel::Draw(bool blend) {
   glUniform1i(glGetUniformLocation(program_, "tex"), 0);
   bool on = cursor_shown_ && cursor_u_ >= 0 && cursor_u_ <= 1 && cursor_v_ >= 0 && cursor_v_ <= 1;
   glUniform2f(glGetUniformLocation(program_, "cursor"), on ? cursor_u_ * kWidth : -1.0f, on ? cursor_v_ * kHeight : -1.0f);
-  glUniform1f(glGetUniformLocation(program_, "time"), float(NowNs() % 60000000000) * 1e-9f);
+  glUniform1f(glGetUniformLocation(program_, "time"), light ? float(NowNs() % 60000000000) * 1e-9f : -1.0f);
   glBindVertexArray(vao_);
   glDrawArrays(GL_TRIANGLES, 0, 3);
   glDisable(GL_BLEND);

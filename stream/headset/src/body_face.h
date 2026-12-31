@@ -156,6 +156,7 @@ class BodyFace {
   using GetTrackerConnect = XrResult (*)(XrInstance, void* state);
   GetBodyState get_body_state_ = nullptr;
   GetTrackerConnect get_connect_ = nullptr;
+  static constexpr int kStateEvery = 45;   // frames between two looks at it
   int state_frame_ = 0;
   bool trackers_on_ = true;       // last answer; true while unknown
   std::string state_logged_;

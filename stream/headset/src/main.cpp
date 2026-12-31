@@ -47,6 +47,7 @@
 #include "net.h"
 #include "panel.h"
 #include "passthrough.h"
+#include "priority.h"
 #include "links.h"
 #include "scene.h"
 #include "shared.h"
@@ -200,6 +201,7 @@ uniform highp vec4 warp;
 uniform highp vec3 fovea;
 uniform highp float oval;   // > 0: the round shape (oval_warp.h)
 uniform float tint;   // test: > 0 tints the sharp centre zone green and outlines it (debug.newlink.fovea_tint)
+uniform float dim;   // how much darker, behind the menu (0..1)
 uniform int color_mode;   // nl_protocol.h, ColorMode
 uniform float saturation;  // saturated mode: factor on the HSV saturation (PICO's: 1.4)
 // highp: at mediump (16-bit floats on Adreno) a coordinate between 0.5 and 1 moves in steps of 1/2048, a third of a
@@ -357,6 +359,7 @@ void main() {
     if (Outside() < 0.0) l = mix(l, vec3(0.0, 0.6, 0.15), tint);
     if (abs(Outside()) < 0.0025) l = vec3(0.0, 1.0, 0.2);
   }
+  l *= 1.0 - dim;
 #ifdef DISC
   highp float from = distance(uv, disc.xy);
 #endif
@@ -398,6 +401,7 @@ GLuint LinkVideo(const char* defines) {
   return ok ? p : 0u;
 }
 
+constexpr float kVeil = 0.55f;   // the game behind the menu
 constexpr int kWarpGrid = 64;   // quads per side when edge compression is undone or a picture moves on (kVs)
 
 struct Swapchain {
@@ -2255,6 +2259,7 @@ void App::DrawDesktop() {
   glUniform1i(glGetUniformLocation(program_, "tex"), 0);
   glUniform2f(glGetUniformLocation(program_, "texel"), 1.0f / float(desktop_sc_.width), 1.0f / float(desktop_sc_.height));
   glUniform1f(glGetUniformLocation(program_, "sharp"), 0.0f);
+  glUniform1f(glGetUniformLocation(program_, "dim"), 0.0f);
   glUniform4f(glGetUniformLocation(program_, "warp"), 0, 0, 0, 1);
   glUniform3f(glGetUniformLocation(program_, "fovea"), 0.5f, 0.5f, 1);
   glUniform1f(glGetUniformLocation(program_, "oval"), 0.0f);
@@ -2624,6 +2629,12 @@ void App::Frame() {
     const bool video_ready = video_ready_;
     if (!video_ready)
       for (int e = 0; e < 2; e++) ReleaseVideo(e);   // the PC is gone: no frozen picture
+    if (!net_.connected() && decoders_[0].running()) {   // nor decoders waiting for it: its return starts them again
+      std::lock_guard<std::mutex> l(dec_mu_);
+      ReapRetired(true);
+      for (auto& d : decoders_) d.Stop();
+      LOGI("stream: the PC is gone, decoders stopped");
+    }
     bool streaming = net_.connected() && video_[0].image && (desktop || video_[1].image);
     const bool show_desktop = streaming && desktop && desktop_sc_.handle;
     // The floor-level space may stay where it was (Quest's does): what was put in front of the user is put there again.
@@ -2807,6 +2818,7 @@ void App::Frame() {
           glUniform4fv(glGetUniformLocation(prog, "area"), 1, area);
           glUniform4fv(glGetUniformLocation(prog, "part"), 1, part);
           glUniform1f(glGetUniformLocation(prog, "tint"), fovea_tint_ / 100.0f);
+          glUniform1f(glGetUniformLocation(prog, "dim"), panel && !keyed ? kVeil : 0.0f);
           glUniform1i(glGetUniformLocation(prog, "color_mode"),
                       menu_settings_.color >= 0 ? menu_settings_.color : int(cfg_.color_mode <= 2 ? cfg_.color_mode : 0));
           glUniform1f(glGetUniformLocation(prog, "saturation"),
@@ -2830,7 +2842,7 @@ void App::Frame() {
           glDrawArrays(GL_TRIANGLES, 0, grid ? grid * grid * 6 : 3);
           glDisable(GL_BLEND);
         }
-        if (panel) scene_.DrawVeil(0.55f);
+        if (panel && keyed) scene_.DrawVeil(kVeil);   // over the room too; else the picture is drawn darker, without a pass more
       } else if (room) {
         glClearColor(0, 0, 0, 0);
         glClear(GL_COLOR_BUFFER_BIT);
@@ -2982,7 +2994,7 @@ void App::Frame() {
       xrWaitSwapchainImage(panel_sc_.handle, &wi);
       glBindFramebuffer(GL_FRAMEBUFFER, panel_sc_.fbos[idx]);
       glViewport(0, 0, panel_sc_.width, panel_sc_.height);
-      panel_.Draw();
+      panel_.Draw(false, !menu_open_);   // over a game, the GPU has no time for the backdrop's light
       glBindFramebuffer(GL_FRAMEBUFFER, 0);
       XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
       xrReleaseSwapchainImage(panel_sc_.handle, &ri);
@@ -3118,6 +3130,7 @@ bool App::Init() {
 }
 
 void App::Run() {
+  RaiseThreadPriority("display", -10);   // it shows every frame and sends the tracking; below the decoders and the sound
   while (!app_->destroyRequested && !quit_) {
     int events;
     android_poll_source* source;

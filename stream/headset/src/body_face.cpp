@@ -269,6 +269,7 @@ void BodyFace::Configure(uint32_t flags) {
     if (XR_FAILED(r)) body_ = XR_NULL_HANDLE;
     LOGI("tracking: body tracker %s (%d)", body_ ? "on" : "could not start", int(r));
     body_logged_ = false;
+    state_frame_ = kStateEvery;   // the trackers are asked about before the first body is sent
   } else if (!(flags & nlp::kTrackBody) && body_ != XR_NULL_HANDLE) {
     destroy_body_(body_);
     body_ = XR_NULL_HANDLE;
@@ -681,6 +682,12 @@ bool BodyFace::ReadBodyFb(XrSpace base, XrTime time, nlp::Body* b) {
 bool BodyFace::ReadBody(XrSpace base, XrTime time, nlp::Body* b) {
   if (wants_meta_body()) return ReadBodyFb(base, time, b);
   if (body_ == XR_NULL_HANDLE) return false;
+  if (++state_frame_ >= kStateEvery) {   // about twice a second
+    state_frame_ = 0;
+    CheckTrackers();
+  } else if (!trackers_on_) {
+    return false;   // nothing to ask for: PICO's runtime logs an error each time, 90 a second
+  }
   XrBodyJointLocationBD joints[XR_BODY_JOINT_COUNT_BD] = {};
   XrBodyJointLocationsBD locs{XR_TYPE_BODY_JOINT_LOCATIONS_BD};
   locs.jointLocationCount = XR_BODY_JOINT_COUNT_BD;
@@ -696,7 +703,6 @@ bool BodyFace::ReadBody(XrSpace base, XrTime time, nlp::Body* b) {
   *b = nlp::Body{};
   b->time = time;
   b->joint_count = nlp::kBodyJoints;
-  if (++state_frame_ >= 45) { state_frame_ = 0; CheckTrackers(); }   // about twice a second
   if (XR_FAILED(r)) {   // sent as not valid: the PC holds its trackers still
     if (body_state_ != -2) { body_state_ = -2; LOGI("tracking: body joints unavailable (%d)", int(r)); }
     return true;

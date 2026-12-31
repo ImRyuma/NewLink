@@ -112,6 +112,7 @@ class Control {
   std::chrono::steady_clock::time_point vr_telemetry_{};   // last telemetry of the immersive activity, under mu_
   void Serve(int c);
   bool SendLocked(uint8_t type, const void* data, size_t size);
+  void CloseLocked(const char* why);
   void SaveLast();
   // Under mu_: pairing and authentication messages (nl_control.h, kAuth .. kPairResult). False: close.
   bool OnSecurity(uint8_t type, const uint8_t* data, size_t size);
@@ -128,6 +129,7 @@ class Control {
   bool wanting_ = false;
   Id wanted_{};
   int client_ = -1;             // under mu_
+  const char* closed_why_ = nullptr;   // why this side closed it, if it did
   int client_link_ = 0;         // nlc::Link of client_
   int link_mode_ = 0;
   std::atomic<int> driver_link_{0};
