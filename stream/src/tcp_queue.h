@@ -12,6 +12,7 @@ struct TcpSample {
   // constant after each loss: RateController only compares it with its own recent minimum.
   int64_t unacked = 0;
   uint64_t written = 0;   // bytes handed to send() on this connection so far
+  // With the video over UDP: from sending a picture to the headset having all of it, a few ms more than a packet's.
   uint32_t rtt_us = 0, min_rtt_us = 0;
   // Video over UDP only: a picture has been on its way for long, new ones are to be left out before encoding. (On TCP
   // the full send buffer holds the encoders back.)
