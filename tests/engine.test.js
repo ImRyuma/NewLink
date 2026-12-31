@@ -186,7 +186,7 @@ module.exports = [
     assert.strictEqual(newlinkStreamSettings({}, RESOLUTIONS).sharpenPercent, 0, "off unless set");
     assert.strictEqual(newlinkStreamSettings({ sharpenRate: 140 }, RESOLUTIONS).sharpenPercent, 100);
     assert.strictEqual(newlinkStreamSettings({ adaptiveBitrate: false }, RESOLUTIONS).adaptiveBitrate, 0, "adaptive bitrate turned off");
-    assert.strictEqual(newlinkStreamSettings({ udpVideo: true }, RESOLUTIONS).udpVideo, 1, "video over UDP only when asked");
+    assert.strictEqual(newlinkStreamSettings({ videoProtocol: "udp" }, RESOLUTIONS).udpVideo, 1, "video over UDP only when asked");
     assert.strictEqual(newlinkStreamSettings({ frameSync: false }, RESOLUTIONS).frameSync, 0, "frame sync turned off");
     assert.strictEqual(newlinkStreamSettings({ spaceWarp: true }, RESOLUTIONS).spaceWarp, 1, "space warp only when asked");
     assert.deepStrictEqual(["3", 2, "9", undefined].map((v) => newlinkStreamSettings({ videoBuffer: v }, RESOLUTIONS).videoBuffer), [3, 2, 1, 1], "video buffer: 1 to 3");

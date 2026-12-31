@@ -8,7 +8,7 @@
   const DEFAULTS = {
     game: {
       resolution: "hd", bitrate: { smooth: 20, sd: 60, hd: 150, ultra: 150, uhd: 150, uhdplus: 150 }, codec: "hevc",
-      sharpenRate: 50, colorMode: "hsv1_4", handTracking: true, adaptiveBitrate: true, frameSync: true, videoBuffer: "1",
+      sharpenRate: 50, colorMode: "hsv1_4", handTracking: true, adaptiveBitrate: true, videoProtocol: "tcp", frameSync: true, videoBuffer: "1",
     },
     lab: { faceTrackingMode: 4, bodyTracking: false },
     bodyPoints: { waist: true, chest: true, hips: false, knees: true, ankles: true, shoulders: false, elbows: false, wrists: false },
