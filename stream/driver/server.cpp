@@ -629,7 +629,7 @@ void StreamServer::ApplyLive(const std::string& text) {
   }
   const std::string vb = LiveValue(text, "videoBuffer");
   if (!vb.empty()) {
-    const uint32_t frames = uint32_t(std::clamp(std::atoi(vb.c_str()), 1, int(nlp::kMaxVideoBuffer)));
+    const uint32_t frames = uint32_t(std::clamp(std::atoi(vb.c_str()), 0, int(nlp::kMaxVideoBuffer)));
     if (frames != s_.video_buffer) {
       s_.video_buffer = frames;
       Log("live settings: video buffer " + std::to_string(frames));
@@ -1058,7 +1058,8 @@ void StreamServer::SendStreamConfig() {
   if (PcSharpen()) c.sharpen = 1;
   if (s_.saturation_pct > 0) c.saturation = uint32_t(std::min(300, s_.saturation_pct));
   c.super_resolution = s_.super_resolution;
-  c.video_buffer = s_.video_buffer;
+  c.video_buffer = std::max(1u, s_.video_buffer);
+  c.no_video_buffer = s_.video_buffer == 0;
   c.fps = float(s_.fps);
   c.bitrate_kbps = uint32_t(s_.bitrate_kbps);
   {

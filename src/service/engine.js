@@ -370,7 +370,7 @@ function newlinkStreamSettings(game = {}, widths = {}) {
     // SteamVR's vsync follows the headset's frames while the game keeps up; on unless turned off, applied at once.
     frameSync: game.frameSync === false ? 0 : 1,
     spaceWarp: game.spaceWarp ? 1 : 0,   // half of the frames made by the headset, experimental, applied at once
-    videoBuffer: [2, 3].includes(Number(game.videoBuffer)) ? Number(game.videoBuffer) : 1,   // pictures, applied at once
+    videoBuffer: ["0", "2", "3"].includes(String(game.videoBuffer)) ? Number(game.videoBuffer) : 1,   // pictures, 0: none; applied at once
     foveaGaze: game.foveated ? 1 : 0,   // the foveated encoder and its two sizes, applied at once
     foveaZone: pctIn(game.foveaZone, FOVEA_ZONE),
     foveaOutside: pctIn(game.foveaOutside, FOVEA_OUTSIDE),

@@ -176,6 +176,7 @@ struct StreamConfig {
   // inset, side by side in width x height; the view is output_size. 0: not used.
   uint32_t fovea_low;
   uint32_t fovea_inset;
+  uint32_t no_video_buffer;     // 1: none waits, the newest decoded picture is shown (video_buffer is 1, for older headset apps)
 };
 
 // PICO's compositor super resolution of the video (XR_PICO_layer_settings), chosen in the PC app's video tab.
