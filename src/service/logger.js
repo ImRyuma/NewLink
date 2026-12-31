@@ -125,6 +125,22 @@ class LoggerControl {
     return { ok: true };
   }
 
+  /**
+   * Before NewLink's copy of the logger is replaced: the one NewLink started closes its session (up to 30 s), then
+   * whatever still runs from that folder is ended (its session viewer has no other way out). A separate install is
+   * left alone.
+   */
+  async stopForUpdate() {
+    let pid = 0;
+    try { pid = Number(fs.readFileSync(this.markerFile(), "utf8")); } catch (_) { /* not started by NewLink */ }
+    await this.stop();
+    const alive = () => { try { process.kill(pid, 0); return true; } catch (_) { return false; } };
+    for (let i = 0; pid > 0 && i < 120 && alive(); i++) await new Promise((r) => setTimeout(r, 250));
+    await new Promise((resolve) => execFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+      "Get-Process VRPerformanceLogger -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $env:NEWLINK_LOGGER } | Stop-Process -Force"],
+      { windowsHide: true, timeout: 10000, env: Object.assign({}, process.env, { NEWLINK_LOGGER: this.bundledExe() }) }, () => resolve()));
+  }
+
   /** Opens the session viewer: through the running logger, else as a viewer-only process. */
   async openViewer() {
     const exe = this.exe();
