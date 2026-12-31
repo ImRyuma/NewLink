@@ -294,13 +294,13 @@ void NewLinkLink::Loop() {
     }
     connected_host_ = host;
     configs_ = 0;
-    if (udp_wanted_) StartUdp(host, port);
     {
       std::lock_guard<std::mutex> l(send_mu_);
       written_ = 0;
       sock_ = uintptr_t(s);
     }
     Log("connected to " + host);
+    StartUdp(host, port);
     if (on_conn_) on_conn_(true);
     while (running_) {   // Stop may have run just before sock_ was set
       uint8_t head[5];
@@ -397,17 +397,19 @@ bool NewLinkLink::Send(uint8_t type, const void* data, size_t size) {
 TcpSample NewLinkLink::SampleQueue() {
   std::lock_guard<std::mutex> l(send_mu_);
   if (sock_ == kNone) return {};
+  TcpSample q;
   {
     std::lock_guard<std::mutex> u(udp_mu_);
     if (udp_)
-      return {true, int64_t(udp_->unacked()), udp_->written(), uint32_t(udp_->rtt_us()), uint32_t(udp_->min_rtt_us()),
-              udp_->oldest_us(NowUs()) > nlu::kStalledUs};
+      q = {true, int64_t(udp_->unacked()), udp_->written(), uint32_t(udp_->rtt_us()), uint32_t(udp_->min_rtt_us()),
+           udp_->oldest_us(NowUs()) > nlu::kStalledUs};
   }
-  return SampleTcp(sock_, written_);
+  if (!q.ok) q = SampleTcp(sock_, written_);
+  if (q.ok && path_changed_.exchange(false)) q.written = 0;   // counted afresh: the callers start again, as on a new connection
+  return q;
 }
 
-// Asks the headset whether it takes the video over UDP. The PC speaks first, so its firewall lets the answers in. An
-// older headset app, or a way that does not carry large datagrams, does not answer: the video then goes over TCP.
+// The PC speaks first there, so its firewall lets the headset's answers in.
 void NewLinkLink::StartUdp(const std::string& host, uint16_t port) {
   SOCKET u = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
   if (u == INVALID_SOCKET) return;
@@ -417,27 +419,7 @@ void NewLinkLink::StartUdp(const std::string& host, uint16_t port) {
   a.sin_family = AF_INET;
   a.sin_port = htons(port);
   inet_pton(AF_INET, host.c_str(), &a.sin_addr);
-  bool answered = connect(u, reinterpret_cast<sockaddr*>(&a), sizeof a) == 0;
-  if (answered) {
-    answered = false;
-    std::vector<uint8_t> hello(nlu::kLargest);
-    const nlu::Head h{udp_token_, nlu::kHello, 0, 0, 0, 0};
-    std::memcpy(hello.data(), &h, sizeof h);
-    for (int i = 0; i < 6 && !answered && running_; i++) {
-      send(u, reinterpret_cast<const char*>(hello.data()), int(hello.size()), 0);
-      nlu::Head r{};
-      answered = Readable(u, 50) && recv(u, reinterpret_cast<char*>(&r), sizeof r, 0) == int(sizeof r) &&
-                 r.token == udp_token_ && r.kind == nlu::kHello;
-    }
-  }
-  if (!answered) {
-    closesocket(u);
-    Log("the headset does not answer on UDP " + std::to_string(port) + ": video over TCP");
-    return;
-  }
-  Log("video over UDP " + std::to_string(port));
-  std::lock_guard<std::mutex> l(udp_mu_);
-  udp_ = std::make_unique<nlu::Sender>(udp_token_);
+  if (connect(u, reinterpret_cast<sockaddr*>(&a), sizeof a) != 0) { closesocket(u); return; }
   udp_sock_ = uintptr_t(u);
   udp_thread_ = std::thread(&NewLinkLink::UdpLoop, this);
 }
@@ -445,52 +427,115 @@ void NewLinkLink::StartUdp(const std::string& host, uint16_t port) {
 void NewLinkLink::StopUdp() {
   const uintptr_t u = udp_sock_.exchange(kNone);
   if (udp_thread_.joinable()) udp_thread_.join();
-  std::lock_guard<std::mutex> l(udp_mu_);
-  if (udp_) {
-    Log("video over UDP: " + std::to_string(udp_->pictures()) + " pictures, " + std::to_string(udp_->resent()) + " packets sent again");
-    udp_.reset();
-  }
   if (u != kNone) closesocket(SOCKET(u));
 }
 
-// The headset's answers: what it has, and what to send again.
+// Whether the headset takes the video over UDP: an older headset app, or a way that does not carry large datagrams,
+// does not answer.
+bool NewLinkLink::SayHello(uint32_t run) {
+  const SOCKET u = SOCKET(udp_sock_.load());
+  std::vector<uint8_t> hello(nlu::kLargest);
+  const nlu::Head h{udp_token_ + run, nlu::kHello, 0, 0, run, 0};
+  std::memcpy(hello.data(), &h, sizeof h);
+  for (int i = 0; i < 6 && udp_sock_ != kNone; i++) {
+    send(u, reinterpret_cast<const char*>(hello.data()), int(hello.size()), 0);
+    nlu::Head r{};
+    if (Readable(u, 50) && recv(u, reinterpret_cast<char*>(&r), sizeof r, 0) == int(sizeof r) && r.token == h.token &&
+        r.kind == nlu::kHello)
+      return true;
+  }
+  return false;
+}
+
+// Changes over between two pictures. To UDP, the message tells the headset where the pictures sent over TCP end. Back to
+// TCP, false when some are still on their way over UDP, unless they are taken for lost.
+bool NewLinkLink::SwitchVideo(bool udp, uint32_t run, bool lost) {
+  std::lock_guard<std::mutex> l(send_mu_);
+  std::lock_guard<std::mutex> u(udp_mu_);
+  if (!udp && !lost && udp_ && udp_->unacked()) return false;
+  const uint8_t path = udp ? 1 : 0;
+  if ((udp || lost) && sock_ != kNone) {
+    configs_++;
+    if (SendMessage(SOCKET(sock_.load()), nlp::kVideoPath, &path, 1)) written_ += 6;
+  }
+  if (udp_) Log("video over UDP: " + std::to_string(udp_->pictures()) + " pictures, " + std::to_string(udp_->resent()) + " packets sent again");
+  udp_ = udp ? std::make_unique<nlu::Sender>(udp_token_ + run) : nullptr;
+  path_changed_ = true;
+  return true;
+}
+
+// Follows set_udp_video, and takes the headset's answers: what it has, and what to send again.
 void NewLinkLink::UdpLoop() {
   SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
   const SOCKET u = SOCKET(udp_sock_.load());
   const auto out = [u](const uint8_t* d, size_t n) { send(u, reinterpret_cast<const char*>(d), int(n), 0); };
   uint8_t d[2048];
+  uint32_t run = 0;
+  bool on = false, refused = false;   // refused: not tried again before the setting changes, or the next connection
+  int64_t off_since = 0;
   while (udp_sock_ != kNone) {
+    if (!udp_wanted_) refused = false;
+    if (!on) {
+      if (!udp_wanted_ || refused) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        continue;
+      }
+      on = SayHello(++run);
+      refused = !on;
+      if (on) SwitchVideo(true, run, false);
+      Log(on ? "video over UDP" : "the headset does not answer on UDP: video over TCP");
+      continue;
+    }
     // An error (a port that answers no more) is a loss like another: the check below ends it.
     const int n = Readable(u, 10) ? recv(u, reinterpret_cast<char*>(d), sizeof d, 0) : 0;
     const int64_t now = NowUs();
-    std::lock_guard<std::mutex> l(udp_mu_);
-    if (!udp_) break;
-    nlu::Head h;
-    if (n >= int(sizeof h)) {
-      std::memcpy(&h, d, sizeof h);
-      if (h.token == udp_token_) udp_->OnMessage(h, d + sizeof h, size_t(n) - sizeof h, now, out);
+    bool dead, settled;
+    {
+      std::lock_guard<std::mutex> l(udp_mu_);
+      nlu::Head h;
+      if (n >= int(sizeof h)) {
+        std::memcpy(&h, d, sizeof h);
+        if (h.token == udp_token_ + run) udp_->OnMessage(h, d + sizeof h, size_t(n) - sizeof h, now, out);
+      }
+      udp_->Poll(now, out);
+      dead = udp_->oldest_us(now) > 3000000;
+      settled = udp_->unacked() == 0;
     }
-    udp_->Poll(now, out);
-    if (udp_->oldest_us(now) > 3000000) {
-      Log("no answer on UDP for 3 s: video over TCP until the next connection");
-      udp_.reset();
+    if (dead) {
+      Log("no answer on UDP for 3 s: video over TCP");
+      SwitchVideo(false, run, true);
+      on = false;
+      refused = true;
+    } else if (udp_wanted_) {
+      off_since = 0;
+    } else {
+      // Back to TCP once the headset has every picture; one sent meanwhile over UDP would come after those over TCP.
+      if (!off_since) off_since = now;
+      const bool late = now - off_since > 500000;
+      if ((settled || late) && SwitchVideo(false, run, late)) {
+        on = false;
+        off_since = 0;
+        Log("video over TCP");
+      }
     }
   }
+  if (on) SwitchVideo(false, run, true);
 }
 
 bool NewLinkLink::SendVideo(const nlp::VideoHeader& h, const uint8_t* data, size_t size) {
+  std::unique_lock<std::mutex> l(send_mu_);
+  uintptr_t s = sock_;
+  if (s == kNone) return false;
   {
-    std::lock_guard<std::mutex> l(udp_mu_);
-    if (udp_) {
-      const SOCKET u = SOCKET(udp_sock_.load());
+    std::lock_guard<std::mutex> v(udp_mu_);
+    const uintptr_t u = udp_sock_;
+    if (udp_ && u != kNone) {
+      l.unlock();   // the messages over TCP need not wait for the picture
       udp_->Send(&h, sizeof h, data, size, configs_, NowUs(),
-                 [u](const uint8_t* d, size_t n) { send(u, reinterpret_cast<const char*>(d), int(n), 0); });
+                 [u](const uint8_t* d, size_t n) { send(SOCKET(u), reinterpret_cast<const char*>(d), int(n), 0); });
       return true;
     }
   }
-  std::lock_guard<std::mutex> l(send_mu_);
-  uintptr_t s = sock_;
-  if (s == kNone) return false;
   uint8_t head[5 + sizeof h];
   head[0] = nlp::kVideo;
   uint32_t n = uint32_t(sizeof h + size);

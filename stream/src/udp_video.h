@@ -3,9 +3,10 @@
 // for seconds when a Wi-Fi stall looks like a loss, and never gives a picture up. Everything but the video stays on TCP.
 // Pure logic, the sockets are in newlink_link.cpp and headset/src/net.cpp; checked by tools/udp_video_test.cpp.
 //
-// The headset listens on UDP nlp::kTcpPort. After the pairing check the PC sends kHello; a headset that answers gets the
-// video this way, any other (an older app, a network that drops large datagrams, the Internet link) keeps it on TCP.
-// Each datagram starts with a token both sides derive from the pairing key and the connection's nonces.
+// The headset listens on UDP nlp::kTcpPort. The PC sends kHello; a headset that answers gets the video this way, any
+// other (an older app, a network that drops large datagrams, the Internet link) keeps it on TCP. The PC can change over
+// and back while streaming: each hello starts a new run, from picture 1.
+// Each datagram starts with a token: one both sides derive from the pairing key and the connection's nonces, plus the run.
 #pragma once
 #include <algorithm>
 #include <cstdint>
@@ -18,7 +19,7 @@
 namespace nlu {
 
 enum Kind : uint8_t {
-  kHello = 1,   // PC -> headset, as long as the largest datagram; answered with the header alone
+  kHello = 1,   // PC -> headset, as long as the largest datagram: starts run `seq`; answered with the header alone
   kData = 2,    // PC -> headset: cells of picture `seq`, from cell `first`
   kDone = 3,    // headset -> PC: every picture up to `seq` was handed over or given up
   kAsk = 4,     // headset -> PC: Range array, the cells of picture `seq` to send again
@@ -28,9 +29,9 @@ enum Kind : uint8_t {
 struct Head {
   uint64_t token;
   uint8_t kind;
-  uint8_t config;   // kData: how many StreamConfig messages TCP carried before this picture (modulo 256)
+  uint8_t config;   // kData: how many StreamConfig and kVideoPath messages TCP carried before this picture (modulo 256)
   uint16_t first;
-  uint32_t seq;     // from 1 on each connection
+  uint32_t seq;     // from 1 on each run
   uint32_t size;    // kData: bytes of the whole picture
 };
 struct Range { uint16_t first, count; };
@@ -154,17 +155,27 @@ class Sender {
 // Headset side. Not thread safe. `out` is called with each datagram for the PC, `show` with each whole picture.
 class Receiver {
  public:
-  explicit Receiver(uint64_t token) : token_(token) {}
+  explicit Receiver(uint64_t token) : base_(token) {}
 
   template <typename Out>
   void OnDatagram(const uint8_t* d, size_t size, int64_t now, Out&& out) {
     Head h;
     if (size < sizeof h) return;
     std::memcpy(&h, d, sizeof h);
-    if (h.token != token_) return;
-    started_ = true;
+    if (h.kind == kHello && h.token == base_ + h.seq && h.seq >= run_ && h.seq) {
+      if (h.seq > run_) {
+        run_ = h.seq;
+        token_ = h.token;
+        abandoned_ = false;
+        pending_.clear();
+        next_ = 1;
+        newest_ = 0;
+      }
+      Reply(kHello, run_, out);
+      return;
+    }
+    if (!run_ || h.token != token_ || abandoned_) return;
     heard_ = now;
-    if (h.kind == kHello) { Reply(kHello, 0, out); return; }
     size -= sizeof h;
     if (h.kind != kData || !h.seq || !h.size || h.size > nlp::kMaxPayload || !size) return;
     const uint32_t cells = Cells(h.size);
@@ -199,7 +210,7 @@ class Receiver {
     p.high = std::max(p.high, h.first + Cells(uint32_t(size)));
   }
 
-  // After each batch of datagrams, and every few ms while busy(). `config`: StreamConfig messages received so far.
+  // After each batch of datagrams, and every few ms while busy(). `config`: StreamConfig and kVideoPath messages received.
   // `drained`: nothing is left to read (a slow decoder holds the reading up), else what seems missing may be there.
   template <typename Out, typename Show>
   void Poll(uint8_t config, bool drained, int64_t now, Out&& out, Show&& show) {
@@ -254,17 +265,14 @@ class Receiver {
     }
   }
 
-  // The PC went back to TCP: what was on its way is lost.
+  // The PC gave UDP up: what was on its way is lost.
   void Abandon(int64_t now) {
-    if (abandoned_) return;
     abandoned_ = true;
     pending_.clear();
     Break(now);
   }
-  bool abandoned() const { return abandoned_; }
-  bool started() const { return started_; }   // the PC said hello
-  bool Mine(const uint8_t* d, size_t size) const { return size >= sizeof(Head) && std::memcmp(d, &token_, sizeof token_) == 0; }
-  // Whether to show a picture that came over TCP (after Abandon).
+  bool started() const { return run_ != 0; }   // the PC said hello
+  // Whether to show a picture that came over TCP (not while one it is made from is missing, after Abandon).
   bool ShowTcp(const uint8_t* d, size_t size, int64_t now) {
     Picture p;
     p.bytes.assign(d, d + std::min(size, sizeof(nlp::VideoHeader)));
@@ -309,10 +317,12 @@ class Receiver {
     return !broken_[v.eye];
   }
 
-  const uint64_t token_;
+  const uint64_t base_;
+  uint64_t token_ = 0;   // of the current run
+  uint32_t run_ = 0;
   std::map<uint32_t, Picture> pending_;   // from next_ to newest_
   uint32_t next_ = 1, newest_ = 0, given_up_ = 0, asked_ = 0;
-  bool started_ = false, seen_[2] = {}, broken_[2] = {}, abandoned_ = false;
+  bool seen_[2] = {}, broken_[2] = {}, abandoned_ = false;
   int64_t broken_at_ = 0, heard_ = 0;
 };
 

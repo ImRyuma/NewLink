@@ -4,7 +4,7 @@
 //   [u8 type][u32 payload length, little endian][payload]
 // The first three messages prove that the PC and the headset are paired (nl_auth.h): kAuthPc, kAuthHeadset,
 // kAuthConfirm. Either side closes the connection when the other is not paired; nothing else is sent before.
-// kVideo may go over UDP instead when both sides can (udp_video.h).
+// kVideo may go over UDP instead when both sides can (udp_video.h), and change over while streaming.
 // All numbers are little endian (x86-64 and arm64 both are), structures are packed.
 // Poses are 7 floats: quaternion x y z w, then position x y z (metres, OpenXR stage space: y up, -z forward).
 // Times are the headset's OpenXR XrTime (nanoseconds).
@@ -55,6 +55,8 @@ enum Type : uint8_t {
   kBattery = 25,     // headset -> PC, once per second: Battery (ignored by older PCs)
   // Space warp (experimental): 1 asks the headset to make every other frame itself. A headset that does so gives half of
   // its display's rate as HeadsetInfo.refresh_hz, and the PC renders and sends at that rate; any other ignores it.
+  kVideoPath = 35,   // PC -> headset: uint8, only to a headset that answered on UDP. 1: the pictures sent over UDP from now on
+                     // follow those sent before over TCP; 0: the pictures on their way over UDP are lost, TCP from now on
   kSpaceWarp = 33,   // PC -> headset: uint32, after StreamConfig and whenever the setting changes
   kFingers = 28,     // headset -> PC: Hands, once per headset frame while StreamConfig.tracking has kTrackCapsense and a
                      // Quest controller is held; each hand's joints are in its controller's grip space, not Tracking's

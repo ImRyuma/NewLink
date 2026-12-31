@@ -128,12 +128,13 @@ void Net::ReadUdp(int u, nlu::Receiver& video, uint8_t configs) {
     const int n = recvmmsg(u, m, kBatch, MSG_DONTWAIT, nullptr);
     for (int i = 0; i < n; i++) {
       const uint8_t* d = static_cast<const uint8_t*>(v[i].iov_base);
-      if (!video.started() && video.Mine(d, m[i].msg_len)) {
+      const bool started = video.started();
+      video.OnDatagram(d, m[i].msg_len, NowUs(), [&](const uint8_t* r, size_t size) {
         // Connected, the kernel finds the socket early and only takes this PC's datagrams.
-        connect(u, reinterpret_cast<sockaddr*>(&from[i]), sizeof from[i]);
-        LOGI("video over UDP");
-      }
-      video.OnDatagram(d, m[i].msg_len, NowUs(), out);
+        if (!started) connect(u, reinterpret_cast<sockaddr*>(&from[i]), sizeof from[i]);
+        out(r, size);
+      });
+      if (!started && video.started()) LOGI("the PC can send the video over UDP");
       bytes_received += m[i].msg_len;
     }
     video.Poll(configs, n < kBatch, NowUs(), out, [this](const uint8_t* d, size_t size) { on_message_(nlp::kVideo, d, size); });
@@ -194,7 +195,7 @@ void Net::ServeLoop() {
     uint32_t removals = SharedPairing().removals();
     const int link = links::LinkOf(peer.sin_addr);
     nlu::Receiver video(udp_token_);
-    uint8_t configs = 0;   // StreamConfig messages received
+    uint8_t configs = 0;   // StreamConfig and kVideoPath messages received
     while (run_) {   // Stop may have run just before client_ was set
       if (SharedPairing().removals() != removals) {   // a key went (control.cpp): still this PC's?
         removals = SharedPairing().removals();
@@ -211,8 +212,7 @@ void Net::ServeLoop() {
       if (poll(p, 2, video.busy() || video.wants_key() ? 2 : 100) < 0 && errno != EINTR) break;
       // One thread for both, so that the messages still come one at a time.
       if (u >= 0) {
-        if (video.abandoned()) { uint8_t d; while (recv(u, &d, 1, MSG_DONTWAIT) >= 0) {} }
-        else ReadUdp(u, video, configs);
+        ReadUdp(u, video, configs);
         if (video.wants_key()) AskKeyFrame(video);
       }
       if (!p[0].revents) continue;
@@ -224,11 +224,14 @@ void Net::ServeLoop() {
       buf.resize(n);
       if (n && !RecvAll(c, buf.data(), n)) break;
       bytes_received += n + 5;
-      if (head[0] == nlp::kVideo && video.started()) {   // the PC gave UDP up
-        video.Abandon(NowUs());
-        if (!video.ShowTcp(buf.data(), n, NowUs())) continue;
+      if (head[0] == nlp::kVideo && !video.ShowTcp(buf.data(), n, NowUs())) continue;
+      if (head[0] == nlp::kStreamConfig || head[0] == nlp::kVideoPath) configs++;
+      if (head[0] == nlp::kVideoPath) {
+        const bool udp = n && buf[0];
+        if (!udp) video.Abandon(NowUs());
+        LOGI("video over %s", udp ? "UDP" : "TCP, UDP does not get through any more");
+        continue;
       }
-      if (head[0] == nlp::kStreamConfig) configs++;
       on_message_(head[0], buf.data(), n);
     }
     LOGI("PC disconnected");

@@ -2,6 +2,7 @@
 // what the headset sends back (headset info, tracking, buttons, statistics). No SteamVR needed.
 //   nl_test [headset-ip] [--seconds N] [--kbps N] [--fps N] [--size N] [--h264] [--sync]
 //   --noise sends moving noise, which fills the bitrate (the test picture hardly weighs anything)
+//   --switch changes between TCP and UDP every 2 s
 //   --udp sends the video over UDP when the headset answers there
 //   --sync locks the frame timing to the headset (FramePacer), as the driver does
 //   --audio sends the PC's default output to the headset; --mic asks for the headset microphone and prints its level
@@ -168,7 +169,7 @@ void OnMessage(uint8_t type, const uint8_t* d, size_t n) {
 int main(int argc, char** argv) {
   std::string host;
   int seconds = 60, size = 0, kbps = 30000, fps = 0;
-  bool h264 = false, audio = false, mic = false, mic_no_ns = false, tone = false, udp = false, noise_picture = false;
+  bool h264 = false, audio = false, mic = false, mic_no_ns = false, tone = false, udp = false, switching = false, noise_picture = false;
   std::string mic_device, pc_device, pc_signal = "chords";
   for (int i = 1; i < argc; i++) {
     std::string a = argv[i];
@@ -180,6 +181,7 @@ int main(int argc, char** argv) {
     else if (a == "--h264") h264 = true;
     else if (a == "--sync") g_sync = true;
     else if (a == "--udp") udp = true;
+    else if (a == "--switch") switching = true;
     else if (a == "--noise") noise_picture = true;
     else if (a == "--audio") audio = true;
     else if (a == "--mic") mic = true;
@@ -363,7 +365,8 @@ int main(int argc, char** argv) {
       const D3D11_BOX from{x, y, 0, x + UINT(size), y + UINT(size), 1};
       ctx->CopySubresourceRegion(eye_tex[e].Get(), 0, 0, 0, 0, noise_tex.Get(), 0, &from);
     }
-    if (g_key.exchange(false)) force_key = true;
+    if (switching && frame % uint32_t(fps * 2) == uint32_t(fps)) link.set_udp_video(udp = !udp);
+    if (g_key.exchange(false)) { force_key = true; std::printf("PC: key frame asked\n"); }
     if (link.SampleQueue().stalled) {   // as the driver
       std::printf("PC: frame left out, the network stalls\n");
       next_ns += g_period_ns;

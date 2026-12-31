@@ -163,7 +163,7 @@
   "app.streaming.adaptiveBitrate": "Adaptive bitrate",
   "app.streaming.adaptiveBitrate.desc": "Lowers the bitrate as soon as the Wi-Fi carries less than the video, so that the picture stays on time, then goes back up to the value above. Applies at once.",
   "app.streaming.videoProtocol": "Video protocol",
-  "app.streaming.videoProtocol.desc": "TCP: the usual one. UDP (experimental): the picture stays smoother and sharper when the Wi-Fi loses packets; the video goes back to TCP by itself when the headset app or the network cannot do it. Applies when SteamVR restarts.",
+  "app.streaming.videoProtocol.desc": "TCP: the usual one. UDP (experimental): the picture stays smoother and sharper when the Wi-Fi loses packets; the video goes back to TCP by itself when the headset app or the network cannot do it. Applies at once.",
   "app.streaming.frameSync": "Frame sync",
   "app.streaming.frameSync.desc": "Times SteamVR's frames on the headset's, for less latency while the game keeps up with the refresh rate (below it, a steady clock takes over by itself). Turn it off if a game stutters anyway. Applies at once.",
   "app.streaming.spaceWarp": "Space warp",

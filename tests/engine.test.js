@@ -240,9 +240,9 @@ module.exports = [
     const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "nl-live-")), "NewLink", "stream-live.txt");
     const v = newlinkStreamSettings({ colorMode: "hsv1_4", saturation: 165, sharpenRate: 70 }, RESOLUTIONS);
     assert.ok(writeStreamLive(v, file));
-    assert.strictEqual(fs.readFileSync(file, "utf8"), "colorMode=hsv1_4\nsaturationPercent=165\nsuperResolution=ngsr\nsharpenPercent=70\nadaptiveBitrate=1\nfoveaGaze=0\nfoveaZone=30\nfoveaOutside=40\nfoveaShow=0\nbitrateKbps=50000\nencodeSize=0\nframeSync=1\nspaceWarp=0\nvideoBuffer=1\n");
+    assert.strictEqual(fs.readFileSync(file, "utf8"), "colorMode=hsv1_4\nsaturationPercent=165\nsuperResolution=ngsr\nsharpenPercent=70\nadaptiveBitrate=1\nudpVideo=0\nfoveaGaze=0\nfoveaZone=30\nfoveaOutside=40\nfoveaShow=0\nbitrateKbps=50000\nencodeSize=0\nframeSync=1\nspaceWarp=0\nvideoBuffer=1\n");
     assert.ok(LIVE_KEYS.includes("game.bitrate") && LIVE_KEYS.includes("game.foveated") && !LIVE_KEYS.includes("game.resolution"), "presets apply live, the render resolution does not");
-    assert.ok(LIVE_KEYS.includes("game.superResolutionMode") && LIVE_KEYS.includes("game.colorMode") && LIVE_KEYS.includes("audio.micVolume") && LIVE_KEYS.includes("game.adaptiveBitrate") && LIVE_KEYS.includes("game.frameSync") && LIVE_KEYS.includes("game.videoBuffer"));
+    assert.ok(LIVE_KEYS.includes("game.superResolutionMode") && LIVE_KEYS.includes("game.colorMode") && LIVE_KEYS.includes("audio.micVolume") && LIVE_KEYS.includes("game.adaptiveBitrate") && LIVE_KEYS.includes("game.videoProtocol") && LIVE_KEYS.includes("game.frameSync") && LIVE_KEYS.includes("game.videoBuffer"));
     assert.ok(writeStreamLive({ faceTracking: 2, micDevice: "", bodyTrackers: "waist", refreshRate: 90 }, file));
     assert.strictEqual(fs.readFileSync(file, "utf8"), "faceTracking=2\nbodyTrackers=waist\nmicDevice=auto\n",
       "face mode, body points and microphone output live, refresh rate not");

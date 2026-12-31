@@ -366,7 +366,7 @@ function newlinkStreamSettings(game = {}, widths = {}) {
     encodeSize: game.edgeCompression || game.foveated ? warpEncodeSize(eyeSize, game) : 0,
     bitrateKbps: Math.round(mbps * 1000 / 2),
     adaptiveBitrate: game.adaptiveBitrate === false ? 0 : 1,   // up to bitrateKbps, on unless turned off, applied at once
-    udpVideo: game.videoProtocol === "udp" ? 1 : 0,   // TCP unless chosen
+    udpVideo: game.videoProtocol === "udp" ? 1 : 0,   // TCP unless chosen, applied at once
     // SteamVR's vsync follows the headset's frames while the game keeps up; on unless turned off, applied at once.
     frameSync: game.frameSync === false ? 0 : 1,
     spaceWarp: game.spaceWarp ? 1 : 0,   // half of the frames made by the headset, experimental, applied at once
@@ -494,14 +494,14 @@ function setStreamStopped(stopped, file = streamStopFile()) {
 // Settings the running NewLink driver applies at once (StreamServer::ApplyLive): colours, sharpening, super resolution,
 // bitrate, the encoded size and sharp zone (so the streaming presets), volumes, microphone output, hands, face and body
 // tracking. The others (render resolution, codec, 10-bit, refresh rate) need SteamVR to restart.
-const LIVE_KEYS = ["game.colorMode", "game.saturation", "game.superResolutionMode", "game.adaptiveBitrate", "game.frameSync", "game.spaceWarp", "game.videoBuffer", "game.sharpenRate",
+const LIVE_KEYS = ["game.colorMode", "game.saturation", "game.superResolutionMode", "game.adaptiveBitrate", "game.videoProtocol", "game.frameSync", "game.spaceWarp", "game.videoBuffer", "game.sharpenRate",
   "game.bitrate", "game.foveated", "game.edgeCompression", "game.foveaZone", "game.foveaOutside", "game.foveaShow", "game.edgePreset", "game.edgeSize", "game.edgeQuality",
   "audio.headsetVolume", "audio.micVolume", "audio.micDenoise", "audio.micEnabled", "audio.micBoostFix", "audio.source", "game.handTracking", "game.handSmoothing",
   "game.handSeparateRing", "game.controllerPrediction", "game.handFastMotion", "game.handWideMotion", "game.controllerFingers", "lab.faceTrackingMode", "lab.bodyTracking", "bodyPoints", "engine.micAuto", "engine.micDevice"];
 // The same in the driver's own names: the values written to the live file (writeStreamLive). A change to any other
 // driver value waits for SteamVR to restart.
 const LIVE_DRIVER_KEYS = ["colorMode", "saturationPercent", "superResolution", "sharpenPercent", "headsetVolume", "micVolume",
-  "micNoiseSuppression", "micEnabled", "micBoostCompensation", "audioSource", "handTracking", "handSmoothing", "handSeparateRing", "controllerPrediction", "handFastMotion", "handWideMotion", "controllerFingers", "adaptiveBitrate",
+  "micNoiseSuppression", "micEnabled", "micBoostCompensation", "audioSource", "handTracking", "handSmoothing", "handSeparateRing", "controllerPrediction", "handFastMotion", "handWideMotion", "controllerFingers", "adaptiveBitrate", "udpVideo",
   "foveaGaze", "foveaZone", "foveaOutside", "foveaShow", "bitrateKbps", "encodeSize", "warpEdgePercent", "faceTracking", "bodyTrackers", "micDevice", "frameSync", "spaceWarp", "videoBuffer"];
 
 /**

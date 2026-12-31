@@ -32,7 +32,9 @@ struct Result {
 static Result Run(double loss, int64_t stall_from = 0, int64_t stall_to = 0, bool drop = false, bool stop_early = false) {
   constexpr uint64_t kToken = 0x1122334455667788;
   auto tx = std::make_unique<nlu::Sender>(kToken);
-  nlu::Receiver rx(kToken);
+  nlu::Receiver rx(kToken - 1);   // the sender's token is that of run 1
+  const nlu::Head hello{kToken, nlu::kHello, 0, 0, 1, 0};
+  rx.OnDatagram(reinterpret_cast<const uint8_t*>(&hello), sizeof hello, 0, [](const uint8_t*, size_t) {});
   Link link;
   std::mt19937 rng(7);
   std::uniform_real_distribution<double> uniform;
@@ -131,13 +133,19 @@ int main() {
   Check(!r.wrong && r.idle, "the last pictures are lost and none follows: the PC's probe finds out");
 
   // What does not come from the PC, or is damaged, changes nothing.
-  nlu::Receiver rx(5);
+  nlu::Receiver rx(4);
   int out = 0, shown = 0;
   const auto count = [&](const uint8_t*, size_t) { out++; };
   const auto show = [&](const uint8_t*, size_t) { shown++; };
   uint8_t d[nlu::kLargest] = {};
   const auto put = [&](nlu::Head h, size_t size) { std::memcpy(d, &h, sizeof h); rx.OnDatagram(d, size, 1000, count); };
-  put({6, nlu::kHello, 0, 0, 0, 0}, sizeof d);                             // another token
+  put({6, nlu::kHello, 0, 0, 1, 0}, sizeof d);                             // another token
+  put({5, nlu::kData, 0, 0, 1, 100}, sizeof(nlu::Head) + 100);             // before any hello
+  rx.Poll(0, true, 1000, count, show);
+  Check(!out && !shown && !rx.busy() && !rx.started(), "nothing without the right hello");
+  put({5, nlu::kHello, 0, 0, 1, 0}, sizeof d);
+  Check(out == 1 && rx.started(), "hello is answered");
+  out = 0;
   put({5, nlu::kData, 0, 0, 1, 0}, sizeof d);                              // no size
   put({5, nlu::kData, 0, 0, 1, 0xFFFFFFFF}, sizeof d);                     // too large
   put({5, nlu::kData, 0, 9, 1, 100}, sizeof(nlu::Head) + 100);             // past the end
@@ -146,16 +154,24 @@ int main() {
   put({5, nlu::kData, 0, 0, 1, 100}, 7);                                   // cut short
   rx.Poll(0, true, 1000, count, show);
   Check(!out && !shown && !rx.busy(), "foreign and damaged datagrams are ignored");
-  put({5, nlu::kHello, 0, 0, 0, 0}, sizeof d);
-  Check(out == 1, "hello is answered");
   put({5, nlu::kData, 1, 0, 1, 100}, sizeof(nlu::Head) + 100);
   rx.Poll(0, true, 1000, count, show);
   Check(!shown, "a picture waits for the StreamConfig sent before it");
   rx.Poll(1, true, 1000, count, show);
   Check(shown == 1, "and is shown once that came");
+  put({6, nlu::kHello, 0, 0, 2, 0}, sizeof d);
+  put({5, nlu::kData, 1, 0, 2, 100}, sizeof(nlu::Head) + 100);
+  put({5, nlu::kHello, 0, 0, 1, 0}, sizeof d);
+  rx.Poll(1, true, 1000, count, show);
+  Check(shown == 1, "a new run: the old one's late datagrams are ignored");
+  put({6, nlu::kData, 1, 0, 1, 100}, sizeof(nlu::Head) + 100);
+  rx.Poll(1, true, 1000, count, show);
+  Check(shown == 2, "and its pictures count from 1 again");
 
   // Picture 2 (left eye) never comes: given up, and the left eye waits for a key frame while asking for it.
-  nlu::Receiver lossy(5);
+  nlu::Receiver lossy(4);
+  const nlu::Head hi{5, nlu::kHello, 0, 0, 1, 0};
+  lossy.OnDatagram(reinterpret_cast<const uint8_t*>(&hi), sizeof hi, 0, count);
   std::vector<uint32_t> frames;
   const auto list = [&](const uint8_t* p, size_t) { nlp::VideoHeader h; std::memcpy(&h, p, sizeof h); frames.push_back(h.frame); };
   const auto picture = [&](uint32_t seq, uint8_t flags, int64_t at) {
