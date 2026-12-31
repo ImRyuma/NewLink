@@ -13,6 +13,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <cerrno>
 #include <chrono>
 #include <cstring>
 
@@ -86,6 +87,70 @@ void Net::AnnounceLoop() {
   close(s);
 }
 
+static int64_t NowUs() {
+  return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+// The video's socket (udp_video.h); -1: the PC gets no answer there and sends the video over TCP.
+static int OpenUdp() {
+  int u = socket(AF_INET, SOCK_DGRAM, 0);
+  if (u < 0) return -1;
+  int rcv = 4 << 20;
+  setsockopt(u, SOL_SOCKET, SO_RCVBUF, &rcv, sizeof rcv);
+  sockaddr_in a{};
+  a.sin_family = AF_INET;
+  a.sin_port = htons(nlp::kTcpPort);
+  a.sin_addr.s_addr = INADDR_ANY;
+  if (bind(u, reinterpret_cast<sockaddr*>(&a), sizeof a) != 0) {
+    LOGI("cannot listen on UDP %d", nlp::kTcpPort);
+    close(u);
+    return -1;
+  }
+  return u;
+}
+
+// Takes what came and hands the whole pictures over.
+void Net::ReadUdp(int u, nlu::Receiver& video, uint8_t configs) {
+  constexpr int kBatch = 16;
+  udp_buf_.resize(kBatch * nlu::kLargest);
+  const auto out = [u](const uint8_t* d, size_t n) { send(u, d, n, MSG_DONTWAIT | MSG_NOSIGNAL); };
+  for (int round = 0; round < 8; round++) {   // then the TCP messages get their turn
+    mmsghdr m[kBatch] = {};
+    iovec v[kBatch];
+    sockaddr_in from[kBatch];
+    for (int i = 0; i < kBatch; i++) {
+      v[i] = {udp_buf_.data() + i * nlu::kLargest, nlu::kLargest};
+      m[i].msg_hdr.msg_iov = &v[i];
+      m[i].msg_hdr.msg_iovlen = 1;
+      m[i].msg_hdr.msg_name = &from[i];
+      m[i].msg_hdr.msg_namelen = sizeof from[i];
+    }
+    const int n = recvmmsg(u, m, kBatch, MSG_DONTWAIT, nullptr);
+    for (int i = 0; i < n; i++) {
+      const uint8_t* d = static_cast<const uint8_t*>(v[i].iov_base);
+      const bool started = video.started();
+      video.OnDatagram(d, m[i].msg_len, NowUs(), [&](const uint8_t* r, size_t size) {
+        // Connected, the kernel finds the socket early and only takes this PC's datagrams.
+        if (!started) connect(u, reinterpret_cast<sockaddr*>(&from[i]), sizeof from[i]);
+        out(r, size);
+      });
+      if (!started && video.started()) LOGI("the PC can send the video over UDP");
+      bytes_received += m[i].msg_len;
+    }
+    video.Poll(configs, n < kBatch, NowUs(), out, [this](const uint8_t* d, size_t size) { on_message_(nlp::kVideo, d, size); });
+    if (n < kBatch) break;
+  }
+}
+
+// Until it comes, at most every 200 ms.
+void Net::AskKeyFrame(const nlu::Receiver& video) {
+  const int64_t now = NowUs();
+  if (now - key_asked_us_ < 200000) return;
+  key_asked_us_ = now;
+  LOGI("video over UDP: %u pictures given up, key frame asked", video.given_up());
+  Send(nlp::kKeyFrameRequest, nullptr, 0);
+}
+
 void Net::ServeLoop() {
   RaiseThreadPriority("network");
   int l = socket(AF_INET, SOCK_STREAM, 0);
@@ -114,11 +179,14 @@ void Net::ServeLoop() {
     setsockopt(c, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
     char ip[32];
     inet_ntop(AF_INET, &peer.sin_addr, ip, sizeof ip);
+    // Open before the pairing check ends: the PC says hello there right after it.
+    const int u = OpenUdp();
     { std::lock_guard<std::mutex> g(send_mu_); joining_ = c; }
     const bool paired = run_ && Authenticate(c, ip);
     { std::lock_guard<std::mutex> g(send_mu_); joining_ = -1; }
     if (!paired) {
       close(c);
+      if (u >= 0) close(u);
       continue;
     }
     LOGI("PC connected from %s", ip);
@@ -126,6 +194,8 @@ void Net::ServeLoop() {
     if (on_connection_) on_connection_(true);
     uint32_t removals = SharedPairing().removals();
     const int link = links::LinkOf(peer.sin_addr);
+    nlu::Receiver video(udp_token_);
+    uint8_t configs = 0;   // StreamConfig and kVideoPath messages received
     while (run_) {   // Stop may have run just before client_ was set
       if (SharedPairing().removals() != removals) {   // a key went (control.cpp): still this PC's?
         removals = SharedPairing().removals();
@@ -138,6 +208,14 @@ void Net::ServeLoop() {
         LOGI("stream: the PC is now reached another way (%d, was %d), stream moved", now, link);
         break;
       }
+      pollfd p[2] = {{c, POLLIN, 0}, {u, POLLIN, 0}};   // poll leaves out a negative u
+      if (poll(p, 2, video.busy() || video.wants_key() ? 2 : 100) < 0 && errno != EINTR) break;
+      // One thread for both, so that the messages still come one at a time.
+      if (u >= 0) {
+        ReadUdp(u, video, configs);
+        if (video.wants_key()) AskKeyFrame(video);
+      }
+      if (!p[0].revents) continue;
       uint8_t head[5];
       if (!RecvAll(c, head, 5)) break;
       uint32_t n;
@@ -146,9 +224,19 @@ void Net::ServeLoop() {
       buf.resize(n);
       if (n && !RecvAll(c, buf.data(), n)) break;
       bytes_received += n + 5;
+      if (head[0] == nlp::kVideo && !video.ShowTcp(buf.data(), n, NowUs())) continue;
+      if (head[0] == nlp::kStreamConfig || head[0] == nlp::kVideoPath) configs++;
+      if (head[0] == nlp::kVideoPath) {
+        const bool udp = n && buf[0];
+        if (!udp) video.Abandon(NowUs());
+        LOGI("video over %s", udp ? "UDP" : "TCP, UDP does not get through any more");
+        continue;
+      }
       on_message_(head[0], buf.data(), n);
     }
     LOGI("PC disconnected");
+    if (u >= 0) close(u);
+    if (video.started()) LOGI("video over UDP: %u requests, %u pictures given up", video.asked(), video.given_up());
     {
       std::lock_guard<std::mutex> g(send_mu_);
       if (client_.exchange(-1) >= 0) close(c);
@@ -198,6 +286,9 @@ bool Net::Authenticate(int c, const char* ip) {
     LOGI("stream: %s failed the pairing check", ip);
     return false;
   }
+  uint8_t token[32];
+  nla::Proof(key.data(), 32, "nlp-udp", ap.pc_id, hs.data(), ap.nonce, ah.nonce, token);
+  std::memcpy(&udp_token_, token, sizeof udp_token_);
   tv = timeval{0, 0};
   setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
   // A PC that vanished without closing (crash, sleep, Wi-Fi lost) is noticed within about 3 s, not never.

@@ -174,7 +174,7 @@ module.exports = [
   ["turns the streaming tab into the NewLink driver's settings", () => {
     const game = { resolution: "hd", bitrate: { hd: 150 }, codec: "hevc", sharpenRate: 65, colorMode: "hsv1_4" };
     assert.deepStrictEqual(newlinkStreamSettings(game, RESOLUTIONS),
-      { eyeSize: 2208, encodeSize: 0, bitrateKbps: 75000, adaptiveBitrate: 1, frameSync: 1, spaceWarp: 0, videoBuffer: 1, foveaGaze: 0, foveaZone: 30, foveaOutside: 40, foveaShow: 0, codec: "hevc", tenBit: 1, colorMode: "hsv1_4", sharpenPercent: 65, saturationPercent: 140, superResolution: "ngsr" },
+      { eyeSize: 2208, encodeSize: 0, bitrateKbps: 75000, adaptiveBitrate: 1, udpVideo: 0, frameSync: 1, spaceWarp: 0, videoBuffer: 1, foveaGaze: 0, foveaZone: 30, foveaOutside: 40, foveaShow: 0, codec: "hevc", tenBit: 1, colorMode: "hsv1_4", sharpenPercent: 65, saturationPercent: 140, superResolution: "ngsr" },
       "super resolution keeps the full picture and sharpens it in the headset");
     assert.strictEqual(newlinkStreamSettings(Object.assign({}, game, { edgeCompression: true }), RESOLUTIONS).encodeSize, 1888, "the recommended edges");
     assert.strictEqual(newlinkStreamSettings(Object.assign({}, game, { edgeCompression: true, edgePreset: "light", resolution: "ultra" }), RESOLUTIONS).encodeSize, 2000,
@@ -182,10 +182,11 @@ module.exports = [
     assert.strictEqual(newlinkStreamSettings(Object.assign({}, game, { edgeCompression: true, resolution: "uhd" }), RESOLUTIONS).encodeSize, 2208,
       "at most what the headset decodes");
     const plain = newlinkStreamSettings({ resolution: "sd", bitrate: {}, codec: "avc", colorMode: "weird" }, RESOLUTIONS);
-    assert.deepStrictEqual(plain, { eyeSize: 1920, encodeSize: 0, bitrateKbps: 30000, adaptiveBitrate: 1, frameSync: 1, spaceWarp: 0, videoBuffer: 1, foveaGaze: 0, foveaZone: 30, foveaOutside: 40, foveaShow: 0, codec: "h264", tenBit: 0, colorMode: "default", sharpenPercent: 0, saturationPercent: 140, superResolution: "ngsr" });
+    assert.deepStrictEqual(plain, { eyeSize: 1920, encodeSize: 0, bitrateKbps: 30000, adaptiveBitrate: 1, udpVideo: 0, frameSync: 1, spaceWarp: 0, videoBuffer: 1, foveaGaze: 0, foveaZone: 30, foveaOutside: 40, foveaShow: 0, codec: "h264", tenBit: 0, colorMode: "default", sharpenPercent: 0, saturationPercent: 140, superResolution: "ngsr" });
     assert.strictEqual(newlinkStreamSettings({}, RESOLUTIONS).sharpenPercent, 0, "off unless set");
     assert.strictEqual(newlinkStreamSettings({ sharpenRate: 140 }, RESOLUTIONS).sharpenPercent, 100);
     assert.strictEqual(newlinkStreamSettings({ adaptiveBitrate: false }, RESOLUTIONS).adaptiveBitrate, 0, "adaptive bitrate turned off");
+    assert.strictEqual(newlinkStreamSettings({ videoProtocol: "udp" }, RESOLUTIONS).udpVideo, 1, "video over UDP only when asked");
     assert.strictEqual(newlinkStreamSettings({ frameSync: false }, RESOLUTIONS).frameSync, 0, "frame sync turned off");
     assert.strictEqual(newlinkStreamSettings({ spaceWarp: true }, RESOLUTIONS).spaceWarp, 1, "space warp only when asked");
     assert.deepStrictEqual(["3", 2, "9", undefined].map((v) => newlinkStreamSettings({ videoBuffer: v }, RESOLUTIONS).videoBuffer), [3, 2, 1, 1], "video buffer: 1 to 3");
@@ -239,9 +240,9 @@ module.exports = [
     const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "nl-live-")), "NewLink", "stream-live.txt");
     const v = newlinkStreamSettings({ colorMode: "hsv1_4", saturation: 165, sharpenRate: 70 }, RESOLUTIONS);
     assert.ok(writeStreamLive(v, file));
-    assert.strictEqual(fs.readFileSync(file, "utf8"), "colorMode=hsv1_4\nsaturationPercent=165\nsuperResolution=ngsr\nsharpenPercent=70\nadaptiveBitrate=1\nfoveaGaze=0\nfoveaZone=30\nfoveaOutside=40\nfoveaShow=0\nbitrateKbps=50000\nencodeSize=0\nframeSync=1\nspaceWarp=0\nvideoBuffer=1\n");
+    assert.strictEqual(fs.readFileSync(file, "utf8"), "colorMode=hsv1_4\nsaturationPercent=165\nsuperResolution=ngsr\nsharpenPercent=70\nadaptiveBitrate=1\nudpVideo=0\nfoveaGaze=0\nfoveaZone=30\nfoveaOutside=40\nfoveaShow=0\nbitrateKbps=50000\nencodeSize=0\nframeSync=1\nspaceWarp=0\nvideoBuffer=1\n");
     assert.ok(LIVE_KEYS.includes("game.bitrate") && LIVE_KEYS.includes("game.foveated") && !LIVE_KEYS.includes("game.resolution"), "presets apply live, the render resolution does not");
-    assert.ok(LIVE_KEYS.includes("game.superResolutionMode") && LIVE_KEYS.includes("game.colorMode") && LIVE_KEYS.includes("audio.micVolume") && LIVE_KEYS.includes("game.adaptiveBitrate") && LIVE_KEYS.includes("game.frameSync") && LIVE_KEYS.includes("game.videoBuffer"));
+    assert.ok(LIVE_KEYS.includes("game.superResolutionMode") && LIVE_KEYS.includes("game.colorMode") && LIVE_KEYS.includes("audio.micVolume") && LIVE_KEYS.includes("game.adaptiveBitrate") && LIVE_KEYS.includes("game.videoProtocol") && LIVE_KEYS.includes("game.frameSync") && LIVE_KEYS.includes("game.videoBuffer"));
     assert.ok(writeStreamLive({ faceTracking: 2, micDevice: "", bodyTrackers: "waist", refreshRate: 90 }, file));
     assert.strictEqual(fs.readFileSync(file, "utf8"), "faceTracking=2\nbodyTrackers=waist\nmicDevice=auto\n",
       "face mode, body points and microphone output live, refresh rate not");

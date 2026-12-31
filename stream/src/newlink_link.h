@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -14,6 +15,7 @@
 
 #include "nl_protocol.h"
 #include "tcp_queue.h"
+#include "udp_video.h"
 
 namespace newlink {
 
@@ -29,6 +31,8 @@ class NewLinkLink {
   void on_log(std::function<void(const std::string&)> f) { log_ = std::move(f); }
   void on_message(Handler f) { handler_ = std::move(f); }
   void on_connection(std::function<void(bool)> f) { on_conn_ = std::move(f); }
+  // Video over UDP (udp_video.h) when the headset answers there, also while streaming. Off: everything over TCP.
+  void set_udp_video(bool on) { udp_wanted_ = on; }
   bool Start();
   void Stop();
   bool connected() const { return sock_ != ~uintptr_t(0); }
@@ -57,6 +61,11 @@ class NewLinkLink {
   bool Discover(std::string* host, uint16_t* port, int ms);
   bool Authenticate(uintptr_t s, const Pairing& pairing);
   bool TellOnce(const std::string& tag);   // true the first time
+  void StartUdp(const std::string& host, uint16_t port);
+  void StopUdp();
+  void UdpLoop();
+  bool SayHello(uint32_t run);
+  bool SwitchVideo(bool udp, uint32_t run, bool lost);
   void Log(const std::string& s) { if (log_) log_(s); }
   std::string host_, connected_host_;
   std::vector<std::string> told_;   // headsets already reported (not paired, other version)
@@ -66,6 +75,14 @@ class NewLinkLink {
   uintptr_t joining_ = ~uintptr_t(0);   // connected, pairing check under way; under send_mu_
   std::mutex send_mu_;
   uint64_t written_ = 0;   // bytes sent on the current connection, under send_mu_
+  std::atomic<bool> udp_wanted_{false};
+  uint64_t udp_token_ = 0;                 // set by Authenticate
+  std::atomic<uint8_t> configs_{0};        // StreamConfig and kVideoPath messages sent on the current connection
+  std::atomic<bool> path_changed_{false};  // for SampleQueue
+  std::mutex udp_mu_;                      // taken after send_mu_ when both are
+  std::unique_ptr<nlu::Sender> udp_;       // under udp_mu_; null: the video goes over TCP
+  std::atomic<uintptr_t> udp_sock_{~uintptr_t(0)};
+  std::thread udp_thread_;
   std::thread thread_;
   std::function<void(const std::string&)> log_;
   Handler handler_;

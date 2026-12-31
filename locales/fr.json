@@ -162,6 +162,8 @@
   "app.tracking.face.unsupported": "Le {model} n'a normalement pas de capteurs de visage ni d'yeux (seuls le PICO 4 Pro, le PICO 4 Enterprise et le Meta Quest Pro en ont). Les réglages restent disponibles au cas où votre casque s'annonce sous un autre nom.",
   "app.streaming.adaptiveBitrate": "Débit adaptatif",
   "app.streaming.adaptiveBitrate.desc": "Baisse le débit dès que le Wi-Fi transporte moins que la vidéo, pour que l'image reste à l'heure, puis remonte jusqu'à la valeur ci-dessus. S'applique tout de suite.",
+  "app.streaming.videoProtocol": "Protocole vidéo",
+  "app.streaming.videoProtocol.desc": "TCP : le protocole habituel. UDP (expérimental) : l'image reste plus fluide et plus nette quand le Wi-Fi perd des paquets ; la vidéo revient d'elle-même en TCP si l'appli du casque ou le réseau ne le permet pas. S'applique tout de suite.",
   "app.streaming.frameSync": "Synchronisation des images",
   "app.streaming.frameSync.desc": "Cale les images de SteamVR sur celles du casque, pour moins de latence tant que le jeu suit la fréquence d'affichage (en dessous, une horloge régulière prend le relais toute seule). Désactivez-la si un jeu saccade quand même. S'applique tout de suite.",
   "app.streaming.spaceWarp": "Space warp",

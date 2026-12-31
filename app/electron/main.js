@@ -358,7 +358,7 @@ function runtimeArgs() {
   const encode = d.encodeSize ? ["--encode-size", String(Math.round(r.eyeSize * d.encodeSize / d.eyeSize)),
     "--warp-edge", String(d.warpEdgePercent)] : [];
   return ["--eye-size", String(r.eyeSize), "--bitrate", String(overInternet() ? Math.min(r.mbps, remoteMbps()) * 500 : r.mbps * 500)].concat(encode, r.audio ? [] : ["--audio", "off"],
-    micArgs(), fps ? ["--fps", String(fps)] : []);
+    micArgs(), fps ? ["--fps", String(fps)] : [], d.udpVideo ? ["--udp", "1"] : []);
 }
 const runtimeSize = () => runtimeArgs().join(" ");
 /** Ends the streamer if one runs; resolves once it is gone. */

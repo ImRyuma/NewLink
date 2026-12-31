@@ -70,4 +70,6 @@ devices. Not followed yet: the render size (`eyeSize`), set when SteamVR starts.
 2. Other headsets with the same app: Meta Quest, VIVE (standard OpenXR, vendor extensions optional).
 3. Native NVENC / AMF paths (lower latency than Media Foundation, slices, intra refresh), AV1 where the headset
    decodes it.
-4. UDP transport with loss recovery. (Pairing with a code: done; the stream stays unencrypted on the local network.)
+4. Video over UDP with loss recovery: done, off by default (`src/udp_video.h`). Recovering from a lost picture without a
+   key frame (NVENC reference invalidation) is not. (Pairing with a code: done; the stream stays unencrypted on the
+   local network.)

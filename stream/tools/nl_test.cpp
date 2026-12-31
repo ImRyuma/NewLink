@@ -1,6 +1,9 @@
 // nl_test: streams a test picture to the NewLink headset app (stream/headset) with NewLink's protocol, and prints
 // what the headset sends back (headset info, tracking, buttons, statistics). No SteamVR needed.
 //   nl_test [headset-ip] [--seconds N] [--kbps N] [--fps N] [--size N] [--h264] [--sync]
+//   --noise sends moving noise, which fills the bitrate (the test picture hardly weighs anything)
+//   --switch changes between TCP and UDP every 2 s
+//   --udp sends the video over UDP when the headset answers there
 //   --sync locks the frame timing to the headset (FramePacer), as the driver does
 //   --audio sends the PC's default output to the headset; --mic asks for the headset microphone and prints its level
 //   (--mic-device <name|auto> also plays it on that output device; --mic-no-ns turns off the headset's noise suppression)
@@ -166,7 +169,7 @@ void OnMessage(uint8_t type, const uint8_t* d, size_t n) {
 int main(int argc, char** argv) {
   std::string host;
   int seconds = 60, size = 0, kbps = 30000, fps = 0;
-  bool h264 = false, audio = false, mic = false, mic_no_ns = false, tone = false;
+  bool h264 = false, audio = false, mic = false, mic_no_ns = false, tone = false, udp = false, switching = false, noise_picture = false;
   std::string mic_device, pc_device, pc_signal = "chords";
   for (int i = 1; i < argc; i++) {
     std::string a = argv[i];
@@ -177,6 +180,9 @@ int main(int argc, char** argv) {
     else if (a == "--size") size = next();
     else if (a == "--h264") h264 = true;
     else if (a == "--sync") g_sync = true;
+    else if (a == "--udp") udp = true;
+    else if (a == "--switch") switching = true;
+    else if (a == "--noise") noise_picture = true;
     else if (a == "--audio") audio = true;
     else if (a == "--mic") mic = true;
     else if (a == "--mic-no-ns") mic = mic_no_ns = true;
@@ -187,6 +193,7 @@ int main(int argc, char** argv) {
     else if (a[0] != '-') host = a;
   }
   NewLinkLink link(host, 0);
+  link.set_udp_video(udp);
   link.on_log([](const std::string& s) { std::printf("[link] %s\n", s.c_str()); std::fflush(stdout); });
   link.on_message(OnMessage);
   if (!link.Start()) return 1;
@@ -210,7 +217,7 @@ int main(int argc, char** argv) {
   ComPtr<ID3D11DeviceContext1> ctx1;
   ctx.As(&ctx1);
 
-  ComPtr<ID3D11Texture2D> eye_tex[2];
+  ComPtr<ID3D11Texture2D> eye_tex[2], noise_tex;
   ComPtr<ID3D11RenderTargetView> eye_rtv[2];
   Nv12Converter conv[2];
   MfEncoder enc[2];
@@ -234,6 +241,16 @@ int main(int argc, char** argv) {
     std::string err;
     if (!conv[e].Init(dev.Get(), ctx.Get(), size, size, td.Format, size, size, &err)) { std::printf("converter: %s\n", err.c_str()); return 1; }
     if (!enc[e].Init(dev.Get(), ec, &err)) { std::printf("encoder: %s\n", err.c_str()); return 1; }
+  }
+  if (noise_picture) {   // twice the picture's size, copied from another place for each frame
+    D3D11_TEXTURE2D_DESC td{};
+    eye_tex[0]->GetDesc(&td);
+    td.Width = td.Height = UINT(size * 2);
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    std::vector<uint32_t> px(size_t(size) * 2 * size_t(size) * 2);
+    for (auto& v : px) v = 0xFF000000u | uint32_t(std::rand() & 0xFF) * 0x010101u;
+    D3D11_SUBRESOURCE_DATA sd{px.data(), UINT(size * 8), 0};
+    dev->CreateTexture2D(&td, &sd, &noise_tex);
   }
   std::printf("encoder: %s, %dx%d per eye, %d fps, %d kb/s per eye\n", enc[0].name().c_str(), size, size, fps, kbps);
 
@@ -323,7 +340,7 @@ int main(int argc, char** argv) {
   g_period_ns = 1'000'000'000LL / fps;
   int64_t next_ns = FramePacer::Now();
   uint32_t frame = 0;
-  double enc_ms_sum = 0;
+  double enc_ms_sum = 0, send_ms_sum = 0;
   std::vector<uint8_t> out;
   const float black[4] = {0, 0, 0, 1}, white[4] = {1, 1, 1, 1};
   int marker_prev = -1;
@@ -343,7 +360,19 @@ int main(int argc, char** argv) {
       ctx1->ClearView(eye_rtv[e].Get(), white, &r, 1);
     }
     marker_prev = pos;
-    if (g_key.exchange(false)) force_key = true;
+    for (int e = 0; e < 2 && noise_tex; e++) {
+      const UINT x = UINT(std::rand() % size), y = UINT(std::rand() % size);
+      const D3D11_BOX from{x, y, 0, x + UINT(size), y + UINT(size), 1};
+      ctx->CopySubresourceRegion(eye_tex[e].Get(), 0, 0, 0, 0, noise_tex.Get(), 0, &from);
+    }
+    if (switching && frame % uint32_t(fps * 2) == uint32_t(fps)) link.set_udp_video(udp = !udp);
+    if (g_key.exchange(false)) { force_key = true; std::printf("PC: key frame asked\n"); }
+    if (link.SampleQueue().stalled) {   // as the driver
+      std::printf("PC: frame left out, the network stalls\n");
+      next_ns += g_period_ns;
+      FramePacer::SleepUntil(next_ns);
+      continue;
+    }
     for (int e = 0; e < 2; e++) {
       auto t0 = clock::now();
       ID3D11Texture2D* nv12 = conv[e].Convert(eye_tex[e].Get());
@@ -352,7 +381,9 @@ int main(int argc, char** argv) {
       vh.eye = uint8_t(e);
       vh.flags = force_key ? 1 : 0;
       vh.frame = frame;
+      t0 = clock::now();
       link.SendVideo(vh, out.data(), out.size());
+      send_ms_sum += std::chrono::duration<double, std::milli>(clock::now() - t0).count();
     }
     force_key = false;
     frame++;
@@ -361,15 +392,15 @@ int main(int argc, char** argv) {
       link.Send(nlp::kPing, &p, sizeof p);
       nlp::Tracking t;
       { std::lock_guard<std::mutex> l(g_mu); t = g_track; }
-      std::printf("PC: frames %u, encode %.2f ms per eye, tracking msgs %d, head %s pos %.3f %.3f %.3f\n", frame,
-                  enc_ms_sum / (2.0 * fps), g_tracking_count.exchange(0), (t.head_flags & 1) ? "ok" : "invalid",
+      std::printf("PC: frames %u, encode %.2f ms and send %.2f ms per eye, tracking msgs %d, head %s pos %.3f %.3f %.3f\n", frame,
+                  enc_ms_sum / (2.0 * fps), send_ms_sum / (2.0 * fps), g_tracking_count.exchange(0), (t.head_flags & 1) ? "ok" : "invalid",
                   t.head[4], t.head[5], t.head[6]);
       if (audio || mic || tone)
         std::printf("audio: %u blocks sent; microphone: %u blocks received, peak %.1f %%\n", audio_seq.exchange(0),
                     g_mic_blocks.exchange(0), g_mic_peak.exchange(0) * 100.0 / 32768);
       if (tone && mic && frame % (4 * uint32_t(fps)) == 0) echo_report();
       std::fflush(stdout);
-      enc_ms_sum = 0;
+      enc_ms_sum = send_ms_sum = 0;
     }
     next_ns = g_sync ? g_pacer.Next(next_ns, g_period_ns) : next_ns + g_period_ns;
     FramePacer::SleepUntil(next_ns);

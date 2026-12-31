@@ -30,6 +30,7 @@ foreach ($t in $Targets) {
     "frame_budget_test" { $srcs = @("`"$(Join-Path $here 'tools/frame_budget_test.cpp')`""); $libs = "" }
     "calib_test" { $srcs = @("`"$(Join-Path $here 'tools/calib_test.cpp')`""); $libs = "" }
     "pacer_test" { $srcs = @("`"$(Join-Path $here 'tools/pacer_test.cpp')`""); $libs = "" }
+    "udp_video_test" { $srcs = @("`"$(Join-Path $here 'tools/udp_video_test.cpp')`""); $libs = "" }
     "chaperone_test" { $srcs = @("`"$(Join-Path $here 'tools/chaperone_test.cpp')`""); $libs = "" }
     "hand_pointer_test" { $srcs = @("`"$(Join-Path $here 'tools/hand_pointer_test.cpp')`""); $libs = ""; $extra = "/I`"$(Join-Path $repo 'third_party/openxr/include')`"" }
     "headset_feedback_test" { $srcs = @("`"$(Join-Path $here 'tools/headset_feedback_test.cpp')`""); $libs = "" }

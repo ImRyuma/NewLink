@@ -363,6 +363,7 @@ void StreamServer::Start() {
   // NewLink headset app: its own discovery, connection and reconnection (NewLinkLink).
   app_ = std::make_unique<NewLinkLink>(s_.headset_host, uint16_t(0));
   if (s_.headset_address) app_->on_host(s_.headset_address);
+  app_->set_udp_video(s_.udp_video);
   app_->on_log([this](const std::string& m) { Log("app link: " + m); });
   app_->on_message([this](uint8_t t, const uint8_t* d, size_t n) { OnAppMessage(t, d, n); });
   app_->on_connection([this](bool up) {
@@ -608,6 +609,12 @@ void StreamServer::ApplyLive(const std::string& text) {
       rate_skip_ = false;
       Log(std::string("live settings: adaptive bitrate ") + (rate_.enabled() ? "on" : "off"));
     }
+  }
+  const std::string udp = LiveValue(text, "udpVideo");
+  if (!udp.empty() && (udp != "0") != s_.udp_video) {
+    s_.udp_video = udp != "0";
+    Log(std::string("live settings: video over ") + (s_.udp_video ? "UDP" : "TCP"));
+    if (app_) app_->set_udp_video(s_.udp_video);
   }
   const std::string fs = LiveValue(text, "frameSync");
   if (!fs.empty() && (fs != "0") != frame_sync_) {
@@ -2332,7 +2339,7 @@ void StreamServer::SampleRate() {
       Log("network keeps up again: bitrate back to " + std::to_string(rate_.max_kbps()) + " kb/s per eye");
     }
   }
-  rate_skip_ = rate_.skip();
+  rate_skip_ = rate_.skip() || q.stalled;
 }
 
 }  // namespace newlink
