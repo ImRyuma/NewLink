@@ -250,7 +250,7 @@ function driverValues() {
   const e = settings.engine || {};
   const caps = (service.appHeadset && service.appHeadset.capabilities) || ((profileFile && profileFile.headsets[activeProfile]) || {}).capabilities;
   const v = Object.assign({ refreshRate: streamRate(e.refreshRate, caps && caps.refreshRates) },
-    newlinkStreamSettings(settings.game, RESOLUTIONS), newlinkAudioSettings(settings.audio), newlinkTrackingSettings(settings), {
+    newlinkStreamSettings(settings.game, RESOLUTIONS), newlinkAudioSettings(settings.audio), newlinkTrackingSettings(settings, caps), {
       // Headset microphone: "" lets the driver find a virtual audio cable, otherwise the device picked by hand.
       // VB-Cable turned on by NewLink is named, so that a SteamVR already running starts playing into it.
       micDevice: e.micAuto === false ? (e.micDevice || "off") : cable && !isVbCable((settings.audio || {}).source) ? cable.output : "",
@@ -606,6 +606,8 @@ function syncControl() {
       if (profiles.setCapabilities(profileFile, key, caps) || renamed) {
         try { saveSettings(); } catch (e) { sessionLog({ kind: "error", where: "saveSettings", message: String(e) }); }
       }
+      syncEngine({ settingsOnly: true });   // the face from the voice has no eyes (driverValues)
+      writeStreamLive(engineLiveValues());
       sessionLog({ kind: "headset-capabilities", profile: key, model: caps.model, system: caps.system, runtime: caps.runtime,
         app: caps.appVersion, codecs: caps.codecs, features: caps.features, refreshRates: caps.refreshRates });
       sendToWindow("newlink:headset", headsetView());

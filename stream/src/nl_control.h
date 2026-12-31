@@ -96,6 +96,7 @@ enum Feature : uint64_t {
   kFeatFaceTrackingPico = 1ull << 14,   // XR_PICO_eye_tracking with PICO's face data (PICO 4 Pro / Enterprise)
   kFeatLocalDimming = 1ull << 15,       // XR_META_local_dimming: the backlight dims behind dark areas (Quest Pro)
   kFeatColorSpaceFb = 1ull << 16,       // XR_FB_color_space: the compositor converts from the colour space we name
+  kFeatFaceTrackingAudio = 1ull << 27,  // the face only comes from the microphone: XR_FB_face_tracking2 without cameras
   kFeatBodyTrackingMeta = 1ull << 25,   // Meta's body tracking is usable: body joints without motion trackers (Quest)
   kFeatBodyTrackingInsideOut = 1ull << 26,   // with XR_META_body_tracking_fidelity: the cameras follow the upper body
   kFeatSpaceWarp = 1ull << 30,          // makes every other frame (its GPU measures motion): takes kSpaceWarp

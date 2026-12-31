@@ -269,6 +269,8 @@ module.exports = [
     }), { handTracking: 1, handSmoothing: 30, handSeparateRing: 1, controllerPrediction: 0, controllerSkeleton: 0, handFastMotion: 0, handWideMotion: 0, controllerFingers: "natural", faceTracking: 4, faceProtocol: 1, bodyTrackers: "waist,ankles" });
     assert.strictEqual(newlinkTrackingSettings({ lab: { faceTrackingMode: 2 } }).faceTracking, 2, "eyes only");
     assert.strictEqual(newlinkTrackingSettings({ lab: { faceTrackingMode: 3 } }).faceTracking, 0, "unknown mode");
+    const voice = { features: ["faceTrackingAudio"] };
+    assert.deepStrictEqual([0, 1, 2, 4].map((m) => newlinkTrackingSettings({ lab: { faceTrackingMode: m } }, voice).faceTracking), [0, 1, 0, 1], "the voice never gives the eyes");
     assert.strictEqual(newlinkTrackingSettings({ game: { handTracking: false } }).handTracking, 0, "hand tracking turned off");
     assert.strictEqual(newlinkTrackingSettings({ game: { controllerSkeleton: true } }).controllerSkeleton, 1);
     assert.strictEqual(newlinkTrackingSettings({ game: { controllerFingers: "controller" } }).controllerFingers, "controller");

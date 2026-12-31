@@ -100,7 +100,8 @@
 - Away from home, over the Internet: off by default, encrypted, and without a server in between.
 
 **Tracking**
-- Face and eye tracking sent to VRCFaceTracking through NewLink's own module.
+- Face and eye tracking sent to VRCFaceTracking through NewLink's own module. On a Quest 2, 3 or 3S, which have no
+  face cameras, the lower face can be guessed from the voice (not yet tried in a headset).
 - Hand tracking with fingers when the controllers are put down.
 - PICO Motion Tracker body points as SteamVR trackers; on Quest, Meta's body tracking gives the same points (the legs are
   generated, not tracked; not yet tried in a headset).

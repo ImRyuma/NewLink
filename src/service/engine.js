@@ -454,15 +454,18 @@ const BODY_POINTS = ["waist", "chest", "hips", "knees", "ankles", "shoulders", "
  * face goes to NewLink's VRCFaceTracking module on port 29763) and the body points that get a SteamVR tracker
  * ("waist,knees,ankles", empty: none).
  * @param {object} settings  the settings ({lab, bodyPoints})
+ * @param {object} caps      what the headset reports. A face guessed from the voice (Quest 2, 3, 3S) has no eyes: the module
+ *   must not claim them in VRCFaceTracking, where they would stay fixed, even if the mode was chosen for another headset.
  */
 const smoothing = (v) => { const n = Number(v); return Number.isFinite(n) ? Math.round(Math.min(100, Math.max(0, n))) : 30; };
 // Milliseconds added to (or taken from) the automatic prediction of the controllers: the same limit as in the driver
 // (headset_feedback.h kMaxControllerPredictionMs).
 const CONTROLLER_PREDICTION_MAX = 50;
 const controllerPrediction = (v) => Math.round(Math.min(CONTROLLER_PREDICTION_MAX, Math.max(-CONTROLLER_PREDICTION_MAX, Number(v) || 0)));
-function newlinkTrackingSettings(settings = {}) {
+function newlinkTrackingSettings(settings = {}, caps = null) {
   const lab = settings.lab || {}, points = settings.bodyPoints || {}, game = settings.game || {};
-  const mode = Number(lab.faceTrackingMode);
+  let mode = Number(lab.faceTrackingMode);
+  if (((caps || {}).features || []).includes("faceTrackingAudio")) mode = mode === 1 || mode === 4 ? 1 : 0;
   return {
     handTracking: game.handTracking === false ? 0 : 1,   // on unless turned off: controllers put down become the tracked hands
     handSmoothing: smoothing(game.handSmoothing),   // 0..100 %, applied at once
